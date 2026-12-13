@@ -50,9 +50,17 @@ export function spawn(argv: string[], flags: Gio.SubprocessFlags = Gio.Subproces
   return launcher.spawnv(argv)
 }
 
-/** Fire-and-forget a command line (`GLib.spawn_command_line_async`'s job). */
+/** Fire-and-forget a command line (`GLib.spawn_command_line_async`'s job).
+ *  Never throws: a missing binary (uwsm absent) made spawn() throw
+ *  synchronously inside a dock click handler and killed the whole shell
+ *  (matched-config sandbox test, 2026-12-12) — same family as execAsync's
+ *  synchronous-throw fix below. Fire-and-forget means log and move on. */
 export function spawnCommandLine(cmd: string): void {
-  spawn(toArgv(cmd))
+  try {
+    spawn(toArgv(cmd))
+  } catch (e) {
+    console.error(`[process] spawnCommandLine failed: ${cmd}: ${e}`)
+  }
 }
 
 function toArgv(cmd: string | string[]): string[] {
@@ -91,10 +99,19 @@ export function exec(cmd: string | string[]): string {
  * (no timeout) is the old behaviour, unchanged.
  */
 export function execAsync(cmd: string | string[], opts?: { timeoutMs?: number }): Promise<string> {
-  const proc = spawn(
-    toArgv(cmd),
-    Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
-  )
+  // A missing binary makes spawn() throw SYNCHRONOUSLY. Callers write
+  // execAsync(...).catch(...) and reasonably expect a rejection — the
+  // synchronous throw escaped every .catch and killed the whole Settings
+  // Power page when powerprofilesctl was absent (sandbox test, 2026-12-12).
+  let proc: Gio.Subprocess
+  try {
+    proc = spawn(
+      toArgv(cmd),
+      Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
+    )
+  } catch (e) {
+    return Promise.reject(e)
+  }
   return new Promise((resolve, reject) => {
     let settled = false
     let timer: number | null = null
