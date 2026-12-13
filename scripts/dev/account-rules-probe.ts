@@ -222,7 +222,10 @@ const HOST_CASES: HostCase[] = [
   { username: "___", want: "", why: "nothing LEFT to suggest, which is not the same as nothing typed" },
   {
     username: "a".repeat(60),
-    want: `${"a".repeat(56)}-veltrix`,
+    // 55 + "-veltrix" (8) = 63, the HOSTNAME_REGEX ceiling. This said 56,
+    // which is 64 — a suggestion the field's own rule refuses, and the
+    // probe failed on every run for expecting it.
+    want: `${"a".repeat(55)}-veltrix`,
     why: "cut to fit, because a suggestion that fails the field's own rule is a complaint about a field nobody touched",
   },
 ]
