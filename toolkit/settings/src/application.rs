@@ -1109,7 +1109,8 @@ pub fn run(activation: Option<String>) -> Result<()> {
             if installed.is_dir() {
                 installed
             } else {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ui/shell/assets/icons/veltrix")
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../ui/shell/assets/icons/veltrix")
             }
         });
     // The header draws icons in its first frame, and Config1 — which names the user's theme —

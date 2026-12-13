@@ -17,7 +17,6 @@ pub fn register(builders: &mut Builders) {
     builders.register("nightScheduleTimes", || Box::new(ScheduleTimes::default()));
 }
 
-
 const FROM: &str = "nightlight.scheduleFrom";
 const TO: &str = "nightlight.scheduleTo";
 

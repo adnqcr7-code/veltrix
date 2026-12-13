@@ -130,8 +130,8 @@ pub type Launcher = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 /// `org.veltrix.SettingsLegacy`.
 pub fn legacy_launcher() -> Launcher {
     Arc::new(|| {
-        let program =
-            std::env::var("NK_SETTINGS_LEGACY").unwrap_or_else(|_| "veltrix-settings-legacy".into());
+        let program = std::env::var("NK_SETTINGS_LEGACY")
+            .unwrap_or_else(|_| "veltrix-settings-legacy".into());
         std::process::Command::new(program)
             .spawn()
             .map(drop)
