@@ -19,12 +19,12 @@ mod followers;
 pub mod registry;
 mod store;
 
-use veltrix_access::{Operation, Peer};
 use registry::{Refusal, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use store::{Changes, Handle};
 use tokio::sync::Mutex;
+use veltrix_access::{Operation, Peer};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Value as Variant};
 use zbus::{Connection, message::Header};
