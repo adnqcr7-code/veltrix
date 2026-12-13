@@ -3,6 +3,7 @@
 # veltrix-bug-report — collect a bug report and open a pre-filled GitHub issue.
 #
 #   veltrix-bug-report [--title TEXT] [--open|--no-open] [--out DIR]
+#   veltrix-bug-report --send [--yes]   # POST to the reporter after review
 #
 # What it does: gathers the version, the session, `veltrix-doctor --log` and
 # the recent CRITICAL lines from the shell log; writes a Markdown report to
@@ -10,8 +11,15 @@
 # URL (title + a SHORT body — summary, version, "full log attached") and,
 # unless --no-open, opens it in the browser with xdg-open.
 #
-# What it deliberately does NOT do: file the issue itself. There is no
-# token anywhere in this script, no API call, and nothing is sent anywhere
+# With --send it can instead POST the report to the project's reporter
+# service (https://veltrix-reporter.vercel.app/api/report) so filing does
+# not need a GitHub account — but only after printing exactly what would
+# be sent and getting an explicit yes (default No; a non-interactive stdin
+# sends nothing unless --yes is also given). On any send failure it falls
+# back to the GitHub issue flow below.
+#
+# What it deliberately does NOT do: file anything by itself. There is no
+# token anywhere in this script, and nothing is sent anywhere
 # without the user looking at it first. That is a safety decision, not a
 # missing feature: a GitHub token baked into the OS would be a credential
 # sitting in a world-readable system image — any compromised component (a
@@ -30,12 +38,15 @@
 # ─────────────────────────────────────────────────────────────────────────────
 import argparse
 import datetime
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
+import urllib.request
 
 REPO = "adnqcr7-code/veltrix"
 ISSUE_URL = f"https://github.com/{REPO}/issues/new"
@@ -43,6 +54,8 @@ LOG_NAME = "veltrix-ui.log"
 MAX_URL_CHARS = 2000
 MAX_TITLE_CHARS = 100
 MAX_BODY_CHARS = 800
+REPORTER_URL = "https://veltrix-reporter.vercel.app/api/report"
+MAX_SEND_BODY_BYTES = 64 * 1024  # the reporter's body cap
 
 
 def _read_first_line(path):
@@ -160,6 +173,39 @@ def open_url(url):
     return None
 
 
+def send_report(title, version, release, session, report):
+    """POST the report to the reporter service. Returns the reference id.
+
+    Raises OSError/ValueError on any failure; the caller falls back to the
+    GitHub issue flow. The endpoint can be overridden with
+    VELTRIX_REPORTER_URL (the probe points it at a local stub; nothing in
+    the shipped OS sets it). No credentials: the endpoint is write-only.
+    """
+    body = report
+    note = "\n\n[report truncated to fit the reporter's 64 KB cap]\n"
+    if len(body.encode("utf-8")) > MAX_SEND_BODY_BYTES:
+        keep = MAX_SEND_BODY_BYTES - len(note.encode("utf-8"))
+        body = body.encode("utf-8")[:keep].decode("utf-8", errors="ignore") + note
+    payload = json.dumps({
+        "title": title[:200],
+        "version": version,
+        "release": release,
+        "session": session,
+        "body": body,
+    }).encode("utf-8")
+    url = os.environ.get("VELTRIX_REPORTER_URL") or REPORTER_URL
+    req = urllib.request.Request(
+        url, data=payload, method="POST",
+        headers={"Content-Type": "application/json",
+                 "User-Agent": "veltrix-bug-report"},
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not data.get("ok") or not data.get("id"):
+        raise ValueError(f"unexpected reporter response: {data!r}")
+    return data["id"]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Collect a bug report and open a pre-filled GitHub issue."
@@ -170,6 +216,12 @@ def main(argv=None):
     parser.add_argument("--no-open", dest="open", action="store_false",
                         help="only print the URL, do not open a browser")
     parser.add_argument("--out", help="directory for the report file (default: ~/Downloads)")
+    parser.add_argument("--send", action="store_true",
+                        help="after review + explicit yes, POST the report to "
+                             "the Veltrix reporter instead of opening GitHub")
+    parser.add_argument("--yes", action="store_true",
+                        help="with --send: skip the confirmation prompt "
+                             "(for scripts; you are asserting the report was reviewed)")
     args = parser.parse_args(argv)
 
     home = os.path.expanduser("~")
@@ -231,6 +283,39 @@ def main(argv=None):
     except OSError as e:
         print(f"veltrix-bug-report: cannot write {report_path}: {e}", file=sys.stderr)
         return 1
+
+    if args.send:
+        session = f"{desktop} / {compositor}"
+        print()
+        print("This is exactly what would be sent to the Veltrix reporter")
+        print(f"({REPORTER_URL}):")
+        print(f"  title:   {title}")
+        print(f"  version: {version}")
+        print(f"  release: {release}")
+        print(f"  session: {session}")
+        print("  body:")
+        print(report)
+        confirmed = args.yes
+        if not confirmed:
+            if sys.stdin.isatty():
+                try:
+                    answer = input("Send this report? [y/N] ").strip().lower()
+                except EOFError:
+                    answer = ""
+                confirmed = answer in ("y", "yes")
+            else:
+                print("stdin is not interactive — not sending "
+                      "(re-run with --yes if the report was reviewed).")
+        if confirmed:
+            try:
+                ref = send_report(title, version, release, session, report)
+                print(f"Report sent. Reference: {ref}")
+                return 0
+            except (OSError, ValueError) as e:
+                print(f"Send failed ({e}) — falling back to the GitHub issue flow.",
+                      file=sys.stderr)
+        else:
+            print("Not sent. Falling back to the GitHub issue flow.")
 
     body = (
         f"Veltrix {version} ({desktop} / {compositor}).\n"
