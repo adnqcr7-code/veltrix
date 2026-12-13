@@ -247,9 +247,21 @@ export function bindSettingsCursorRefresh(win: Gtk.Window): () => void {
     const arm = () => {
         pending = true
         timers.forEach((t) => GLib.source_remove(t))
+        // Each timer takes ITSELF out of the list when it fires. Leaving a
+        // fired id in `timers` meant the next arm() (or the cleanup below)
+        // source_remove()d a dead id — GLib-CRITICAL "Source ID … was not
+        // found" in the Settings process (issues #3–#5).
+        const once = (ms: number, fn: () => void) => {
+            const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+                timers = timers.filter((t) => t !== id)
+                fn()
+                return GLib.SOURCE_REMOVE
+            })
+            return id
+        }
         timers = [
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, SETTINGS_SETTLE_MS, () => { bump(); return GLib.SOURCE_REMOVE }),
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, SETTINGS_BACKSTOP_MS, () => { pending = false; bump(); return GLib.SOURCE_REMOVE }),
+            once(SETTINGS_SETTLE_MS, bump),
+            once(SETTINGS_BACKSTOP_MS, () => { pending = false; bump() }),
         ]
     }
 
