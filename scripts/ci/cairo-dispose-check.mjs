@@ -15,6 +15,10 @@
  *   2. A function that calls `snapshot.append_cairo(` also calls `.$dispose()` — a
  *      snapshot-appended context has no wrapper to go through, so the call is checked
  *      textually within the enclosing function body.
+ *   3. No snake_case Cairo methods (`cr.move_to`). GJS's cairo.Context is camelCase
+ *      only; the snake_case names are undefined and throw on every draw — the
+ *      wallpaper gallery painted nothing for exactly this (issue #1). `cr` is typed
+ *      `any` at draw sites, so tsc cannot see it; this check is the only gate.
  *
  * Usage: node scripts/ci/cairo-dispose-check.mjs
  */
@@ -46,6 +50,9 @@ for (const file of walk(UI)) {
             if (!/set_draw_func\(\s*cairoDraw\(/.test(line))
                 errors.push(`${rel}:${i + 1}  set_draw_func without cairoDraw(…)\n      ↳ wrap the callback: set_draw_func(cairoDraw((area, cr, w, h) => { … })) — ui/lib/veltrix-kit/platform/cairo-draw.ts`)
         }
+        const snake = line.match(/\bcr\.([a-z]+_[a-z_]+)\s*\(/)
+        if (snake)
+            errors.push(`${rel}:${i + 1}  cr.${snake[1]}(…) — GJS Cairo is camelCase only, this throws at draw time\n      ↳ use the camelCase name (moveTo, lineTo, closePath, …)`)
         if (/\.append_cairo\(/.test(line)) {
             appends++
             // The rest of the enclosing block: scan forward until braces opened before this

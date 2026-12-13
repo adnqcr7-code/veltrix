@@ -70,6 +70,7 @@ const CLASS_EXCEPTIONS = new Map([
     ["veltrix-table-row", "the base class; the paint lives on its `--warning` variant, on `.veltrix-table-mark` and on the consuming bundle's selected state"],
     ["veltrix-table-row--error", "a STATE marker since 2026-09-22: an error row no longer changes its fill (it was the selected row's), it shows `.veltrix-table-mark`, which IS painted; probes and perception read the class"],
     ["slider-fill-icon", "the fill tile's icon, drawn through `nd-icon`; this class only names it"],
+    ["veltrix-window-controls", "a layout row (spacing/valign set in window-controls.ts); the paint is on its buttons, `button.veltrix-icon-btn` / `button.veltrix-window-control` in the kit sheet"],
 ])
 
 /**

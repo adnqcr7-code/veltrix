@@ -43,10 +43,21 @@ import { join } from "node:path"
 const SCSS = "ui/settings/style.scss"
 const TREE_CSS = "ui/settings/style.css"
 
-if (!existsSync(SCSS) || !existsSync(TREE_CSS)) {
+if (!existsSync(SCSS)) {
     console.log("settings-css-check: run from the repo root — "
-        + `${SCSS} or ${TREE_CSS} not found`)
+        + `${SCSS} not found`)
     process.exit(1)
+}
+// The tree copy is git-ignored build output, so a fresh checkout (CI) has
+// none — and a copy that does not exist cannot be stale. Failing here made
+// the styles job red on every CI run, nightly included, for a file CI
+// itself never creates (the compile step writes /tmp/settings.css). The
+// staleness this check exists for is a dev tree's copy; when there is one,
+// it is still compared below. SCSS compilation is gated separately.
+if (!existsSync(TREE_CSS)) {
+    console.log(`settings-css-check: ok — no tree copy of ${TREE_CSS} `
+        + "(fresh checkout); nothing stale to compare")
+    process.exit(0)
 }
 
 const work = mkdtempSync(join(tmpdir(), "veltrix-settings-css-"))

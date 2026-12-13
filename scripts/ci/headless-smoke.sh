@@ -53,7 +53,7 @@ phase_deps() {
     pacman -Syu --needed --noconfirm \
         base-devel git gobject-introspection glib2-devel esbuild \
         gtk3 gtk4 gtk-layer-shell gtk4-layer-shell libpeas-2 pam \
-        libpulse networkmanager libnma-gtk4 bluez-libs upower libnotify \
+        libpulse networkmanager libnma-gtk4 bluez-libs upower libnotify libsecret \
         pipewire wireplumber libwireplumber \
         nodejs npm gjs python \
         hyprland mesa dbus seatd systemd \
