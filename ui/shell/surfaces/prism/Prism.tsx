@@ -155,6 +155,19 @@ export default function Prism() {
             }
         } catch (e) { console.error("[Prism] Recent files error:", e) }
 
+        // No matches at all: say so. An empty revealed panel read as a hang
+        // (sandbox test: typing "settings" with no Settings desktop entry).
+        if (!resultsList.get_first_child()) {
+            const label = new Gtk.Label({
+                label: t("prism.no-results").replace("{query}", query),
+                css_classes: ["prism-section-label"], halign: Gtk.Align.CENTER,
+            })
+            resultsList.append(new Gtk.ListBoxRow({
+                child: label, css_classes: ["prism-section-row"],
+                selectable: false, activatable: false, focusable: false,
+            }))
+        }
+
         // Select first selectable row
         let first = resultsList.get_first_child()
         while (first && (first as Gtk.ListBoxRow).selectable === false) first = (first as any).get_next_sibling?.()
