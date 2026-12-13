@@ -22,7 +22,6 @@ use crate::hub::{HubEvent, Request};
 use crate::menu::Label;
 use crate::model::App;
 use crate::popup::Look;
-use veltrix_shell_ipc::drag;
 use nk_render::{Canvas, Color, ImageFit};
 use nk_text::{Rect, TextBackend, TextStyle};
 use nk_wayland::{
@@ -36,6 +35,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
+use veltrix_shell_ipc::drag;
 
 pub const NAMESPACE: &str = "veltrix-apps";
 /// Apps' own desktop entry: what the dock pins and Applications1 launches.

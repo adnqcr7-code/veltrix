@@ -2182,9 +2182,13 @@ fn write(conn: &zbus::blocking::Connection, act: &Act) -> Result<(), String> {
             &(),
         ),
         Act::Volume(v) => {
-            let root =
-                zbus::blocking::Proxy::new(conn, SESSION, "/org/veltrix/Audio", "org.veltrix.Audio1")
-                    .map_err(|e| e.to_string())?;
+            let root = zbus::blocking::Proxy::new(
+                conn,
+                SESSION,
+                "/org/veltrix/Audio",
+                "org.veltrix.Audio1",
+            )
+            .map_err(|e| e.to_string())?;
             let out: OwnedObjectPath = root
                 .get_property("DefaultOutput")
                 .map_err(|e| e.to_string())?;

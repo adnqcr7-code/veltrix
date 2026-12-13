@@ -229,9 +229,7 @@ impl Stack {
         now: u64,
     ) -> bool {
         let changed = self.gates(gates, prefs, now);
-        if gates.locked
-            || (!notice.critical() && (prefs.dnd || gates.panel))
-        {
+        if gates.locked || (!notice.critical() && (prefs.dnd || gates.panel)) {
             return self.resolve(notice.id) || changed;
         }
         let duration = notice.duration(prefs.popup_seconds);
@@ -468,10 +466,11 @@ mod tests {
     }
     #[test]
     fn suppression_critical_exception_and_lock() {
-        for gate in [Gates {
-            panel: true,
-            ..Default::default()
-        }] {
+        {
+            let gate = Gates {
+                panel: true,
+                ..Default::default()
+            };
             let mut s = Stack::default();
             let p = Preferences::default();
             assert!(!s.push(n(1, -1, false), "a".into(), gate, &p, 0));

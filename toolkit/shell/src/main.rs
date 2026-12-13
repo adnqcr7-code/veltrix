@@ -2,13 +2,13 @@
 //! `veltrix-shell`: the supervisor (DOCK.md §2). It watches the outputs, gives each one a
 //! dock on its own thread and connection, and joins a dock before anything else happens
 //! to its output. The sources and the hub run on threads of their own.
-use veltrix_shell::{apps, bar, dock, hub, hyalo, material, prefs, shell1, trash};
 use nk_wayland::{OutputEvent, OutputId, OutputInfo, Waker};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
+use veltrix_shell::{apps, bar, dock, hub, hyalo, material, prefs, shell1, trash};
 
 const BIND_DEADLINE: Duration = Duration::from_secs(5);
 

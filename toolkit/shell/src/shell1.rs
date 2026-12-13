@@ -8,10 +8,10 @@
 //! Policy: FocusSurface is the common OpenSurface rule and GetState is Read, both open to
 //! any caller on the session bus (`veltrix-access`), so no caller is identified here.
 use crate::hub::{HubEvent, Request};
-use veltrix_shell_ipc::{Error, INTERFACE, NAME, PATH, State, SurfaceState};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
+use veltrix_shell_ipc::{Error, INTERFACE, NAME, PATH, State, SurfaceState};
 use zbus::blocking::Connection;
 
 pub const CAPABILITIES: &[&str] = &[

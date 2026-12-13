@@ -11,7 +11,8 @@ pub fn icon_reference() -> PathBuf {
             if installed.is_dir() {
                 installed
             } else {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ui/shell/assets/icons/veltrix")
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../ui/shell/assets/icons/veltrix")
             }
         })
 }
