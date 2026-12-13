@@ -52,6 +52,8 @@ lib/veltrix-host/build/
 *.jpeg
 *.gif
 *.webp
+# Installer interface previews are shipped assets, not recordings.
+!ui/installer/assets/*.jpg
 
 # Antigravity / Agent
 .agent/
