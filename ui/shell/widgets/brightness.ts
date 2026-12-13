@@ -180,8 +180,8 @@ const brightnessWidget: AtomicWidget = {
     // whichever poller (bar/CC/detail) is currently live.
     getFill: (size) => size === WidgetSize.TALL ? _cachedPct / 100 : 0,
     watchActive: (cb) => {
-        const id = GLib.timeout_add(GLib.PRIORITY_LOW, 2000, () => { cb(); return GLib.SOURCE_CONTINUE })
-        return () => { try { GLib.source_remove(id) } catch {} }
+        let id: number | null = GLib.timeout_add(GLib.PRIORITY_LOW, 2000, () => { cb(); return GLib.SOURCE_CONTINUE })
+        return () => { if (id !== null) { GLib.source_remove(id); id = null } }
     },
 }
 
