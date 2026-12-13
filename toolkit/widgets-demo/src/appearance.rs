@@ -6,7 +6,6 @@ use crate::panel::PanelMaterial;
 use nk_platform::exports::Exports;
 use nk_platform::portal::{self, NAMESPACES};
 use nk_platform::styles::Styles;
-use nk_render::Color;
 use nk_widgets::{Metrics, Palette, Result};
 use serde_json::Value;
 use std::{collections::HashMap, path::Path, sync::mpsc};
@@ -34,8 +33,6 @@ pub struct Appearance {
     pub range: nk_widgets::RangeStyle,
     /// The switch's look (components.json `switch`).
     pub switch: nk_widgets::SwitchStyle,
-    /// The accent palette by name (colors.json `accents`).
-    pub accents: Vec<(String, Color)>,
 }
 fn number(v: &Value) -> Result<f32> {
     v.as_f64()
@@ -60,7 +57,6 @@ impl Appearance {
             choices,
             range,
             switch,
-            accents,
             text: style,
             ..
         } = Styles::new(&exports, &portal)?;
@@ -122,7 +118,6 @@ impl Appearance {
             choices,
             range,
             switch,
-            accents,
             titlebar_double_click_ms: recipe["doubleClickMs"]
                 .as_u64()
                 .and_then(|v| u32::try_from(v).ok())
