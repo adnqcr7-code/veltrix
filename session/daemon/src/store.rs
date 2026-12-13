@@ -513,6 +513,12 @@ mod tests {
     #[test]
     fn refused_writes_recover_the_live_model_without_resurrecting_removed_records() {
         use std::os::unix::fs::PermissionsExt;
+        // Root ignores the read-only modes below, so the writes this test
+        // needs refused would succeed and `dirty` would never set. The
+        // behaviour is covered wherever tests run unprivileged (CI).
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
         let store = scratch("unwritable");
         store.compact(&[n(1)]).unwrap();
         let journal = store.dir.join("history.jsonl");
