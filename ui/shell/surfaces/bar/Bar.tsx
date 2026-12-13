@@ -1570,8 +1570,18 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     const next = regionConfig.formatClock()
     if (timeLabel.label !== next) timeLabel.label = next
   }
-  const clockTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => { updateClock(); return GLib.SOURCE_CONTINUE })
-  timeLabel.connect("unrealize", () => { try { GLib.source_remove(clockTimer) } catch {} })
+  // Arm on realize, clear+zero on unrealize: a const timer removed on the
+  // first unrealize left a dead clock on re-realize, and a second unrealize
+  // re-removed the dead id (GLib-CRITICAL — try/catch cannot suppress it).
+  let clockTimer = 0
+  const armClock = () => {
+    if (clockTimer) return
+    updateClock()
+    clockTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => { updateClock(); return GLib.SOURCE_CONTINUE })
+  }
+  timeLabel.connect("realize", armClock)
+  timeLabel.connect("unrealize", () => { if (clockTimer) { GLib.source_remove(clockTimer); clockTimer = 0 } })
+  if (timeLabel.get_realized()) armClock()
   regionConfig.connect("changed", updateClock)
   updateClock()
   // The Hijri date beside the Gregorian clock (Phase 1, I2): "· 2 Jumada
