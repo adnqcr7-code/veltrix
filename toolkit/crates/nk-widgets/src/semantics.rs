@@ -53,9 +53,12 @@ impl Tree {
                 n.attributes
                     .insert("application-name".into(), widget.name.clone());
             }
-            n.attributes.insert("veltrix-node-id".into(), id.to_string());
             n.attributes
-                .insert("veltrix-tree-generation".into(), self.generation.to_string());
+                .insert("veltrix-node-id".into(), id.to_string());
+            n.attributes.insert(
+                "veltrix-tree-generation".into(),
+                self.generation.to_string(),
+            );
             let mut r = widget.bounds;
             let mut ancestor = Some(id);
             let mut sidebar = false;
