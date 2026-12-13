@@ -506,6 +506,8 @@ export default function DockCore(gdkmonitor: any, axis: AxisAdapter) {
                 }
             })
 
+            axis.endLayoutPass()
+
             // Step 3: bar size + centering + input region
             const roundedTotal = Math.round(totalBarMain)
             axis.centerBar(roundedTotal, scrollOffset)
@@ -890,8 +892,12 @@ export default function DockCore(gdkmonitor: any, axis: AxisAdapter) {
                 // not a symbolic file. A theme with none of these names falls to
                 // application-x-executable until the interface icon theme's shipped fallback
                 // exists (#587). ("crys-grid" was a dead name — no such icon exists anywhere.)
+                // nd-view-grid-symbolic last: our own theme (Inherits=hicolor
+                // only) has none of the names above, so on a stock Veltrix
+                // theme the launcher painted NOTHING — an invisible dock slot
+                // (sandbox test). A richer user theme still wins first.
                 icon_name: ["view-app-grid", "org.gnome.Shell.Apps", "view-app-grid-symbolic",
-                    "org.gnome.Shell.Apps-symbolic"],
+                    "org.gnome.Shell.Apps-symbolic", "nd-view-grid-symbolic"],
                 launch: () => { shellActions.toggleAppGrid?.() }
             }
             configs.push({
@@ -1308,7 +1314,7 @@ export default function DockCore(gdkmonitor: any, axis: AxisAdapter) {
     const throttledUpdate = () => {
         if (updateTimer) GLib.source_remove(updateTimer)
         updateTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 32, () => {
-            update(); updateTimer = null; return GLib.SOURCE_REMOVE
+            updateTimer = null; update(); return GLib.SOURCE_REMOVE
         })
     }
 

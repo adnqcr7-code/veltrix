@@ -20,11 +20,32 @@ import inputYield from "../../core/InputYield"
 import { dockSettings, dockSideState, DOCK_SCREEN_GAP } from "./state"
 import type { AnimState } from "./state"
 import { cairoDraw } from "../../../lib/veltrix-kit/platform/cairo-draw"
-import { trackGlass } from "../../../lib/veltrix-kit/platform/material"
+import { compositorPaintsGlass, trackGlass } from "../../../lib/veltrix-kit/platform/material"
+import { drawSquircle } from "../../common/DrawingUtils"
+import { glassAlphaFor, glassTintFor } from "../../common/ShellGlass"
+import Theme from "../../core/ThemeManager"
 import { BAR_H } from "../bar/capsule"
 import { iconDirection } from "../../../lib/rtl"
 
 type Rect = { x: number, y: number, width: number, height: number }
+
+/** The capsule's glass where the compositor does not paint it (Hyprland, the
+ *  shipping session): Hyalo paints from the `trackGlass` shape, but a plain
+ *  box/DrawingArea paints NOTHING there — the dock was naked icons with no
+ *  pill on any non-Hyalo compositor (matched-config sandbox test,
+ *  2026-12-12; the bar strip and panels already paint via SquircleContainer).
+ *  Same recipe as SquircleContainer's glass: dock-role alpha, surface tint,
+ *  gloss, 1px white rim. On Hyprland the alpha also clears the blur
+ *  layerrule's ignore_alpha, which is what blurs the backdrop. */
+function paintDockGlass(widget: Gtk.Widget, cr: any, x: number, y: number, w: number, h: number) {
+    if (w <= 0 || h <= 0 || compositorPaintsGlass(widget)) return
+    cr.save()
+    cr.translate(x, y)
+    drawSquircle(cr, w, h, undefined, glassAlphaFor(widget, "dock"), true,
+        glassTintFor(widget), Math.min(w, h) / 2, true,
+        { r: 1, g: 1, b: 1, a: 0.2 }, 3.2, 1, 0)
+    cr.restore()
+}
 
 // Widgets the adapter builds; DockCore assembles them into the window.
 export interface AxisWidgets {
@@ -102,6 +123,9 @@ export interface AxisAdapter {
     // axis can reset per-frame accumulators (V tracks the peak icon cross-extent here)
     beginLayoutPass(): void
     applyIconLayout(m: IconLayout): void
+    // called once at the end of each layout pass: grow/shrink the capsule's
+    // cross extent to the pass's peak icon (magnification spill fix)
+    endLayoutPass(): void
     applySeparatorLayout(m: SepLayout): void
     // pre-size a rest-state item on first render to avoid a flash (V only; H no-op)
     preSizeRestItem(gtkRev: any): void
@@ -158,6 +182,10 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
     // up from the screen bottom; both buildInputRegion and beyondPill use it.
     const CROSS_PAD = 6
     let peakIconCross = DOCK_CONSTANTS.ICON_SIZE
+    // The capsule's cross extent (height here): rest pill, growing with the
+    // peak magnified icon so icons never spill past the glass. peakIconCross
+    // is spring-animated, so following it per layout pass is already smooth.
+    let capsuleCross = DOCK_CONSTANTS.PILL_HEIGHT
     const reach = () =>
         Math.max(
             DOCK_CONSTANTS.EXCLUSIVE_ZONE,
@@ -196,9 +224,9 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
                 vexpand: false,
             })
 
-            // The capsule's box, nothing painted: Hyalo paints the glass from the shape it
-            // declares (#684), which is the whole box.
-            const gloss = new Gtk.Box({
+            // The capsule's box: Hyalo paints the glass from the shape it
+            // declares (#684), which is the whole box; elsewhere paintDockGlass.
+            const gloss = new Gtk.DrawingArea({
                 name: "dock-gloss-layer",
                 valign: Gtk.Align.END,
                 halign: Gtk.Align.START,
@@ -206,6 +234,8 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
                 margin_bottom: DOCK_SCREEN_GAP,
                 can_focus: false,
             })
+            gloss.set_draw_func(cairoDraw((_, cr, w, h) => paintDockGlass(gloss, cr, 0, 0, w, h)))
+            Theme.connect("changed", () => { if (gloss.get_mapped()) gloss.queue_draw() })
             trackGlass(gloss, () => {
                 const pw = gloss.get_width(), ph = gloss.get_height()
                 return [{ x: 0, y: 0, w: pw, h: ph, radius: Math.min(pw, ph) / 2, exponent: 3.2 }]
@@ -240,7 +270,7 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
             lastRenderedWidth = s
             bar.set_size_request(s, -1)
             const targetW = s + (DOCK_CONSTANTS.BASE_MARGIN * 2)
-            da.set_size_request(targetW, DOCK_CONSTANTS.PILL_HEIGHT)
+            da.set_size_request(targetW, capsuleCross)
             da.queue_draw()
         },
 
@@ -310,6 +340,22 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
                     ;(icon as any).set_content_height?.(tps)
                 }
             }
+        },
+
+        endLayoutPass() {
+            const cross = Math.max(DOCK_CONSTANTS.PILL_HEIGHT,
+                peakIconCross + DOCK_CONSTANTS.PILL_PADDING * 2)
+            if (cross === capsuleCross) return
+            capsuleCross = cross
+            // Glass (client paint + Hyalo's declared shape, read from the da's
+            // box every frame), the bar (overflow hidden would clip the bulge)
+            // and the shim all take the grown height; all are END-anchored, so
+            // the pill grows up from the screen edge and icons stay inside it
+            // with PILL_PADDING air on the inner edge, as at rest.
+            da.height_request = cross
+            bar.height_request = cross
+            shim.height_request = cross
+            da.queue_draw()
         },
 
         applySeparatorLayout(m: SepLayout) {
@@ -452,7 +498,9 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
 
         mainStart: (extent: number) => Math.max(0, (monMain - extent) / 2),
         onSettingsResize() {
+            capsuleCross = DOCK_CONSTANTS.PILL_HEIGHT
             da.height_request = DOCK_CONSTANTS.PILL_HEIGHT
+            bar.height_request = DOCK_CONSTANTS.PILL_HEIGHT
             shim.height_request = DOCK_CONSTANTS.PILL_HEIGHT
             da.margin_bottom = DOCK_SCREEN_GAP
             shim.margin_bottom = DOCK_SCREEN_GAP
@@ -499,12 +547,16 @@ export function verticalAxis(gdkmonitor: any): AxisAdapter {
     let lastRenderedShimTop = -1
     let lastExclZone = -999
 
+    // The capsule's cross extent (width here): rest pill, growing with the
+    // peak magnified icon so icons never spill past the glass (see H axis).
+    let capsuleCross = DOCK_CONSTANTS.PILL_HEIGHT
+
     // The capsule inside `da` (w×h), which spans the surface: the shape Hyalo paints.
     const capsuleIn = (w: number, h: number): Rect => {
-        const width = DOCK_CONSTANTS.PILL_HEIGHT
+        const width = capsuleCross
         const height = smoothedBarMain + DOCK_CONSTANTS.BASE_MARGIN * 2
         return {
-            x: position === 'right' ? w - DOCK_CONSTANTS.EXCLUSIVE_ZONE : DOCK_SCREEN_GAP,
+            x: position === 'right' ? w - DOCK_SCREEN_GAP - width : DOCK_SCREEN_GAP,
             y: Math.max(0, Math.round(getGtkCenter(h) - height / 2)),
             width, height,
         }
@@ -584,8 +636,12 @@ export function verticalAxis(gdkmonitor: any): AxisAdapter {
                         shim.margin_top = shimTop
                     }
                 }
-                // Nothing painted: Hyalo paints the capsule's glass from the shape below (#684).
+                // Hyalo paints the capsule's glass from the shape below (#684);
+                // elsewhere paintDockGlass paints the same capsule.
+                const cap = capsuleIn(_w, _h)
+                paintDockGlass(da, _cr, cap.x, cap.y, cap.width, cap.height)
             }))
+            Theme.connect("changed", () => { if (da.get_mapped()) da.queue_draw() })
             const pillArea = da
             trackGlass(pillArea, () => {
                 const { x, y, width, height } = capsuleIn(pillArea.get_width(), pillArea.get_height())
@@ -626,7 +682,7 @@ export function verticalAxis(gdkmonitor: any): AxisAdapter {
             if (s === lastRenderedHeight && shimTop === lastRenderedShimTop) return
             lastRenderedHeight = s
             lastRenderedShimTop = shimTop
-            bar.set_size_request(ph, s)
+            bar.set_size_request(Math.max(ph, capsuleCross), s)
             shim.margin_top = shimTop
             da.queue_draw()
         },
@@ -685,6 +741,18 @@ export function verticalAxis(gdkmonitor: any): AxisAdapter {
                     icon.halign = edgeAlign
                 }
             }
+        },
+
+        endLayoutPass() {
+            const cross = Math.max(DOCK_CONSTANTS.PILL_HEIGHT,
+                peakIconCross + DOCK_CONSTANTS.PILL_PADDING * 2)
+            if (cross === capsuleCross) return
+            capsuleCross = cross
+            // capsuleIn reads capsuleCross for both the client paint and
+            // Hyalo's declared shape; the bar takes the grown width too so
+            // its allocation covers the magnified icons it holds.
+            if (bar) bar.width_request = cross
+            da.queue_draw()
         },
 
         applySeparatorLayout(m: SepLayout) {
@@ -879,6 +947,8 @@ export function verticalAxis(gdkmonitor: any): AxisAdapter {
             Math.max(0, Math.round(getGtkCenter(realizedMain) - extent / 2)),
 
         onSettingsResize() {
+            capsuleCross = DOCK_CONSTANTS.PILL_HEIGHT
+            if (bar) bar.width_request = DOCK_CONSTANTS.PILL_HEIGHT
             if (gapOnStart) shim.margin_start = DOCK_SCREEN_GAP
             else shim.margin_end = DOCK_SCREEN_GAP
             // The pill's X is computed inside the draw func from EXCLUSIVE_ZONE; nothing
