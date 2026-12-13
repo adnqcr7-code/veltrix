@@ -483,6 +483,7 @@
     "settings.safety.state": "51fd67e0",
     "settings.safety.state.on": "0bed2fc6",
     "settings.safety.state.off": "69470cc2",
+    "settings.safety.state.not-applied": "5788c78f",
     "settings.safety.state.partial": "5442e8d1",
     "settings.safety.state.unverified": "3021d773",
     "settings.safety.state.partial-off-note": "4fae80b1",
@@ -905,6 +906,7 @@
     "prism.placeholder": "0f2541c0",
     "prism.section.apps": "76c74bd0",
     "prism.section.files": "95c6a85a",
+    "prism.no-results": "7f54ed3f",
     "workspace.mode.floating": "ab224b51",
     "workspace.mode.tiling": "8ac3e000",
     "overview.workspace": "532c67fe",
@@ -1036,7 +1038,7 @@
     "island.agent.reset": "7f031b1a",
     "island.agent.tokens": "200ea2b2",
     "island.agent.tokens-cached": "4fa6e428",
-    "island.agent.empty": "7faadbe2",
+    "island.agent.empty": "0a4f3cb0",
     "island.agent.open-settings": "8dc2cdd5",
     "island.agent.error.died": "b877b14e",
     "island.agent.error.empty": "1326339d",
@@ -1159,17 +1161,19 @@
   },
   "locales": {
     "ar": {
-      "translated": 1153,
-      "of": 1155,
+      "translated": 1155,
+      "of": 1157,
       "untranslated": [
         "settings.safety.state.partial-off-note",
         "settings.safety.state.unverified"
       ],
-      "stale": []
+      "stale": [
+        "island.agent.empty"
+      ]
     },
     "de": {
-      "translated": 767,
-      "of": 1155,
+      "translated": 768,
+      "of": 1157,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -1522,6 +1526,7 @@
         "settings.safety.state.dns",
         "settings.safety.state.hosts",
         "settings.safety.state.hosts-none",
+        "settings.safety.state.not-applied",
         "settings.safety.state.off",
         "settings.safety.state.on",
         "settings.safety.state.partial",
@@ -1561,6 +1566,7 @@
         "workspace.mode.tiling"
       ],
       "stale": [
+        "island.agent.empty",
         "settings.about.group.veltrix",
         "settings.about.update.available.desc",
         "settings.ai.allow-file-read.desc",
@@ -1580,14 +1586,16 @@
       ]
     },
     "es": {
-      "translated": 1155,
-      "of": 1155,
+      "translated": 1157,
+      "of": 1157,
       "untranslated": [],
-      "stale": []
+      "stale": [
+        "island.agent.empty"
+      ]
     },
     "fr": {
-      "translated": 767,
-      "of": 1155,
+      "translated": 768,
+      "of": 1157,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -1940,6 +1948,7 @@
         "settings.safety.state.dns",
         "settings.safety.state.hosts",
         "settings.safety.state.hosts-none",
+        "settings.safety.state.not-applied",
         "settings.safety.state.off",
         "settings.safety.state.on",
         "settings.safety.state.partial",
@@ -1979,6 +1988,7 @@
         "workspace.mode.tiling"
       ],
       "stale": [
+        "island.agent.empty",
         "settings.about.group.veltrix",
         "settings.about.update.available.desc",
         "settings.ai.allow-file-read.desc",
@@ -1998,8 +2008,8 @@
       ]
     },
     "it": {
-      "translated": 767,
-      "of": 1155,
+      "translated": 768,
+      "of": 1157,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -2352,6 +2362,7 @@
         "settings.safety.state.dns",
         "settings.safety.state.hosts",
         "settings.safety.state.hosts-none",
+        "settings.safety.state.not-applied",
         "settings.safety.state.off",
         "settings.safety.state.on",
         "settings.safety.state.partial",
@@ -2391,6 +2402,7 @@
         "workspace.mode.tiling"
       ],
       "stale": [
+        "island.agent.empty",
         "settings.about.group.veltrix",
         "settings.about.update.available.desc",
         "settings.ai.allow-file-read.desc",
@@ -2410,8 +2422,8 @@
       ]
     },
     "ja": {
-      "translated": 767,
-      "of": 1155,
+      "translated": 768,
+      "of": 1157,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -2764,6 +2776,7 @@
         "settings.safety.state.dns",
         "settings.safety.state.hosts",
         "settings.safety.state.hosts-none",
+        "settings.safety.state.not-applied",
         "settings.safety.state.off",
         "settings.safety.state.on",
         "settings.safety.state.partial",
@@ -2803,6 +2816,7 @@
         "workspace.mode.tiling"
       ],
       "stale": [
+        "island.agent.empty",
         "settings.about.group.veltrix",
         "settings.about.update.available.desc",
         "settings.ai.allow-file-read.desc",
@@ -2822,8 +2836,8 @@
       ]
     },
     "nl": {
-      "translated": 767,
-      "of": 1155,
+      "translated": 768,
+      "of": 1157,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -3176,6 +3190,7 @@
         "settings.safety.state.dns",
         "settings.safety.state.hosts",
         "settings.safety.state.hosts-none",
+        "settings.safety.state.not-applied",
         "settings.safety.state.off",
         "settings.safety.state.on",
         "settings.safety.state.partial",
@@ -3215,6 +3230,7 @@
         "workspace.mode.tiling"
       ],
       "stale": [
+        "island.agent.empty",
         "settings.about.group.veltrix",
         "settings.about.update.available.desc",
         "settings.ai.allow-file-read.desc",
@@ -3234,8 +3250,8 @@
       ]
     },
     "pl": {
-      "translated": 767,
-      "of": 1155,
+      "translated": 768,
+      "of": 1157,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -3588,6 +3604,7 @@
         "settings.safety.state.dns",
         "settings.safety.state.hosts",
         "settings.safety.state.hosts-none",
+        "settings.safety.state.not-applied",
         "settings.safety.state.off",
         "settings.safety.state.on",
         "settings.safety.state.partial",
@@ -3627,6 +3644,7 @@
         "workspace.mode.tiling"
       ],
       "stale": [
+        "island.agent.empty",
         "settings.about.group.veltrix",
         "settings.about.update.available.desc",
         "settings.ai.allow-file-read.desc",
@@ -3646,8 +3664,8 @@
       ]
     },
     "pt-BR": {
-      "translated": 767,
-      "of": 1155,
+      "translated": 768,
+      "of": 1157,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -4000,6 +4018,7 @@
         "settings.safety.state.dns",
         "settings.safety.state.hosts",
         "settings.safety.state.hosts-none",
+        "settings.safety.state.not-applied",
         "settings.safety.state.off",
         "settings.safety.state.on",
         "settings.safety.state.partial",
@@ -4039,6 +4058,7 @@
         "workspace.mode.tiling"
       ],
       "stale": [
+        "island.agent.empty",
         "settings.about.group.veltrix",
         "settings.about.update.available.desc",
         "settings.ai.allow-file-read.desc",
@@ -4058,8 +4078,8 @@
       ]
     },
     "pt-PT": {
-      "translated": 767,
-      "of": 1155,
+      "translated": 768,
+      "of": 1157,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -4412,6 +4432,7 @@
         "settings.safety.state.dns",
         "settings.safety.state.hosts",
         "settings.safety.state.hosts-none",
+        "settings.safety.state.not-applied",
         "settings.safety.state.off",
         "settings.safety.state.on",
         "settings.safety.state.partial",
@@ -4451,6 +4472,7 @@
         "workspace.mode.tiling"
       ],
       "stale": [
+        "island.agent.empty",
         "settings.about.group.veltrix",
         "settings.about.update.available.desc",
         "settings.ai.allow-file-read.desc",
@@ -4470,8 +4492,8 @@
       ]
     },
     "ru": {
-      "translated": 767,
-      "of": 1155,
+      "translated": 768,
+      "of": 1157,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -4824,6 +4846,7 @@
         "settings.safety.state.dns",
         "settings.safety.state.hosts",
         "settings.safety.state.hosts-none",
+        "settings.safety.state.not-applied",
         "settings.safety.state.off",
         "settings.safety.state.on",
         "settings.safety.state.partial",
@@ -4863,6 +4886,7 @@
         "workspace.mode.tiling"
       ],
       "stale": [
+        "island.agent.empty",
         "settings.about.group.veltrix",
         "settings.about.update.available.desc",
         "settings.ai.allow-file-read.desc",
@@ -4882,8 +4906,8 @@
       ]
     },
     "zh-CN": {
-      "translated": 767,
-      "of": 1155,
+      "translated": 768,
+      "of": 1157,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -5236,6 +5260,7 @@
         "settings.safety.state.dns",
         "settings.safety.state.hosts",
         "settings.safety.state.hosts-none",
+        "settings.safety.state.not-applied",
         "settings.safety.state.off",
         "settings.safety.state.on",
         "settings.safety.state.partial",
@@ -5275,6 +5300,7 @@
         "workspace.mode.tiling"
       ],
       "stale": [
+        "island.agent.empty",
         "settings.about.group.veltrix",
         "settings.about.update.available.desc",
         "settings.ai.allow-file-read.desc",
