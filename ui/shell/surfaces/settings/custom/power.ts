@@ -1,4 +1,5 @@
 import Gtk from "gi://Gtk?version=4.0"
+import GLib from "gi://GLib"
 import { execAsync } from "../../../../lib/process"
 import { listGroup, bindWhileRealized, onPageShown } from "../SettingsHelpers"
 import { uiIcon } from "../../../core/Icons"
@@ -91,7 +92,7 @@ export const build = (_ctx: PageCtx) => {
                     const id = row.get_name()
                     if (id) {
                         checkIcons.get(id)!.visible = true
-                        if (!syncing) execAsync(["powerprofilesctl", "set", id]).catch(console.error)
+                        if (!syncing && GLib.find_program_in_path("powerprofilesctl")) execAsync(["powerprofilesctl", "set", id]).catch(console.error)
                     }
                 }
             })
@@ -101,6 +102,7 @@ export const build = (_ctx: PageCtx) => {
             // rather than trusting the first answer. (Game Mode used to swap
             // it on the way in and out; it was deleted with Game Mode.)
             onPageShown(() => {
+                if (!GLib.find_program_in_path("powerprofilesctl")) return
                 execAsync(["powerprofilesctl", "get"]).then((cur: string) => {
                     const id = cur.trim()
                     const idx = profiles.findIndex(p => p.id === id)
