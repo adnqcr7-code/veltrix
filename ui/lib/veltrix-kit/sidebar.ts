@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import Gtk from "gi://Gtk?version=4.0"
+import GLib from "gi://GLib"
 import { VeltrixPickList } from "./list"
 import Gio from "gi://Gio"
 import Pango from "gi://Pango"
@@ -132,6 +133,30 @@ export function VeltrixSidebar(
             if (row.get_name() === id) {
                 row.set_selectable(true)
                 list.select_row(row)
+                // Programmatic navigation (IPC/search/deep link) to a lower
+                // page left the highlight off-screen — the sidebar never
+                // scrolled to its own selection (sandbox test).
+                // Gtk.ListBox has no scroll_to (that's ListView): drive the
+                // ancestor scrolled window's adjustment by hand.
+                const scroll = () => {
+                    let w: Gtk.Widget | null = list.get_parent()
+                    while (w && !(w instanceof Gtk.ScrolledWindow)) w = w.get_parent()
+                    if (!w) return
+                    const adj = (w as Gtk.ScrolledWindow).get_vadjustment()
+                    const [ok, , y] = row.translate_coordinates(list, 0, 0)
+                    if (!ok || y === null || y === undefined) return
+                    const page = adj.get_page_size()
+                    const top = adj.get_value()
+                    if (y < top) adj.set_value(y)
+                    else if (y + row.get_height() > top + page) adj.set_value(y + row.get_height() - page)
+                }
+                scroll()
+                // Selection often happens before the list is mapped/laid out
+                // (page built, then navigated to) — coordinates then lie.
+                GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => { scroll(); return GLib.SOURCE_REMOVE })
+                // First open: the window presents/resizes after navigation and
+                // GTK resets the adjustment — one delayed retry lands it.
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 350, () => { scroll(); return GLib.SOURCE_REMOVE })
                 return
             }
         }

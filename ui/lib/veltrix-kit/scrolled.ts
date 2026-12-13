@@ -277,6 +277,10 @@ export function attachScrollBar(
         })
     }
 
+    // GTK auto-removes tick callbacks on unrealize; without clearing the id
+    // here, animateTo early-returned forever after a mid-animation unmap.
+    bar.connect("unrealize", () => { tickId = 0; thumbW = targetW })
+
     bar.set_draw_func(cairoDraw((da: any, cr: any, w: number, h: number) => {
         const t = thumbRect(h)
         if (!t) return

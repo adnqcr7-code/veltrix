@@ -236,12 +236,12 @@ export function makeSlider(opts: SliderOpts): Gtk.Widget {
         if (debounce > 0) {
             if (pendingId) GLib.source_remove(pendingId)
             pendingId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, debounce, () => {
-                onChange(valueOf()); pendingId = 0; return GLib.SOURCE_REMOVE
+                pendingId = 0; onChange(valueOf()); return GLib.SOURCE_REMOVE
             })
         } else {
             if (!pendingId) {
                 pendingId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-                    onChange(valueOf()); pendingId = 0; return GLib.SOURCE_REMOVE
+                    pendingId = 0; onChange(valueOf()); return GLib.SOURCE_REMOVE
                 })
             }
         }
