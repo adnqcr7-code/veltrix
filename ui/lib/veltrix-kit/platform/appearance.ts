@@ -257,7 +257,7 @@ export function watchAppearance(
       return GLib.SOURCE_REMOVE
     })
   }
-  const unsubs: (() => void)[] = [() => { if (pending) GLib.source_remove(pending) }]
+  const unsubs: (() => void)[] = [() => { if (pending) { GLib.source_remove(pending); pending = 0 } }]
 
   if (opts.channel === "mirror") {
     // A DIRECTORY monitor: the file is replaced by rename on every save, and a
@@ -307,5 +307,10 @@ export function watchAppearance(
     }
   }
 
-  return () => { for (const u of unsubs) { try { u() } catch {} } }
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    for (const u of unsubs) { try { u() } catch {} }
+  }
 }
