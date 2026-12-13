@@ -122,7 +122,8 @@ fn every_portal_tuple_selects_exactly_one_set_and_off_palette_accents_nearest_ma
     // demand an exact match. A color-scheme the portal cannot say (0) and a
     // missing portal are still errors.
     assert_eq!(
-        e.palette(&portal((1., 0., 0.), 1, false, "opaque")).unwrap()["tuple"],
+        e.palette(&portal((1., 0., 0.), 1, false, "opaque"))
+            .unwrap()["tuple"],
         json!([8, true, false, "opaque"])
     );
     assert!(
