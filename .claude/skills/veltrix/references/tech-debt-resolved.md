@@ -2629,3 +2629,6 @@ See `toolkit/phase0/EVIDENCE-846.md`; draft/CI status is recorded on #846's PR.
   to `peakIconCross + 2*PILL_PADDING` each layout pass (both axes; the peak is
   spring-animated, so the growth is smooth) — client paint and Hyalo's
   declared `trackGlass` shape both read it, so neither path can drift.
+
+- **Installer preview assets vs `*.jpg` gitignore (2026-12-13):** `ui/installer/assets/interface-{macos,ipad}.jpg` were referenced by the interface step + PKGBUILD but never committed — repo-wide `*.jpg` ignore swallowed them, so makepkg died in `package_veltrix-installer`. Assets now committed (concept previews over the shipped wallpaper) with a `!ui/installer/assets/*.jpg` exception. Audit PKGBUILD `install` sources against `git ls-files` when adding assets; build outputs are the only legit untracked sources.
+- **Missing-helper status checks must be quiet (2026-12-13):** `getFilterStatus`/`getAnonymityStatus`/`runLeakCheck`/power-profile reads now `GLib.find_program_in_path` first and return null without spawning — absent helper is a supported state, and SpawnError/console.error noise at boot trips the smoke JS-error/CRITICAL gates. Smoke also pins `MESA_LOADER_DRIVER_OVERRIDE=kms_swrast` for aquamarine EGL on vkms and names its failing gate (settings check / grim) instead of exiting silently under `set -e`.
