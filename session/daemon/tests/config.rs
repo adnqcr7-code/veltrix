@@ -334,7 +334,11 @@ async fn config1_snapshot_apply_gate_and_other_writers() {
         let err = call::<(u64, OwnedValue)>(&conn, "Apply", &(key, value))
             .await
             .unwrap_err();
-        assert_eq!(error_name(err), "org.veltrix.Config1.Error.Invalid", "{key}");
+        assert_eq!(
+            error_name(err),
+            "org.veltrix.Config1.Error.Invalid",
+            "{key}"
+        );
     }
 
     let before: (u64, u64, String) = call(&conn, "Snapshot", &()).await.unwrap();
