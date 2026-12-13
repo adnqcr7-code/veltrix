@@ -2061,7 +2061,13 @@ async function streamCurl(req, onLine) {
     const retryMatch = /veltrix-retry:(\d+)/.exec(errRaw)
     const retryAfter = retryMatch ? parseInt(retryMatch[1], 10) : 0   // seconds, 0 = absent
     const err = errRaw.replace(/veltrix-http:\d+/, "").replace(/veltrix-retry:\S*/, "").trim()
-    const exitCode = proc.get_exit_status()
+    // get_exit_status() is only defined for a NORMAL exit — on a signalled
+    // process it is a GLib-GIO-CRITICAL (issue #6: cancelling a turn
+    // force_exit()s curl, then this line read its "exit status"). Report
+    // signalled as 128+sig, the shell convention; the retry path only
+    // distinguishes curl's own 28 (timeout) from everything else.
+    const exitCode = proc.get_if_exited() ? proc.get_exit_status()
+        : proc.get_if_signaled() ? 128 + proc.get_term_sig() : -1
     const ok = proc.get_successful()
     currentCurl = null
     // On an HTTP error the PROVIDER's explanation is in the body — that is the whole
