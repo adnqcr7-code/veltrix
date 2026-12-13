@@ -1222,9 +1222,8 @@ mod tests {
         // (VELTRIX fork, Phase 0 fix: the shipped `[rules.games]` is deleted with Game
         // Mode, so only the no-app-id rule is asserted here now.)
         assert_eq!(c.animations, AnimationsConfig::default());
-        for name in ["no-app-id"] {
-            assert!(rules.iter().any(|r| r.name == name && r.effects.animate == Some(false)), "{name} opens at once");
-        }
+        let name = "no-app-id";
+        assert!(rules.iter().any(|r| r.name == name && r.effects.animate == Some(false)), "{name} opens at once");
     }
 
     #[test]
