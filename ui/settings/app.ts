@@ -20,6 +20,12 @@ import compositor from "../shell/core/CompositorState"
 useNoGtkTheme()
 let window: Gtk.Window | null = null
 let initialized: Promise<void>
+// Held for the life of the process: an unreferenced exported object is
+// collected and stops answering with no error (the consent/screenshare
+// services carry the same note). This was a local in main(), so Settings'
+// Request interface died intermittently after a GC — the shell then burned
+// ~12 s of UnknownMethod retries per page navigation (sandbox test).
+let exportedSettings: ReturnType<typeof Gio.DBusExportedObject.wrapJSObject> | null = null
 const raise = () => {
     if (!window) return
     window.present()
@@ -65,7 +71,7 @@ app.start({
             raise()
         })()
         void initialized.catch(e => { console.error("[Settings] Startup:", String(e)); app.quit(1) })
-        const exported = Gio.DBusExportedObject.wrapJSObject(interfaceXml, {
+        exportedSettings = Gio.DBusExportedObject.wrapJSObject(interfaceXml, {
             RequestAsync([args]: [string[]], invocation: Gio.DBusMethodInvocation) {
                 void initialized.then(() => {
                     let response = "ok"
@@ -84,6 +90,6 @@ app.start({
                   .catch(e => invocation.return_value(new GLib.Variant("(s)", [`error: ${e}`])))
             },
         })
-        exported.export(Gio.DBus.session, "/org/veltrix/Settings")
+        exportedSettings.export(Gio.DBus.session, "/org/veltrix/Settings")
     },
 })
