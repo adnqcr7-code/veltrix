@@ -1167,12 +1167,14 @@ jobs:
       # The probe is TypeScript that imports `gi://GLib`, so it is bundled with
       # our own esbuild wrapper and run by gjs — the same two tools the bundle
       # itself is built with, rather than a Node reimplementation of them. gjs
-      # pulls the GLib typelib it needs; nothing else is required, because the
-      # probe touches no disk, opens no window and reads nothing about the
-      # machine it runs on.
+      # pulls the GLib typelib it needs. It also needs the Gtk4 typelib: the
+      # probe's import chain reaches ui/lib/rtl.ts, which imports
+      # `gi://Gtk?version=4.0` at top level — without it every probe crashed
+      # at import (and the control steps passed for the wrong reason), which
+      # is why this job was red every night while the probe logic was fine.
       - name: Install gjs + esbuild
         run: |
-          scripts/ci/apt.sh install gjs
+          scripts/ci/apt.sh install gjs gir1.2-gtk-4.0
           npm install -g esbuild@0.28.2
 
       # ⚠️ THE POSITIVE CONTROL COMES FIRST, and it is not ceremony. Until
