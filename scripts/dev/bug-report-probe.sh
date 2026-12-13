@@ -110,4 +110,63 @@ OUT6="$("$DOCTOR" --report --no-open --out "$T/doctor-out")" || fail "doctor --r
 echo "$OUT6" | grep -q "Report written to: $T/doctor-out/veltrix-bug-report-" || fail "doctor --report produced no report: $OUT6"
 pass "veltrix-doctor --report dispatches to veltrix-bug-report"
 
+# ── 7. --send posts to the reporter only with explicit consent ─────────────
+# Local stub reporter: records POST bodies, answers {ok,id}. No network
+# leaves the machine (VELTRIX_REPORTER_URL override).
+python3 - "$T/posts.log" "$T/stub.port" <<'PYEOF' &
+import http.server, json, sys
+out, portfile = sys.argv[1], sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        with open(out, "ab") as f:
+            f.write(body + b"\n")
+        data = json.dumps({"ok": True, "id": "probe-ref-1"}).encode()
+        self.send_response(201)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def log_message(self, *a):
+        pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(portfile, "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PYEOF
+STUB_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/stub.port" ] && break; sleep 0.2; done
+[ -f "$T/stub.port" ] || fail "stub reporter did not start"
+export VELTRIX_REPORTER_URL="http://127.0.0.1:$(cat "$T/stub.port")/api/report"
+
+# 7a. Piped "yes" without --yes: non-interactive stdin must NOT send.
+OUT7A="$(printf 'yes\n' | "$REPORTER" --send --no-open --title "probe no-consent")" || fail "--send no-consent run failed"
+echo "$OUT7A" | grep -q "not sending" || fail "non-interactive --send did not refuse: $OUT7A"
+[ -f "$T/posts.log" ] && fail "report was sent without explicit consent"
+pass "--send with piped stdin and no --yes sends nothing"
+
+# 7b. --send --yes posts exactly the reviewed report and prints the reference.
+OUT7B="$("$REPORTER" --send --yes --no-open --title "probe send")" || fail "--send --yes run failed"
+echo "$OUT7B" | grep -q "Report sent. Reference: probe-ref-1" || fail "no reference printed: $OUT7B"
+[ -f "$T/posts.log" ] || fail "stub received no POST"
+python3 - "$T/posts.log" <<'PYEOF' || fail "posted payload has the wrong shape"
+import json, sys
+payload = json.loads(open(sys.argv[1], "rb").readline())
+assert payload["title"] == "probe send", payload
+assert payload["version"].startswith("1.0"), payload
+assert payload["release"] == "1.0", payload
+assert payload["session"].startswith("Veltrix"), payload
+assert "Invalid Linux process name" in payload["body"], payload
+assert "/home/fakeuser" not in payload["body"], "home path leaked in sent body"
+print("payload ok")
+PYEOF
+pass "--send --yes posts the masked report and prints the reference id"
+
+# 7c. Send failure falls back to the GitHub issue flow.
+OUT7C="$(VELTRIX_REPORTER_URL="http://127.0.0.1:1/api/report" "$REPORTER" --send --yes --no-open --title "probe fallback" 2>&1)" || fail "--send fallback run failed"
+echo "$OUT7C" | grep -q "falling back to the GitHub issue flow" || fail "no fallback message: $OUT7C"
+echo "$OUT7C" | grep -q "Issue URL: https://github.com/adnqcr7-code/veltrix/issues/new" || fail "fallback printed no issue URL: $OUT7C"
+pass "--send failure falls back to the GitHub issue flow"
+kill "$STUB_PID" 2>/dev/null || true
+unset VELTRIX_REPORTER_URL
+
 echo "bug-report-probe: ALL PASS"
