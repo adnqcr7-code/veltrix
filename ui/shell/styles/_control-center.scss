@@ -327,6 +327,10 @@
 
     /* Calendar Cleanup */
     .nc-calendar-island {
+        // .cc-island's pill radius is for 1×1/2×1 tiles; on this big island
+        // the focus outline followed it and painted a giant cyan oval around
+        // the month (sandbox test). Match the squircle's RADIUS.xl instead.
+        border-radius: $veltrix-radius-xl;
         calendar {
             // color binds to --veltrix-text via the base layer's `calendar` rule
             // (ui/lib/veltrix-kit/styles/_base-layer.scss) → day numbers AND the month/year header follow the pin.
@@ -334,6 +338,16 @@
             background-color: transparent;
             border: none;
             box-shadow: none;
+            // The calendar node itself takes keyboard focus; GTK's default
+            // outline followed the island's pill radius and painted a giant
+            // oval around the whole month (sandbox test). The selected day
+            // cell already shows where focus is.
+            &:focus, &:focus-visible, &:focus-within {
+                outline-style: none;
+                outline-width: 0;
+                outline-color: transparent;
+                box-shadow: none;
+            }
 
             &.view, & header, & button {
                 background: none;
