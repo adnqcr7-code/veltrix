@@ -180,6 +180,12 @@ phase_boot() {
 # ─────────────────────────────────────────────────────────────────────────────
 phase_run() {
     export LIBGL_ALWAYS_SOFTWARE=1       # mesa llvmpipe/kms_swrast on the vkms node
+    # aquamarine picks its EGL device by DRM node; on vkms the only working
+    # renderer is mesa's kms_swrast. Without pinning it, eglQueryDeviceStringEXT
+    # can fail with EGL_BAD_PARAMETER ("Can't create renderer, no matching
+    # devices") and grim/settings mapping die silently downstream.
+    export MESA_LOADER_DRIVER_OVERRIDE=kms_swrast
+    export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
     export LANG=C.UTF-8
     mkdir -p "$HOME/.cache"              # Hyprland's crash-report dir lives under it
 
@@ -291,12 +297,21 @@ phase_run() {
         || { log "FAIL: shell never published org.veltrix.Shell"; exit 1; }
 
     log "IPC OK — org.veltrix.Shell answers"
-    VELTRIX_SETTINGS_CHECK_ISOLATED=1 "$REPO/scripts/ci/settings-process-check.sh" /tmp/smoke/veltrix-ipc /tmp/smoke
+    if ! VELTRIX_SETTINGS_CHECK_ISOLATED=1 "$REPO/scripts/ci/settings-process-check.sh" /tmp/smoke/veltrix-ipc /tmp/smoke; then
+        log "FAIL: settings process check (see PASS lines above for how far it got)"
+        exit 1
+    fi
 
 
     # ── 5. Screenshots for human review (NOT a gate beyond grim succeeding) ───
     sleep 4                                   # let the first frames render
-    grim /tmp/smoke/desktop.png
+    if ! grim /tmp/smoke/desktop.png 2>/tmp/smoke/grim.err; then
+        sleep 3
+        grim /tmp/smoke/desktop.png 2>>/tmp/smoke/grim.err || {
+            log "FAIL: grim could not capture desktop.png: $(cat /tmp/smoke/grim.err)"
+            exit 1
+        }
+    fi
     log "captured desktop.png"
     # Control Center open — best-effort: a CC regression shouldn't mask the
     # boot gate, but the picture is valuable to reviewers.
