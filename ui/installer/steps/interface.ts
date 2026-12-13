@@ -10,8 +10,9 @@
 //
 // Each option shows a real preview image: the macOS desktop and the
 // iPad home screen as the concept renders draw them
-// (`ui/installer/assets/interface-{macos,ipad}.jpg`, downscaled from
-// `~/workspace/veltrix/concept/desktop.png` and `view-ipad.png`).
+// (`ui/installer/assets/interface-{macos,ipad}.jpg` — committed assets;
+// .gitignore carries an exception because *.jpg is ignored repo-wide,
+// which is how they once went missing from git and broke packaging).
 // The images are labelled previews on the page itself — they are renders
 // of the design, not screenshots of the installed machine — and a missing
 // file degrades to a text card rather than a broken image: the choice
