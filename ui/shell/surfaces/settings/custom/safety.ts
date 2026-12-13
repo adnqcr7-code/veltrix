@@ -310,7 +310,12 @@ export const build = (ctx: PageCtx) => {
                         footerLabel.label = line
                         applyButton.visible = false
                     } else if (st.on === "off") {
-                        footerLabel.label = t("settings.safety.state.off")
+                        // Toggle ON + system off is the not-applied state, not
+                        // "Off" — the switch and the status line contradicted
+                        // each other on first run (sandbox test).
+                        footerLabel.label = safetyConfig.contentFilter
+                            ? t("settings.safety.state.not-applied")
+                            : t("settings.safety.state.off")
                         applyButton.visible = safetyConfig.contentFilter
                     } else {
                         // N3: partial is a checked state, not an unknown

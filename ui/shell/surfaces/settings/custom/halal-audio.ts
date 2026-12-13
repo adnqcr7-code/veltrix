@@ -1,3 +1,4 @@
+import Gio from "gi://Gio"
 import Gtk from "gi://Gtk?version=4.0"
 import Pango from "gi://Pango"
 import { VeltrixButton, showVeltrixAlert } from "../../../../lib/veltrix-kit"
@@ -224,25 +225,26 @@ export const build = (ctx: PageCtx) => {
 
             const pickFile = (onPick: (path: string) => void) => {
                 const root = ctx.page.get_root() as Gtk.Window | null
-                const chooser = new Gtk.FileChooserNative({
+                // Gtk.FileDialog, like every other picker in Settings —
+                // FileChooserNative was the one holdout (and the one
+                // style-ownership-check could not account for).
+                const dialog = new Gtk.FileDialog({
                     title: t("settings.halalAudio.filter.audio"),
-                    action: Gtk.FileChooserAction.OPEN,
-                    transient_for: root,
+                    modal: true,
                 })
                 const filter = new Gtk.FileFilter({ name: t("settings.halalAudio.filter.audio") })
                 for (const pattern of ["*.wav", "*.mp3", "*.flac", "*.ogg", "*.m4a", "*.opus"]) {
                     filter.add_pattern(pattern)
                 }
-                chooser.add_filter(filter)
-                chooser.connect("response", (_c: any, response: number) => {
-                    if (response !== Gtk.ResponseType.ACCEPT) return
-                    const file = chooser.get_file()
-                    if (!file) return
-                    const path = file.get_path()
-                    if (!path) return
-                    onPick(path)
+                const filters = new Gio.ListStore({ item_type: Gtk.FileFilter.$gtype })
+                filters.append(filter)
+                dialog.set_filters(filters)
+                dialog.open(root, null, (_d: any, result: any) => {
+                    try {
+                        const path = dialog.open_finish(result)?.get_path()
+                        if (path) onPick(path)
+                    } catch (_) { /* user cancelled */ }
                 })
-                chooser.show()
             }
 
             button.connect("clicked", () => {

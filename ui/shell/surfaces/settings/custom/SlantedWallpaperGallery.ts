@@ -72,11 +72,15 @@ export function createSlantedWallpaperGallery(
     }
 
     const parallelogram = (cr: any, p: SlantedPanel) => {
-        cr.move_to(p.x + p.slant, p.y)
-        cr.line_to(p.x + p.w + p.slant, p.y)
-        cr.line_to(p.x + p.w, p.y + p.h)
-        cr.line_to(p.x, p.y + p.h)
-        cr.close_path()
+        // GJS Cairo is camelCase only — cr.move_to does not exist and threw
+        // "cr.move_to is not a function" on every draw (issue #1), so the
+        // gallery painted nothing. Verified against gjs: moveTo/lineTo/
+        // closePath are functions, the snake_case names are undefined.
+        cr.moveTo(p.x + p.slant, p.y)
+        cr.lineTo(p.x + p.w + p.slant, p.y)
+        cr.lineTo(p.x + p.w, p.y + p.h)
+        cr.lineTo(p.x, p.y + p.h)
+        cr.closePath()
     }
 
     da.set_draw_func(cairoDraw((_area: any, cr: any, dw: number, dh: number) => {
