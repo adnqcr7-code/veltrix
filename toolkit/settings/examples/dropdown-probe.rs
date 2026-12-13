@@ -224,8 +224,8 @@ fn run() -> Result<()> {
     let styles = Styles::new(&exports, &portal.read()?)?;
     let mut tree = Tree::new("Dropdown D5 probe", styles.metrics, styles.text.clone())?;
     styles.apply(&mut tree)?;
-    let reference =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/shell/assets/icons/veltrix");
+    let reference = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../ui/shell/assets/icons/veltrix");
     tree.set_icon_theme(nk_icons::Icons::new("", &[], &reference)?);
     let scroll = tree.append(tree.root(), Kind::Scroll, "Content")?;
     let group = tree.append(scroll, Kind::Group, "Options")?;

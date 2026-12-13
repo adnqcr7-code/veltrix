@@ -475,8 +475,8 @@ fn run() -> Result<()> {
     let bus = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
     let portal = Portal::watch(&bus)?;
     let styles = Styles::new(&exports, &portal.read()?)?;
-    let reference =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/shell/assets/icons/veltrix");
+    let reference = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../ui/shell/assets/icons/veltrix");
     let mut icons = nk_icons::Icons::new("", &[], &reference)?;
     let menu_style = ActionMenuStyle {
         row: styles.menu.clone(),
