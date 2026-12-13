@@ -18,6 +18,7 @@
 // convention as ContentSafety and the Region language row): nothing
 // failed, nothing changed.
 import Gio from "gi://Gio"
+import GLib from "gi://GLib"
 import { execAsync, spawn } from "../../lib/process"
 import { ApplyCancelled } from "./ContentSafety"
 
@@ -89,6 +90,7 @@ export async function installTor(): Promise<void> {
 /** Read the helper's status (unprivileged, no pkexec). Null when the helper
  *  cannot be run at all — the Settings page then says so instead of guessing. */
 export async function getAnonymityStatus(): Promise<AnonymityStatus | null> {
+    if (!GLib.find_program_in_path("veltrix-anonymity")) return null
     try {
         const out = await execAsync(["veltrix-anonymity", "status"], { timeoutMs: 5000 })
         return JSON.parse(out) as AnonymityStatus
@@ -103,6 +105,7 @@ export async function getAnonymityStatus(): Promise<AnonymityStatus | null> {
  *  is off the helper still answers, with checked=false — the page says
  *  "Tor mode is off", it does not pretend to have checked. */
 export async function runLeakCheck(): Promise<LeakCheckResult | null> {
+    if (!GLib.find_program_in_path("veltrix-anonymity")) return null
     try {
         const out = await execAsync(["veltrix-anonymity", "leak-check"], { timeoutMs: 30000 })
         return JSON.parse(out) as LeakCheckResult

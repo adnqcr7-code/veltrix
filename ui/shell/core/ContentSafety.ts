@@ -85,6 +85,9 @@ export interface FilterStatus {
 /** Read the helper's status (unprivileged, no pkexec). Null when the helper
  *  cannot be run at all — the Settings page then says so instead of guessing. */
 export async function getFilterStatus(): Promise<FilterStatus | null> {
+    // Absent helper = not installed, a supported state — say so quietly
+    // instead of a SpawnError in the log on every boot (CI smoke gate).
+    if (!GLib.find_program_in_path("veltrix-content-safety")) return null
     try {
         const out = await execAsync(["veltrix-content-safety", "status"], { timeoutMs: 5000 })
         return JSON.parse(out) as FilterStatus
