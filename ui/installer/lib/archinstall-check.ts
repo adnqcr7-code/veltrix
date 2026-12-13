@@ -70,13 +70,16 @@ function run(argv: string[], timeoutMs: number): Promise<{ ok: boolean, output: 
     // A hung child must not leave the page waiting for an answer that is never
     // coming. `force_exit` makes `communicate_utf8_async` return, so the callback
     // below is what resolves the promise in both directions.
-    const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
+    // Clear the id when the timer FIRES: force_exit makes the communicate
+    // callback run, and removing an already-fired id is a GLib-CRITICAL.
+    let timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
+      timer = 0
       try { proc.force_exit() } catch {}
       return GLib.SOURCE_REMOVE
     })
 
     proc.communicate_utf8_async(null, null, (_src, res) => {
-      GLib.source_remove(timer)
+      if (timer) { GLib.source_remove(timer); timer = 0 }
       try {
         const [, out] = proc.communicate_utf8_finish(res)
         resolve({ ok: proc.get_successful(), output: (out ?? "").trim() })

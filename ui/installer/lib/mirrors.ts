@@ -288,14 +288,17 @@ function runReflector(args: string[], deadline: number): Promise<string> {
     // is microseconds, and `timeout_add` takes a guint — a fractional interval
     // is not a shorter wait, it is an argument of the wrong type.
     const budget = Math.max(0, Math.round(deadline - GLib.get_monotonic_time() / 1000))
-    const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, budget, () => {
+    // Clear the id when the timer FIRES (see archinstall-check.ts): the
+    // communicate callback below must not remove an already-fired id.
+    let timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, budget, () => {
+      timer = 0
       if (!settled) proc.force_exit()
       finish("")
       return GLib.SOURCE_REMOVE
     })
 
     proc.communicate_utf8_async(null, null, (_: any, res: any) => {
-      GLib.source_remove(timer)
+      if (timer) { GLib.source_remove(timer); timer = 0 }
       try {
         const [, stdout] = proc.communicate_utf8_finish(res)
         // ⚠️ A country with no mirrors exits 1 with an EMPTY stdout and
