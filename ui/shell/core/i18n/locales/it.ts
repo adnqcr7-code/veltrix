@@ -601,6 +601,7 @@ export default {
     "prism.placeholder": "Cerca app e file recenti…",
     "prism.section.apps": "Applicazioni",
     "prism.section.files": "File recenti",
+    "prism.no-results": "Nessun risultato per «{query}»",
 
     // Workspace Overview
     "overview.workspace": "Desktop",
@@ -808,7 +809,7 @@ export default {
     "island.agent.reset": "Nuova conversazione",
     "island.agent.tokens": "%s token",
     "island.agent.tokens-cached": "%d% in cache",
-    "island.agent.empty": "Scegli un fornitore e aggiungi la tua chiave API per iniziare a utilizzare l'assistente.",
+    "island.agent.empty": "Scegli un modello locale nelle Impostazioni per iniziare a usare l'assistente. Gira su questa macchina: nessun account, nessuna chiave.",
     "island.agent.open-settings": "Apri Impostazioni → IA",
     "island.agent.error.died": "L'assistente si è arrestato inaspettatamente. Invia nuovamente il messaggio per riprovare.",
     "island.agent.error.empty": "L'assistente ha terminato il turno senza rispondere.",

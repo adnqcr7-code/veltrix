@@ -601,6 +601,7 @@ export default {
     "prism.placeholder": "Apps und zuletzt verwendete Dateien suchen…",
     "prism.section.apps": "Anwendungen",
     "prism.section.files": "Zuletzt verwendete Dateien",
+    "prism.no-results": "Keine Ergebnisse für „{query}“",
 
     // Workspace Overview
     "overview.workspace": "Desktop",
@@ -808,7 +809,7 @@ export default {
     "island.agent.reset": "Neues Gespräch",
     "island.agent.tokens": "%s Token",
     "island.agent.tokens-cached": "%d% zwischengespeichert",
-    "island.agent.empty": "Wählen Sie einen Anbieter und fügen Sie Ihren API-Schlüssel hinzu, um den Assistenten zu nutzen.",
+    "island.agent.empty": "Wählen Sie in den Einstellungen ein lokales Modell, um den Assistenten zu nutzen. Er läuft auf diesem Gerät — kein Konto, kein Schlüssel.",
     "island.agent.open-settings": "Einstellungen → KI öffnen",
     "island.agent.error.died": "Der Assistent wurde unerwartet beendet. Senden Sie Ihre Nachricht erneut, um es zu wiederholen.",
     "island.agent.error.empty": "Der Assistent hat die Runde beendet, ohne zu antworten.",

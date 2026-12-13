@@ -608,6 +608,7 @@ export default {
     "prism.placeholder": "Поиск приложений и недавних файлов…",
     "prism.section.apps": "Приложения",
     "prism.section.files": "Недавние файлы",
+    "prism.no-results": "Нет результатов по запросу «{query}»",
 
     // Workspace Overview
     "overview.workspace": "Рабочий стол",
@@ -815,7 +816,7 @@ export default {
     "island.agent.reset": "Новый разговор",
     "island.agent.tokens": "%s токенов",
     "island.agent.tokens-cached": "%d% в кэше",
-    "island.agent.empty": "Выберите поставщика и добавьте ключ API, чтобы начать работу с ассистентом.",
+    "island.agent.empty": "Выберите локальную модель в Настройках, чтобы начать работу с ассистентом. Он работает на этом компьютере — без учётной записи и ключа.",
     "island.agent.open-settings": "Открыть Настройки → ИИ",
     "island.agent.error.died": "Ассистент неожиданно завершил работу. Отправьте сообщение еще раз, чтобы повторить попытку.",
     "island.agent.error.empty": "Ассистент завершил ход без ответа.",

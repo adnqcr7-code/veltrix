@@ -601,6 +601,7 @@ export default {
     "prism.placeholder": "搜索应用和最近的文件…",
     "prism.section.apps": "应用程序",
     "prism.section.files": "最近的文件",
+    "prism.no-results": "没有“{query}”的结果",
 
     // Workspace Overview
     "overview.workspace": "桌面",
@@ -808,7 +809,7 @@ export default {
     "island.agent.reset": "新对话",
     "island.agent.tokens": "%s 令牌",
     "island.agent.tokens-cached": "%d% 已缓存",
-    "island.agent.empty": "选择提供商并添加 API 密钥以开始使用助手。",
+    "island.agent.empty": "在设置中选择一个本地模型即可开始使用助手。它在本机运行——无需账户，无需密钥。",
     "island.agent.open-settings": "打开设置 → AI",
     "island.agent.error.died": "助手意外停止。请重新发送消息以重试。",
     "island.agent.error.empty": "助手未回复即结束了本次对话。",

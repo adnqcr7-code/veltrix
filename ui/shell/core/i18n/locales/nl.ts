@@ -601,6 +601,7 @@ export default {
     "prism.placeholder": "Zoek apps en recente bestanden…",
     "prism.section.apps": "Applicaties",
     "prism.section.files": "Recente bestanden",
+    "prism.no-results": "Geen resultaten voor “{query}”",
 
     // Workspace Overview
     "overview.workspace": "Bureaublad",
@@ -808,7 +809,7 @@ export default {
     "island.agent.reset": "Nieuw gesprek",
     "island.agent.tokens": "%s tokens",
     "island.agent.tokens-cached": "%d% gecachet",
-    "island.agent.empty": "Kies een provider en voeg uw API-sleutel toe om de assistent te gebruiken.",
+    "island.agent.empty": "Kies een lokaal model in Instellingen om de assistent te gebruiken. Hij draait op deze machine — geen account, geen sleutel.",
     "island.agent.open-settings": "Open Instellingen → AI",
     "island.agent.error.died": "De assistent is onverwacht gestopt. Stuur uw bericht opnieuw om het opnieuw te proberen.",
     "island.agent.error.empty": "De assistent heeft de beurt beëindigd zonder te antwoorden.",

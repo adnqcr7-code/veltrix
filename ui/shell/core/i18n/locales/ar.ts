@@ -552,6 +552,7 @@ export default {
     "settings.safety.state": "ما هو محظور",
     "settings.safety.state.on": "مفعّلة — المواقع الإباحية محظورة",
     "settings.safety.state.off": "معطّلة — لا شيء محظور",
+    "settings.safety.state.not-applied": "مفعّل في الإعدادات — لم يُطبَّق بعد، لا شيء محظور",
     "settings.safety.state.partial": "مطبّقة جزئيًا — بعض الطبقات مفقودة",
     "settings.safety.state.unknown": "تعذّرت معرفة ما هو محظور",
     "settings.safety.group.device": "أمان الجهاز",
@@ -1005,6 +1006,7 @@ export default {
     "prism.placeholder": "ابحث في التطبيقات والملفات الأخيرة…",
     "prism.section.apps": "التطبيقات",
     "prism.section.files": "الملفات الأخيرة",
+    "prism.no-results": "لا نتائج عن «{query}»",
 
     // Workspace Overview
     "workspace.mode.floating": "عائم",
@@ -1168,7 +1170,7 @@ export default {
     "island.agent.reset": "محادثة جديدة",
     "island.agent.tokens": "الرموز: %s",
     "island.agent.tokens-cached": "المخزَّن مؤقتًا: %d٪",
-    "island.agent.empty": "اختر مزوّدًا وأضف مفتاح API لبدء استخدام المساعد.",
+    "island.agent.empty": "اختر نموذجًا محليًا في الإعدادات لبدء استخدام المساعد. يعمل على هذا الجهاز — بلا حساب وبلا مفتاح.",
     "island.agent.open-settings": "افتح الإعدادات ثم الذكاء الاصطناعي",
     // Abnormal ends. A turn NEVER finishes without either a reply or one of these.
     "island.agent.error.died": "توقف المساعد فجأة. أرسل رسالتك مجددًا لإعادة المحاولة.",

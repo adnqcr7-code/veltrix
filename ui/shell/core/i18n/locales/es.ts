@@ -532,6 +532,7 @@ export default {
     "settings.safety.state": "Qué está bloqueado",
     "settings.safety.state.on": "Activada — los sitios para adultos están bloqueados",
     "settings.safety.state.off": "Desactivada — no se bloquea nada",
+    "settings.safety.state.not-applied": "Activado en Ajustes: aún no aplicado, nada está bloqueado",
     "settings.safety.state.partial": "Aplicada en parte: faltan algunas capas",
     "settings.safety.state.unverified": "No se pudo verificar la capa DNS",
     "settings.safety.state.partial-off-note": "Algunas capas siguen presentes después de desactivar la protección.",
@@ -720,6 +721,7 @@ export default {
     "prism.placeholder": "Buscar apps y archivos recientes…",
     "prism.section.apps": "Aplicaciones",
     "prism.section.files": "Archivos recientes",
+    "prism.no-results": "Sin resultados para «{query}»",
 
     // Workspace Overview
     "workspace.mode.floating": "Flotante",
@@ -1117,7 +1119,7 @@ export default {
     "island.agent.reset": "Conversación nueva",
     "island.agent.tokens": "%s tokens",
     "island.agent.tokens-cached": "%d% en caché",
-    "island.agent.empty": "Elige un proveedor y añade tu clave de API para empezar a usar el asistente.",
+    "island.agent.empty": "Elige un modelo local en Ajustes para empezar a usar el asistente. Funciona en esta máquina: sin cuenta ni clave.",
     "island.agent.open-settings": "Abrir Ajustes → IA",
     "island.agent.error.died": "El asistente se ha detenido inesperadamente. Vuelve a enviar tu mensaje para reintentarlo.",
     "island.agent.error.empty": "El asistente ha terminado el turno sin responder.",

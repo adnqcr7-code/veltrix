@@ -601,6 +601,7 @@ export default {
     "prism.placeholder": "アプリと最近のファイルを検索…",
     "prism.section.apps": "アプリケーション",
     "prism.section.files": "最近使ったファイル",
+    "prism.no-results": "「{query}」の結果はありません",
 
     // Workspace Overview
     "overview.workspace": "デスクトップ",
@@ -808,7 +809,7 @@ export default {
     "island.agent.reset": "新しい会話",
     "island.agent.tokens": "%s トークン",
     "island.agent.tokens-cached": "%d% キャッシュ済み",
-    "island.agent.empty": "プロバイダーを選択し、APIキーを追加してアシスタントを開始してください。",
+    "island.agent.empty": "設定でローカルモデルを選ぶとアシスタントを使い始められます。このマシン上で動きます。アカウントもキーも不要です。",
     "island.agent.open-settings": "設定 → AI を開く",
     "island.agent.error.died": "アシスタントが予期せず停止しました。メッセージを再送信してやり直してください。",
     "island.agent.error.empty": "アシスタントが返信せずにターンを終了しました。",

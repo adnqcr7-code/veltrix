@@ -529,6 +529,7 @@ export default {
     "settings.safety.state": "What is blocked",
     "settings.safety.state.on": "On — adult sites are blocked",
     "settings.safety.state.off": "Off — nothing is blocked",
+    "settings.safety.state.not-applied": "On in Settings — not applied yet, nothing is blocked",
     "settings.safety.state.partial": "Partly applied — some layers are missing",
     "settings.safety.state.unverified": "DNS layer could not be verified",
     "settings.safety.state.partial-off-note": "Some layers are still present after turning protection off.",
@@ -988,6 +989,7 @@ export default {
     "prism.placeholder": "Search apps and recent files…",
     "prism.section.apps": "Applications",
     "prism.section.files": "Recent files",
+    "prism.no-results": "No results for “{query}”",
 
     // Workspace Overview
     "workspace.mode.floating": "Floating",
@@ -1152,7 +1154,7 @@ export default {
     "island.agent.reset": "New conversation",
     "island.agent.tokens": "%s tokens",
     "island.agent.tokens-cached": "%d% cached",
-    "island.agent.empty": "Choose a provider and add your API key to start using the assistant.",
+    "island.agent.empty": "Pick a local model in Settings to start using the assistant. It runs on this machine — no account, no key.",
     "island.agent.open-settings": "Open Settings → AI",
     // Abnormal ends. A turn NEVER finishes without either a reply or one of these.
     "island.agent.error.died": "The assistant stopped unexpectedly. Send your message again to retry.",
