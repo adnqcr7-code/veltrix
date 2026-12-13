@@ -717,6 +717,45 @@
     "subtitle": "Local agents and scripts can modify shell settings through the official interface. Reading state is always available.",
     "control": "toggle"
    }
+  },
+  "wallpaper.rotation": {
+   "desc": "Change the wallpaper automatically: off (default), every hour in catalogue order, once on each lock-screen unlock, or a random bundled wallpaper every hour.",
+   "type": "enum",
+   "values": [
+    "off",
+    "hourly",
+    "unlock",
+    "shuffle"
+   ],
+   "writable": true,
+   "value": "off",
+   "page": "appearance",
+   "group": "settings.appearance.group.wallpaper",
+   "available": true,
+   "ui": {
+    "i18n": "settings.appearance.rotation",
+    "title": "Change automatically",
+    "subtitle": "Rotate through the bundled wallpapers",
+    "control": "dropdown",
+    "options": [
+     {
+      "value": "off",
+      "label": "Off"
+     },
+     {
+      "value": "hourly",
+      "label": "Every hour"
+     },
+     {
+      "value": "unlock",
+      "label": "On each unlock"
+     },
+     {
+      "value": "shuffle",
+      "label": "Shuffle every hour"
+     }
+    ]
+   }
   }
  }
 }
