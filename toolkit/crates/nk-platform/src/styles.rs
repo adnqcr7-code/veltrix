@@ -447,8 +447,10 @@ mod tests {
                 assert!(s.metrics.switch_width >= s.metrics.control);
                 // The style set carries the whole accent palette (10 since
                 // Studio v2), not just the chosen one.
-                assert_eq!(s.accents.len(), exports.colors["accents"]
-                    .as_object().unwrap().len());
+                assert_eq!(
+                    s.accents.len(),
+                    exports.colors["accents"].as_object().unwrap().len()
+                );
                 assert_eq!(s.dropdown.border, 2.);
                 assert_eq!(s.dropdown.arrow, "nd-pan-down");
                 nk_widgets::Tree::menu_list(
