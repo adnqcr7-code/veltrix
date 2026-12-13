@@ -81,9 +81,13 @@ mod tests {
         // loop died with EMFILE before the queue ever filled. A backlog of 8
         // fills after a handful of held fds on any machine, and this test only
         // needs the queue to be full, not large.
-        let listener =
-            socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC, None)
-                .unwrap();
+        let listener = socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .unwrap();
         let addr = SocketAddrUnix::new(&path).unwrap();
         bind(&listener, &addr).unwrap();
         listen(&listener, 8).unwrap();
