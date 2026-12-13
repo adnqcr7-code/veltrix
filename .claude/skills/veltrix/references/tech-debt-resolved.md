@@ -2605,3 +2605,27 @@ application after provider update; Orca's own returned-rectangle diagnostic must
 consumption, and the same full-line assertion must fail. The existing 25 form assertions
 and 23 controls remain required; the complete matrix is now 26 assertions / 24 controls.
 See `toolkit/phase0/EVIDENCE-846.md`; draft/CI status is recorded on #846's PR.
+
+### Sandbox bug-fix pass gotchas (2026-12-12)
+- **An unreferenced `Gio.DBusExportedObject` is GC'd and silently stops answering.**
+  Settings kept its `wrapJSObject` result in a `main()` local; after a GC every
+  `settingsPage` navigation burned ~12 s of `UnknownMethod` retries. Hold exported
+  objects at module scope for the life of the process (consent/screenshare already
+  carried this note; Settings now does too).
+- **`execAsync` must reject, not throw, on a missing binary.** `spawn()` throws
+  synchronously (`GLib.SpawnError`), escaping every caller's `.catch()` — one missing
+  `powerprofilesctl` killed the whole Settings Power page. `ui/lib/process.ts` now
+  converts the spawn throw into a rejected promise.
+- **One-shot timer IDs must prune themselves.** Removing an already-fired source ID
+  is a `GLib-CRITICAL` that `try/catch` cannot suppress. Clear/zero the ID inside the
+  callback (before doing work) or self-prune from the tracking list — see
+  `CursorRefresh.ts`, installer `archinstall-check.ts`/`mirrors.ts`, kit `slider.ts`.
+- **GJS Cairo is camelCase only** (`cr.moveTo`, never `cr.move_to`); `cr: any` hides
+  it from tsc. `scripts/ci/cairo-dispose-check.mjs` now fails on snake_case `cr.*`.
+- **The dock capsule's cross extent must follow magnification.** Icons are
+  edge-anchored and grow toward screen centre, but the capsule was fixed at
+  rest `PILL_HEIGHT`, so magnified icons spilled past the glass (2026-12-12
+  matched test). `DockAxis.endLayoutPass()` now sets the capsule cross extent
+  to `peakIconCross + 2*PILL_PADDING` each layout pass (both axes; the peak is
+  spring-animated, so the growth is smooth) — client paint and Hyalo's
+  declared `trackGlass` shape both read it, so neither path can drift.
