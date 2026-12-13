@@ -15,7 +15,6 @@ mod store;
 mod theme;
 mod unity;
 mod usage;
-use veltrix_access::{Operation, Peer};
 use serde_json::{Value as Json, json};
 use std::{
     collections::HashMap,
@@ -26,6 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{Mutex, Semaphore};
+use veltrix_access::{Operation, Peer};
 use zbus::{
     Connection,
     message::Header,
