@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <circle cx="5.3333" cy="5.3333" r="2.6667" class="foreground-stroke transparent-fill" />
+  <circle cx="8" cy="8" r="2.6667" class="foreground-stroke transparent-fill" />
   <path d="M 8 1.3333 v 1.3333" class="foreground-stroke transparent-fill" />
   <path d="M 8 13.3333 v 1.3333" class="foreground-stroke transparent-fill" />
   <path d="m 3.2867 3.2867 0.94 0.94" class="foreground-stroke transparent-fill" />
