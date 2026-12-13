@@ -187,7 +187,11 @@ fn main() -> std::process::ExitCode {
         native::run(&client, &args)
     } else {
         client
-            .proxy("org.veltrix.Shell", "/org/veltrix/Shell", "org.veltrix.Shell")
+            .proxy(
+                "org.veltrix.Shell",
+                "/org/veltrix/Shell",
+                "org.veltrix.Shell",
+            )
             .and_then(|p| {
                 p.call::<_, _, String>("Request", &(args,))
                     .map_err(Into::into)
