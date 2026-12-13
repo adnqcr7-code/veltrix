@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Every test owns its bus and sockets. No request reaches the user's session.
-use veltrix_shell_ipc::{Error, State, SurfaceState};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
@@ -9,6 +8,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
+use veltrix_shell_ipc::{Error, State, SurfaceState};
 use zbus::{blocking::Connection, zvariant::OwnedValue};
 
 struct Bus {
