@@ -2655,3 +2655,20 @@ See `toolkit/phase0/EVIDENCE-846.md`; draft/CI status is recorded on #846's PR.
   (aquamarine tries its nested Wayland backend first when WAYLAND_DISPLAY is
   set), pins `LIBSEAT_BACKEND=seatd` like hyalo-smoke, and the failure dump
   prints the compositor env + `/dev/dri` + seatd log tail.
+- **CI consent gates are per-capability; kms_swrast pin crashed Hyprland
+  (2026-12-14, run #30):** Hyalo booted and passed WM/sessiond/Shell1, then
+  `hyalo-rust-shell-check.py panels` died on `msg screenshot` — external CLI
+  captures need `org.veltrix.ai allow-screenshot` ON TOP OF
+  allow-computer-control (crates/veltrix-access); hyalo-smoke granted
+  computer-control and config-write but never screenshot. Grant each gate
+  the checks exercise, in the disposable CI user, like Settings → AI.
+  Same run, headless smoke: Hyprland core-dumped in renderer init right
+  after GBM/EGL lines. The 2026-12-13 `MESA_LOADER_DRIVER_OVERRIDE=kms_swrast`
+  pin (a guess, never proven) forces the kms_swrast DRI driver onto
+  aquamarine's GBM device; kms_swrast has no PRIME export for scanout, so
+  `gbm_bo_create(SCANOUT)` returns NULL and Hyprland aborts. Replaced with
+  mesa's own software switches: `GBM_ALWAYS_SOFTWARE=1`,
+  `GALLIUM_DRIVER=llvmpipe`, `AQ_NO_MODIFIERS=1` (vkms has no render node).
+  The finish dump now also ships + prints
+  `~/.cache/hyprland/hyprlandCrashReport*.txt` — #30 named the file in
+  stdout but it never reached the artifact, so the assert was unreadable.
