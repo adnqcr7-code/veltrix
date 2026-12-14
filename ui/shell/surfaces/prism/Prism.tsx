@@ -1,7 +1,7 @@
 import Gtk from "gi://Gtk?version=4.0"
 import Gdk from "gi://Gdk?version=4.0"
 import { ScaleRevealer, OVERLAY_POP } from "../../common/ScaleRevealer"
-import { execAsync } from "../../../lib/process"
+import { execAsync, spawn } from "../../../lib/process"
 import GLib from "gi://GLib"
 import Gio from "gi://Gio"
 import appService, { AppData } from "../../core/AppService"
@@ -10,6 +10,10 @@ import SquircleContainer from "../../common/SquircleContainer"
 import { RADIUS } from "../../../lib/veltrix-kit/platform/tokens"
 import { t } from "../../core/i18n"
 import { uiIcon } from "../../core/Icons"
+import { prismActions, webSearchAction, type PrismAction } from "../../core/prism-actions"
+import shellActions from "../../core/ShellActions"
+import { dontDisturb, toggleDontDisturb } from "../../core/NotifService"
+import nightLight from "../../core/NightLightManager"
 
 const MAX_FILE_RESULTS = 6
 
@@ -55,6 +59,43 @@ function FileResultRow(uri: string, displayName: string, mimeType: string): Gtk.
     return row
 }
 
+
+// One row for every prism-actions answer. The icon says what Enter DOES:
+// copy rows wear the clipboard, system rows their own glyph, the web row
+// the globe. Titles/subtitles for system and web rows come from i18n here —
+// the pure module only names the action.
+function ActionResultRow(action: PrismAction): Gtk.ListBoxRow {
+    const box = new Gtk.Box({ css_classes: ["prism-result-content"], spacing: 12, margin_start: 12, margin_end: 12, margin_top: 8, margin_bottom: 8 })
+    const iconName = action.kind === "web" ? "nd-globe"
+        : action.systemId === "lock" ? "nd-system-lock-screen"
+        : action.systemId === "dnd" ? "nd-notifications-disabled"
+        : action.systemId === "night-light" ? "nd-night-light"
+        : action.systemId === "settings" ? "nd-preferences-system"
+        : "nd-clipboard"
+    box.append(new Gtk.Image({ gicon: uiIcon(iconName as any), pixel_size: 32, css_classes: ["nd-icon"] }))
+
+    let title = action.title
+    let subtitle = action.subtitle
+    if (action.kind === "web") {
+        title = t("prism.web-search")
+        subtitle = `${action.title} · ${action.subtitle}`
+    } else if (action.kind === "system") {
+        title = t(`prism.system.${action.systemId}` as any)
+        if (action.systemId === "dnd") subtitle = dontDisturb() ? t("prism.system.on") : t("prism.system.off")
+        else if (action.systemId === "night-light") subtitle = nightLight.enabled ? t("prism.system.on") : t("prism.system.off")
+    } else if (action.id === "calculator" || action.id === "conversion") {
+        subtitle = `${action.subtitle} · ${t("prism.action.copy-hint")}`
+    }
+    const labels = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, valign: Gtk.Align.CENTER })
+    labels.append(new Gtk.Label({ label: title, css_classes: ["prism-result-title"], halign: Gtk.Align.START, xalign: 0, ellipsize: 3, max_width_chars: 48 }))
+    if (subtitle) labels.append(new Gtk.Label({ label: subtitle, css_classes: ["prism-result-description"], halign: Gtk.Align.START, xalign: 0, ellipsize: 3, max_width_chars: 56 }))
+    box.append(labels)
+
+    const row = new Gtk.ListBoxRow({ child: box, css_classes: ["prism-result-row"] })
+    ;(row as any).prismAction = action
+    return row
+}
+
 function SeparatorRow(label: string): Gtk.ListBoxRow {
     const box = new Gtk.Box({ margin_start: 12, margin_top: 4, margin_bottom: 2 })
     box.append(new Gtk.Label({ label, css_classes: ["prism-section-label"], halign: Gtk.Align.START }))
@@ -97,6 +138,23 @@ export default function Prism() {
     }
 
     const launchResult = (row: any) => {
+        const action = (row as any).prismAction as PrismAction | undefined
+        if (action) {
+            try {
+                if (action.kind === "copy" && action.copyText !== undefined) {
+                    // The clipboard widget's wl-copy path: bytes on stdin,
+                    // through spawn() so the child never inherits our theme.
+                    const proc = spawn(["wl-copy"], Gio.SubprocessFlags.STDIN_PIPE)
+                    proc.communicate_async(new GLib.Bytes(new TextEncoder().encode(action.copyText)), null, () => {})
+                } else if (action.kind === "web" && action.url) {
+                    execAsync(["xdg-open", action.url]).catch(console.error)
+                } else if (action.systemId === "lock") execAsync(["veltrix-lock"]).catch(console.error)   // the system menu's door; shellActions.lockScreen only hides the bar
+                else if (action.systemId === "dnd") toggleDontDisturb()
+                else if (action.systemId === "night-light") nightLight.setEnabled(!nightLight.enabled)
+                else if (action.systemId === "settings") shellActions.openSettings?.()
+            } catch (e) { console.error("[Prism] action failed:", e) }
+            return
+        }
         if ((row as any).fileUri) {
             execAsync(["xdg-open", (row as any).fileUri]).catch(console.error)
             return
@@ -128,6 +186,18 @@ export default function Prism() {
 
         revealer.reveal_child = true
 
+        // ── Actions (calculator, conversions, emoji, system) ────────────────
+        // Above the apps: an exact answer ("12*8" = 96) is what was asked
+        // for. The web row is the opposite — appended last, below — so
+        // Enter keeps opening the app/file/action when one exists and only
+        // searches the web when the person arrows to it (or nothing else
+        // matched). Typing alone never sends a query anywhere.
+        const actions = prismActions(query)
+        if (actions.length > 0) {
+            resultsList.append(SeparatorRow(t("prism.section.actions")))
+            actions.forEach(a => resultsList.append(ActionResultRow(a)))
+        }
+
         // ── Apps ─────────────────────────────────────────────────────────────
         const appResults = appService.search(query)
         if (appResults.length > 0) {
@@ -154,6 +224,9 @@ export default function Prism() {
                 )
             }
         } catch (e) { console.error("[Prism] Recent files error:", e) }
+
+        const web = webSearchAction(query)
+        if (web) resultsList.append(ActionResultRow(web))
 
         // No matches at all: say so. An empty revealed panel read as a hang
         // (sandbox test: typing "settings" with no Settings desktop entry).
