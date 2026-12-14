@@ -42,6 +42,14 @@ OUT="${OUT:-${GITHUB_WORKSPACE:-$REPO}/smoke-out}"   # uploaded as artifact (alw
 
 log() { echo "[smoke] $*"; }
 
+# Name the failing command in the deps/bundle/boot phases. Under `set -e` a
+# failure there (a pacman mirror hiccup, a bundle step) used to exit with
+# whatever the command printed and no marker of WHICH step died — the
+# 2026-12-13 run #29 smoke failure could not be attributed from its tail.
+# phase_run clears this: it has explicit FAIL gates and its own log dump.
+set -E
+trap 'log "FAIL: command failed (line $LINENO): $BASH_COMMAND"' ERR
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Phase: deps — pacman packages, all from official Arch repos (as root)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -179,6 +187,20 @@ phase_boot() {
 # Subcommand: run — the actual boot + checks (executed as `ci`)
 # ─────────────────────────────────────────────────────────────────────────────
 phase_run() {
+    trap - ERR    # explicit FAIL gates + the finish dump below name failures here
+    # Hyprland must take aquamarine's DRM backend on vkms, never the nested
+    # Wayland one: aquamarine tries the Wayland backend first when
+    # WAYLAND_DISPLAY is in the environment, and wl_display_connect then
+    # fails (or worse, connects to some other compositor). The container
+    # should not carry these, but a leaked display var from the runner or a
+    # future workflow edit must not silently change which backend boots —
+    # the same env -u hygiene the dev probes use. WAYLAND_DISPLAY is set
+    # below, after Hyprland names its own socket.
+    unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE
+    # seatd is the seat provider phase_boot started; say so explicitly
+    # (hyalo-smoke does) instead of relying on libseat autodetect finding
+    # no logind in the container and guessing right.
+    export LIBSEAT_BACKEND=seatd
     export LIBGL_ALWAYS_SOFTWARE=1       # mesa llvmpipe/kms_swrast on the vkms node
     # aquamarine picks its EGL device by DRM node; on vkms the only working
     # renderer is mesa's kms_swrast. Without pinning it, eglQueryDeviceStringEXT
@@ -206,6 +228,13 @@ phase_run() {
         cp -f "$XDG_RUNTIME_DIR"/hypr/*/hyprland*.log /tmp/smoke/ 2>/dev/null || true
         cp -f /tmp/smoke/*.png /tmp/smoke/*.log /tmp/smoke/*.json "$OUT"/ 2>/dev/null || true
         if [ $rc -ne 0 ]; then
+            # The env that decides aquamarine's backend/renderer, and the
+            # DRM nodes it had to choose from: a boot death here is usually
+            # one of these, and none of them is visible in the logs below.
+            echo "─── compositor env ─────────────────────────────────"
+            env | grep -E '^(AQ_|WAYLAND_DISPLAY|DISPLAY|XDG_|LIBSEAT|MESA_|__EGL|LIBGL|HYPRLAND_)' | sort || true
+            echo "─── /dev/dri ───────────────────────────────────────"; ls -la /dev/dri 2>/dev/null || true
+            echo "─── seatd.log (tail) ───────────────────────────────"; tail -n 20 /tmp/seatd.log 2>/dev/null || true
             echo "─── shell.log (tail) ───────────────────────────────"; tail -n 80 "$shell_log" 2>/dev/null || true
             echo "─── hyprland stdout (tail) ─────────────────────────"; tail -n 40 "$hypr_log" 2>/dev/null || true
             echo "─── hyprland disk log (tail) ───────────────────────"; tail -n 60 /tmp/smoke/hyprland.log 2>/dev/null || true
@@ -226,6 +255,7 @@ phase_run() {
         fi
     done
     log "AQ_DRM_DEVICES=${AQ_DRM_DEVICES:-<unset — vkms not found, using all>}"
+    log "env: LIBSEAT_BACKEND=$LIBSEAT_BACKEND MESA_LOADER_DRIVER_OVERRIDE=$MESA_LOADER_DRIVER_OVERRIDE WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>}"
 
     # ── 1. Hyprland, with the SHIPPED config (that's part of the test) ────────
     log "booting Hyprland (headless)…"

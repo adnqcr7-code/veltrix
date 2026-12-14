@@ -5,7 +5,7 @@
 # What it proves on every PR, in an Arch container on the runner's vkms:
 #   1. hyalo/ passes `clippy -D warnings` and its unit tests, against the committed lock file.
 #   2. The PACKAGE builds from this tree (packaging/veltrix/PKGBUILD, makepkg) and installs with
-#      pacman: desktop, kit and Hyalo, dependencies from the repositories. Everything below
+#      pacman: veltrix, veltrix-kit and veltrix-hyalo, dependencies from the repositories. Everything below
 #      runs the INSTALLED system — what a user gets — not the checkout.
 #   3. Hyalo BOOTS on real DRM/KMS — the tty backend, the one a session uses — through
 #      libseat (seatd) and udev, rendering in software (llvmpipe) on vkms.
@@ -222,7 +222,23 @@ phase_package() {
     runuser -u ci -- env CARGO_HOME="$CARGO_HOME" CARGO_INCREMENTAL=0 PKGEXT=.pkg.tar \
         bash -c "cd '$b' && makepkg -e -f --nodeps --noconfirm --noprogressbar"
     # The desktop, its kit and Hyalo; not the installer, which only a live medium carries.
-    pacman -U --noconfirm "$b"/veltrix-{desktop,kit,hyalo}-"$pkgver"-*.pkg.tar
+    # Names are the PKGBUILD's pkgname entries (veltrix, veltrix-kit, veltrix-hyalo) —
+    # there is no veltrix-desktop package; that stale glob (brace expansion hid it from
+    # a plain grep for the name) made pacman -U fail after a full makepkg on
+    # 2026-12-13, wasting the whole build. Resolve each file anchored to its name
+    # (install.sh's pattern) and list the directory if one is missing, so a rename
+    # fails here naming what makepkg actually produced.
+    local pkgfiles=() want f
+    for want in veltrix veltrix-kit veltrix-hyalo; do
+        f="$(ls -t "$b/$want-$pkgver"-*.pkg.tar 2>/dev/null | head -1)"
+        if [ -z "$f" ]; then
+            log "FAIL: makepkg produced no $want-$pkgver package in $b; it produced:"
+            ls -la "$b"
+            exit 1
+        fi
+        pkgfiles+=("$f")
+    done
+    pacman -U --noconfirm "${pkgfiles[@]}"
     python "$REPO/scripts/ci/native-host-check.py" "$REPO/build/veltrix-host"
     log "package OK ($(pacman -Q veltrix veltrix-kit veltrix-hyalo | tr '\n' ' '))"
 }
