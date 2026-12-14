@@ -2672,3 +2672,29 @@ See `toolkit/phase0/EVIDENCE-846.md`; draft/CI status is recorded on #846's PR.
   The finish dump now also ships + prints
   `~/.cache/hyprland/hyprlandCrashReport*.txt` — #30 named the file in
   stdout but it never reached the artifact, so the assert was unreadable.
+- **Consent gates must be granted before the first check that needs them;
+  vkms has two connectors, software GBM renders one (2026-12-14, run #31):**
+  Hyalo passed clippy/tests/packaging/boot/screenshot, then the
+  settings-patch check died: `msg settings` is Configure, needing
+  `allow-config-write` on top of allow-computer-control, but hyalo-smoke
+  only set it later, before the Config1 check. All three gates
+  (computer-control, screenshot, config-write) are now granted together,
+  after the denied-without-consent negative control. Do NOT "fix" this
+  with an `/etc/veltrix/access.d` grant for the CLI — that gives
+  `veltrix-hyalo msg` a trusted role and bypasses the consent path the
+  checks exist to exercise; the WindowControl denial in that log was the
+  intentional negative control, not a failure. Same run, headless smoke:
+  Hyprland no longer crashed, shell booted, Settings opened, but no
+  screenshot reached the artifact and hyprland.log looped aquamarine
+  "Can't create renderer, no matching devices found / initMgpu: no
+  renderer" for Virtual-2 — vkms exposes two connectors on the one card
+  `AQ_DRM_DEVICES` pins, and software GBM creates a renderer for only
+  one; grim composites every output. phase_run now disables extra
+  outputs via `hyprctl eval "hl.monitor({ output = '…', disabled = true })"`
+  (keyword is rejected by the Lua parser) after the shipped config boots,
+  and grim targets the first output with `-o`. Diagnostics: phase_run
+  tracks the current gate and finish() prints `FAIL: gate '<name>'`,
+  ships `*.txt`/`*.err` evidence (previously only png/log/json shipped,
+  so text-budget/config/JS/CRITICAL/grim evidence never reached the
+  artifact), and phase_boot wraps runuser so the outer ERR trap no
+  longer reports the wrapper line as the failure.
