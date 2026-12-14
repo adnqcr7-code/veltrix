@@ -377,6 +377,21 @@ phase_run() {
     # grant: that would give the CLI a trusted role and bypass the very
     # consent path these checks exist to exercise.
     gsettings set org.veltrix.ai allow-config-write true
+    # Window close is the fourth gate (allow-window-close): the motion
+    # check's `msg do close-window` (hyalo-motion-check.sh) is CloseWindow,
+    # and CI #32 died there ("FAIL: close refused", CloseWindow denied)
+    # after everything before it passed. That completes the audit:
+    # crates/veltrix-access Consent reads exactly these four keys
+    # (allow-computer-control, allow-config-write, allow-screenshot,
+    # allow-window-close) and permitted() needs no other consent for an
+    # external client — every other protected op rides on
+    # allow-computer-control alone, and EndSession is never granted.
+    # The schema's remaining allow-* keys (allow-mcp, allow-computer-use,
+    # allow-file-read/write) gate the TS agent/MCP/helpers, which no check
+    # here drives, so they stay off. Grant all four together, after the
+    # negative control above, so the next check cannot whack-a-mole a
+    # fifth run on the next gate.
+    gsettings set org.veltrix.ai allow-window-close true
     # Wait for the settings notification, using an invalid command that cannot
     # produce an effect. Never retry an actual workspace/window mutation.
     local permitted=false
