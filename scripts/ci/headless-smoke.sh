@@ -201,12 +201,21 @@ phase_run() {
     # (hyalo-smoke does) instead of relying on libseat autodetect finding
     # no logind in the container and guessing right.
     export LIBSEAT_BACKEND=seatd
-    export LIBGL_ALWAYS_SOFTWARE=1       # mesa llvmpipe/kms_swrast on the vkms node
-    # aquamarine picks its EGL device by DRM node; on vkms the only working
-    # renderer is mesa's kms_swrast. Without pinning it, eglQueryDeviceStringEXT
-    # can fail with EGL_BAD_PARAMETER ("Can't create renderer, no matching
-    # devices") and grim/settings mapping die silently downstream.
-    export MESA_LOADER_DRIVER_OVERRIDE=kms_swrast
+    export LIBGL_ALWAYS_SOFTWARE=1       # mesa llvmpipe on the vkms node
+    # Software GBM, llvmpipe Gallium — and deliberately NOT
+    # MESA_LOADER_DRIVER_OVERRIDE=kms_swrast (pinned 2026-12-13 on a guess):
+    # forcing the kms_swrast DRI driver onto aquamarine's GBM device makes
+    # gbm_bo_create(SCANOUT) return NULL (kms_swrast has no PRIME export for
+    # scanout) and Hyprland aborts in renderer init — CI #30's core dump,
+    # right after the GBM/EGL init lines. GBM_ALWAYS_SOFTWARE is mesa's own
+    # switch for a GBM device with no render node (vkms has none), and
+    # AQ_NO_MODIFIERS keeps aquamarine off dmabuf modifiers llvmpipe/vkms
+    # cannot scan out. Hyalo's smoke boots this same vkms with plain
+    # LIBGL_ALWAYS_SOFTWARE; this is that recipe plus the GBM half Hyprland
+    # needs.
+    export GBM_ALWAYS_SOFTWARE=1
+    export GALLIUM_DRIVER=llvmpipe
+    export AQ_NO_MODIFIERS=1
     export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
     export LANG=C.UTF-8
     mkdir -p "$HOME/.cache"              # Hyprland's crash-report dir lives under it
@@ -226,18 +235,27 @@ phase_run() {
         # Hyprland switches its detailed log to disk early ("Disabling stdout
         # logs!") — that file has the real backend errors; ship it too.
         cp -f "$XDG_RUNTIME_DIR"/hypr/*/hyprland*.log /tmp/smoke/ 2>/dev/null || true
-        cp -f /tmp/smoke/*.png /tmp/smoke/*.log /tmp/smoke/*.json "$OUT"/ 2>/dev/null || true
+        # Hyprland's own crash report (backtrace + config state): CI #30's
+        # abort named hyprlandCrashReport3781.txt in stdout but the file
+        # itself never reached the artifact, so the assert that fired was
+        # unreadable. Ship it, and print it below on failure.
+        cp -f "$HOME"/.cache/hyprland/hyprlandCrashReport*.txt /tmp/smoke/ 2>/dev/null || true
+        cp -f /tmp/smoke/*.png /tmp/smoke/*.log /tmp/smoke/*.json /tmp/smoke/hyprlandCrashReport*.txt "$OUT"/ 2>/dev/null || true
         if [ $rc -ne 0 ]; then
             # The env that decides aquamarine's backend/renderer, and the
             # DRM nodes it had to choose from: a boot death here is usually
             # one of these, and none of them is visible in the logs below.
             echo "─── compositor env ─────────────────────────────────"
-            env | grep -E '^(AQ_|WAYLAND_DISPLAY|DISPLAY|XDG_|LIBSEAT|MESA_|__EGL|LIBGL|HYPRLAND_)' | sort || true
+            env | grep -E '^(AQ_|WAYLAND_DISPLAY|DISPLAY|XDG_|LIBSEAT|MESA_|__EGL|LIBGL|GBM_|GALLIUM_|HYPRLAND_)' | sort || true
             echo "─── /dev/dri ───────────────────────────────────────"; ls -la /dev/dri 2>/dev/null || true
             echo "─── seatd.log (tail) ───────────────────────────────"; tail -n 20 /tmp/seatd.log 2>/dev/null || true
             echo "─── shell.log (tail) ───────────────────────────────"; tail -n 80 "$shell_log" 2>/dev/null || true
             echo "─── hyprland stdout (tail) ─────────────────────────"; tail -n 40 "$hypr_log" 2>/dev/null || true
             echo "─── hyprland disk log (tail) ───────────────────────"; tail -n 60 /tmp/smoke/hyprland.log 2>/dev/null || true
+            for crash in /tmp/smoke/hyprlandCrashReport*.txt; do
+                [ -e "$crash" ] || continue
+                echo "─── $crash ───"; head -n 80 "$crash"
+            done
         fi
         return $rc
     }
@@ -255,7 +273,8 @@ phase_run() {
         fi
     done
     log "AQ_DRM_DEVICES=${AQ_DRM_DEVICES:-<unset — vkms not found, using all>}"
-    log "env: LIBSEAT_BACKEND=$LIBSEAT_BACKEND MESA_LOADER_DRIVER_OVERRIDE=$MESA_LOADER_DRIVER_OVERRIDE WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>}"
+    log "env: LIBSEAT_BACKEND=$LIBSEAT_BACKEND GBM_ALWAYS_SOFTWARE=$GBM_ALWAYS_SOFTWARE GALLIUM_DRIVER=$GALLIUM_DRIVER AQ_NO_MODIFIERS=$AQ_NO_MODIFIERS WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>}"
+    log "versions: $(Hyprland --version 2>/dev/null | head -1); aquamarine $(pacman -Q aquamarine 2>/dev/null | awk '{print $2}'); mesa $(pacman -Q mesa 2>/dev/null | awk '{print $2}')"
 
     # ── 1. Hyprland, with the SHIPPED config (that's part of the test) ────────
     log "booting Hyprland (headless)…"

@@ -361,6 +361,13 @@ phase_run() {
     jq -e '.code == "AccessDenied" and (.error | type == "string")' /tmp/hyalo/ipc-denied.json >/dev/null \
         || { log "FAIL: missing structured IPC permission denial"; exit 1; }
     gsettings set org.veltrix.ai allow-computer-control true
+    # Captures are a separate gate (allow-screenshot, crates/veltrix-access):
+    # `veltrix-hyalo msg` is deliberately an external client, so the shell
+    # check's screenshots (hyalo-rust-shell-check.py panels) and the
+    # debug-overlay shot below are denied without it — CI #30 booted fine
+    # and died exactly there. This is the consent a user grants in
+    # Settings → AI, given here to the disposable CI user only.
+    gsettings set org.veltrix.ai allow-screenshot true
     # Wait for the settings notification, using an invalid command that cannot
     # produce an effect. Never retry an actual workspace/window mutation.
     local permitted=false
