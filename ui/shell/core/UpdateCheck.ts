@@ -69,6 +69,8 @@ import { t } from "./i18n"
 import { readShellVersion, SHELL_ROOT } from "./Paths"
 import { defineSettings } from "./configFile"
 import { getDefault, ClosedReason } from "./notifd"
+import { countPackageUpdates } from "./PackageUpdates"
+import { formatCounts } from "./update-sources"
 
 const RELEASES_URL = "https://api.github.com/repos/adnqcr7-code/veltrix/releases/latest"
 const UPDATE_ACTION = "update-now"
@@ -481,9 +483,16 @@ const needsInteractiveCard = (latest: string): UpdateCard => ({
     actions: [[TERMINAL_ACTION, t("settings.about.update.update-in-terminal")]],
 })
 
+// Pending package updates, counted read-only alongside the release check
+// (core/PackageUpdates.ts) and mentioned on the available card when there
+// are any. Information only: the count never starts an install, and the
+// no-nag contract above is unchanged — packages alone never notify.
+let packageLine = ""
+
 const availableCard = (latest: string, current: string): UpdateCard => ({
     summary: t("update.available.title").replace("%s", latest),
-    body: t("update.available.body").replace("%s", latest).replace("%s", current),
+    body: t("update.available.body").replace("%s", latest).replace("%s", current)
+        + (packageLine ? `\n${packageLine}` : ""),
     actions: [[TERMINAL_ACTION, t("update.available.action")]],
 })
 
@@ -721,6 +730,11 @@ async function checkOnce(): Promise<void> {
     }
     if (!latest) return
     updateStore.markCheckedToday()
+    void countPackageUpdates().then(counts => {
+        packageLine = counts.answered && counts.total > 0
+            ? t("update.packages.body").replace("%s", String(counts.total)).replace("%s", formatCounts(counts))
+            : ""
+    }).catch(() => { packageLine = "" })
     const current = readShellVersion()
     if (!isNewerVersion(latest, current)) {
         // Up to date — and a notification from before the update is stale:
