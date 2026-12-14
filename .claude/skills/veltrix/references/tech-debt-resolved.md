@@ -2698,3 +2698,28 @@ See `toolkit/phase0/EVIDENCE-846.md`; draft/CI status is recorded on #846's PR.
   so text-budget/config/JS/CRITICAL/grim evidence never reached the
   artifact), and phase_boot wraps runuser so the outer ERR trap no
   longer reports the wrapper line as the failure.
+- **The fourth consent gate, and a comm that can never match (2026-12-14,
+  run #32):** Hyalo passed everything through minimize, then motion died
+  "close refused": `msg do close-window` is CloseWindow, needing
+  `allow-window-close` on top of allow-computer-control — the one gate
+  hyalo-smoke had not granted (#30 screenshot, #31 config-write, #32
+  close: one run per gate). The audit that ends the whack-a-mole:
+  `crates/veltrix-access` `Consent::from_settings` reads exactly four
+  keys (allow-computer-control, allow-config-write, allow-screenshot,
+  allow-window-close); `permitted()` needs nothing else for an external
+  client (other ops ride on computer-control, EndSession is never
+  granted), and the schema's other allow-* keys (mcp, computer-use,
+  file-read/write) gate TS agent/MCP/helpers no CI check drives. All
+  four are now granted together after the denied-without-consent
+  negative control. Same run, headless smoke's settings-process gate
+  failed with the appearance page already mapped and no PASS line:
+  `settings-process-check.sh` asserted `/proc/<pid>/comm` ==
+  `veltrix-settings`, but the kernel truncates comm to 15 chars
+  (TASK_COMM_LEN 16 incl. NUL) and that name is 16 — comm is
+  `veltrix-setting`, so the check could never pass (verified locally:
+  a `sleep` copy named veltrix-settings shows exe=veltrix-settings,
+  comm=veltrix-setting). It now asserts comm == the name truncated to
+  15 (exe still pins the full identity), and every assertion in that
+  script names itself and dumps owner pids, exe/comm/cmdline, pgrep/ps
+  and the IPC reply on failure — bare `[ … ]` under `set -e` printed
+  nothing, which is why three runs could not attribute this gate.

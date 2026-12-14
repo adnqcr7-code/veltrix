@@ -1680,6 +1680,60 @@ compact paired-device connect/disconnect list with the same `pairedDevices`/`con
 | `ConfigRegistry.ts` | ~120 | Typed registry of agent-readable/-writable settings — the data half of `describeConfig`/`getConfig`/`setConfig` (see `state-and-ipc.md`). Same pattern as ShellActions: core defines the registry; **entries are registered from `config-entries.ts`** (app level, NOT core) because dock settings live in `surfaces/dock/state.ts` and core must never import widget code. Each entry is self-describing (desc/type/enum/min/max) and delegates `set` to the owning service, so validation/persistence/notify behave exactly as if Settings had been used. NB: result types use optional fields, not discriminated unions — tsconfig has `strict:false`, under which tsc doesn't narrow `r.ok ? r.value : r.error`. |
 | `UITree.ts` | ~160 | Serializer behind the `queryUI` IPC command (see `state-and-ipc.md`): walks every **mapped** toplevel and returns a flat list of on-screen widgets carrying signal (test-id / CSS class / visible text / interactive GType) + ancestor `path` + `bounds`, for read-only UI **assertions** (screenshot → programmatic check). Redacts password/masked entry text. Read-only/ungated like dumpState. Tier 1 = structure+text; the node model is source-agnostic — `bin/veltrix-a11y` now fills the **same shape** for third-party apps via AT-SPI2 (the computer-use layer's `query_app`; see `state-and-ipc.md`). |
 
+### Pure-core feature logic + its live halves (2026-12-14)
+
+Four features share one shape: an **import-free pure module** in `core/`
+(fixture-tested in node by a `scripts/ci/*-check.mjs` through
+`scripts/ci/pure-module.mjs`, which bundles the one file with esbuild — a
+`gi://` import growing into one fails there loudly) and a thin live half
+that owns the effects. Keep the split when extending any of them.
+
+- **Prism actions** (`core/prism-actions.ts` → `surfaces/prism/Prism.tsx`):
+  calculator (hand-written recursive-descent parser, never `eval`; a bare
+  number or an app name is refused), unit conversions (length/mass/
+  temperature/data/time, SI vs binary data units kept distinct), emoji
+  keyword search over a small bundled set (explicit `emoji <word>` /
+  `:<word>` trigger only, so app search is never polluted), and system
+  actions as IDS (lock/DND/night-light/settings) that Prism maps to the
+  shell's own doors — lock runs `veltrix-lock` like the system menu, NOT
+  `shellActions.lockScreen` (that only hides the bar). Action rows sit
+  ABOVE apps; the DuckDuckGo web row is appended LAST and only ever runs
+  on an explicit Enter/click on it — typing never sends a query anywhere.
+  Enter on a copy row goes through `wl-copy` on stdin via `spawn()`.
+- **Focus timer** (`core/FocusTimer.ts` state machine, injectable clock →
+  `core/FocusService.ts` effects): presets 25/50/90 in the focus widget's
+  CC detail (the tile became a split capsule — badge toggles plain DND,
+  body opens the detail; a whole-tile toggle would fire on the tap that
+  opens the panel). The contract: DND on for the session, the pre-session
+  value restored on finish AND cancel, the session persisted in
+  `org.veltrix.notifications` `focus-*` keys so a shell reload resumes it
+  (an end that passed while the shell was down finishes at startup), and
+  the finish notification at CRITICAL urgency after the restore, so it is
+  never silenced by the session's own DND. The island carries it as an
+  activity (priority 15, `IslandActivities.tsx`); its click opens the CC
+  detail (`cc_open` + `cc_detail_id = "focus"`), there is no island mode.
+  FocusService is shell-only — Settings must never import it.
+- **Clipboard pins + search** (`core/clipboard-pins.ts` →
+  `widgets/clipboard.ts`): pins persist as HASHES of previews in
+  `org.veltrix.clipboard pinned-hashes` (capped at 50, oldest falls off),
+  never as contents. Known limit: the hash is of the preview, so two
+  same-dimension screenshots share a pin. Pinned rows sort first, the pin
+  button stays visible on a pinned row (hover/focus reveal otherwise,
+  like delete), `P` toggles from the keyboard, clear-history clears pins
+  too, and the search entry filters the cached list in place above the
+  scroll in both surfaces.
+- **Package update counts** (`core/update-sources.ts` parsers →
+  `core/PackageUpdates.ts` runner): pending pacman/AUR/Flatpak counts,
+  READ-ONLY by construction — hard-coded query argv only (`checkupdates`
+  preferred, `pacman -Qu` fallback, `yay/paru -Qua`,
+  `flatpak remote-ls --updates`), never `-Sy`, sudo or an install; an
+  absent tool is an omitted source, not an error. Shown in Settings →
+  About with an opt-out toggle (`package-updates-enabled`; off = nothing
+  runs) and mentioned on UpdateCheck's available card when non-zero —
+  packages alone never notify. The runner is importable from BOTH
+  processes (no notifd/Status), which is why it is not inside
+  UpdateCheck.ts.
+
 ### The rule for stored settings: a store must be able to FORGET
 
 The obvious load for a settings JSON, `{ ...DEFAULTS, ...data }`, was **a one-way ratchet**: a key
