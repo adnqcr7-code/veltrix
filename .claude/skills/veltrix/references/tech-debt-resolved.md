@@ -2632,3 +2632,26 @@ See `toolkit/phase0/EVIDENCE-846.md`; draft/CI status is recorded on #846's PR.
 
 - **Installer preview assets vs `*.jpg` gitignore (2026-12-13):** `ui/installer/assets/interface-{macos,ipad}.jpg` were referenced by the interface step + PKGBUILD but never committed — repo-wide `*.jpg` ignore swallowed them, so makepkg died in `package_veltrix-installer`. Assets now committed (concept previews over the shipped wallpaper) with a `!ui/installer/assets/*.jpg` exception. Audit PKGBUILD `install` sources against `git ls-files` when adding assets; build outputs are the only legit untracked sources.
 - **Missing-helper status checks must be quiet (2026-12-13):** `getFilterStatus`/`getAnonymityStatus`/`runLeakCheck`/power-profile reads now `GLib.find_program_in_path` first and return null without spawning — absent helper is a supported state, and SpawnError/console.error noise at boot trips the smoke JS-error/CRITICAL gates. Smoke also pins `MESA_LOADER_DRIVER_OVERRIDE=kms_swrast` for aquamarine EGL on vkms and names its failing gate (settings check / grim) instead of exiting silently under `set -e`.
+- **No `veltrix-desktop` package; brace expansion hid the stale name (2026-12-13):**
+  `hyalo-smoke.sh` installed `veltrix-{desktop,kit,hyalo}-$pkgver-*.pkg.tar`, but the
+  PKGBUILD's pkgname is `(veltrix veltrix-kit veltrix-installer veltrix-hyalo)` — pacman
+  failed after the full makepkg, wasting the build. A grep for `veltrix-desktop` finds
+  nothing because the name only exists after brace expansion; audit `veltrix-{` too.
+  `phase_package` now resolves each package anchored to its real name (install.sh's
+  pattern) and lists the pkg dir if one is missing. Same pass: headless-smoke's
+  deps/bundle/boot phases get an ERR trap naming the failing command — a `set -e`
+  death there previously left no marker of which step died.
+- **Smoke log reads must be reconciled against the tree (2026-12-14):** the
+  run #29 "Headless boot smoke" log as read back twice contained lines no
+  file at that head can print (`[smoke] starting the session on vkms…`,
+  `FAIL: Hyprland died (pid …)`, `/tmp/veltrix-smoke/session.log`,
+  `error: package 'veltrix-desktop' was not found`) — verified by fetching
+  `ci.yml` + `headless-smoke.sh` at `ae51c13` through the GitHub connector
+  (ci.yml byte-identical to local; smoke runs headless-smoke.sh only, which
+  has no session start and no package query). Do not phantom-fix a log that
+  cannot come from the tree; make the script name its own failure instead.
+  Same pass, real hardening: `phase_run` now unsets
+  `WAYLAND_DISPLAY`/`DISPLAY`/`HYPRLAND_INSTANCE_SIGNATURE` before Hyprland
+  (aquamarine tries its nested Wayland backend first when WAYLAND_DISPLAY is
+  set), pins `LIBSEAT_BACKEND=seatd` like hyalo-smoke, and the failure dump
+  prints the compositor env + `/dev/dri` + seatd log tail.
