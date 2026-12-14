@@ -59,6 +59,43 @@
       <summary>Daemon id of the live update notification (0 = none)</summary>
       <description>Local only. Re-posting with this id replaces the same notification instead of stacking a duplicate.</description>
     </key>
+    <!-- Focus timer (core/FocusService.ts): the live session, persisted so a
+         shell reload resumes the same countdown and still restores the DND
+         value from before the session. Bookkeeping, not user settings. -->
+    <key name="focus-phase" type="s">
+      <choices><choice value="idle"/><choice value="running"/><choice value="paused"/></choices>
+      <default>"idle"</default>
+      <summary>Focus timer phase</summary>
+    </key>
+    <key name="focus-ends-at" type="x">
+      <default>0</default>
+      <summary>Focus session end, ms since the epoch (0 unless running)</summary>
+    </key>
+    <key name="focus-remaining-ms" type="x">
+      <default>0</default>
+      <summary>Focus session remainder while paused, in ms</summary>
+    </key>
+    <key name="focus-duration-min" type="i">
+      <default>0</default>
+      <summary>Focus session length in minutes</summary>
+    </key>
+    <key name="focus-prior-dnd" type="b">
+      <default>false</default>
+      <summary>Do Not Disturb as it was before the focus session</summary>
+    </key>
+    <key name="package-updates-enabled" type="b">
+      <default>true</default>
+      <summary>Count pending pacman/AUR/Flatpak updates (read-only)</summary>
+      <description>Counts only, shown in Settings → About. Nothing is downloaded or installed; turning this off stops the counting entirely.</description>
+    </key>
+  </schema>
+
+  <schema id="org.veltrix.clipboard" path="/org/veltrix/clipboard/">
+    <key name="pinned-hashes" type="as">
+      <default>[]</default>
+      <summary>Hashes of pinned clipboard entries, oldest first</summary>
+      <description>Hashes of entry previews (core/clipboard-pins.ts), never the clipboard contents themselves. Capped in code; the oldest pin falls off.</description>
+    </key>
   </schema>
 
   <schema id="org.veltrix.night-light" path="/org/veltrix/night-light/">
