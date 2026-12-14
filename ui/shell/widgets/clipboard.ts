@@ -13,6 +13,18 @@ import { BAR_ICON_SIZE, BAR_ITEM_PAD, AtomicWidget, ContentBudget, PANEL_W, Widg
 import { t } from "../core/i18n"
 import { uiIcon } from "../core/Icons"
 import { spawn } from "../../lib/process"
+import { defineSettings } from "../core/configFile"
+import { hashPreview, isPinned, togglePin, sanitizePins, sortPinnedFirst, filterEntries } from "../core/clipboard-pins"
+
+// Pinned entries, as hashes of previews (core/clipboard-pins.ts) — the
+// contents themselves never persist a second time. GSettings
+// org.veltrix.clipboard, capped in the pure logic.
+const pinStore = defineSettings<{ pinnedHashes: string[] }>("clipboard", { pinnedHashes: [] }, {
+    pinnedHashes: v => Array.isArray(v),
+})
+const pins = () => sanitizePins(pinStore.get("pinnedHashes"))
+const toggleEntryPin = (entry: ClipEntry) =>
+    pinStore.set("pinnedHashes", togglePin(pins(), hashPreview(entry.preview)))
 
 // ── cliphist helpers ──────────────────────────────────────────────────────────
 
@@ -214,7 +226,7 @@ async function copyEntry(entry: ClipEntry): Promise<void> {
 
 // ── Shared list builder ───────────────────────────────────────────────────────
 
-function buildClipboardList(onClose: () => void): { widget: Gtk.Widget; refresh: () => void } {
+function buildClipboardList(onClose: () => void): { search: Gtk.Widget; widget: Gtk.Widget; refresh: () => void } {
     const entriesBox = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 2 })
     const emptyLabel = new Gtk.Label({
         label: t("widget.clipboard.empty"),
@@ -222,6 +234,22 @@ function buildClipboardList(onClose: () => void): { widget: Gtk.Widget; refresh:
         margin_top: 16, margin_bottom: 16,
         halign: Gtk.Align.CENTER,
     })
+    const noMatchLabel = new Gtk.Label({
+        label: t("widget.clipboard.no-matches"),
+        css_classes: ["veltrix-row-subtitle"],
+        margin_top: 16, margin_bottom: 16,
+        halign: Gtk.Align.CENTER,
+    })
+    // Search filters the cached list in place — no cliphist round-trip per
+    // keystroke. The entry sits OUTSIDE the scroll (both surfaces compose
+    // it above), so it stays put while the history moves under it.
+    const search = new Gtk.Text({
+        placeholder_text: t("widget.clipboard.search"),
+        css_classes: ["clipboard-search"],
+        hexpand: true,
+    })
+    let cached: ClipEntry[] = []
+    search.connect("changed", () => render())
 
     // A row deleted from the KEYBOARD hands its focus to whatever row takes its place
     // (the next one, or the last if it was the last) once the list is rebuilt —
@@ -229,12 +257,22 @@ function buildClipboardList(onClose: () => void): { widget: Gtk.Widget; refresh:
     let refocusIndex: number | null = null
 
     const refresh = () => {
-        let child = entriesBox.get_first_child()
-        while (child) { entriesBox.remove(child); child = entriesBox.get_first_child() }
-
         listEntries().then(entries => {
+            cached = entries
+            render()
+        })
+    }
+
+    const render = () => {
+        {
+            let child = entriesBox.get_first_child()
+            while (child) { entriesBox.remove(child); child = entriesBox.get_first_child() }
+            const pinned = pins()
+            const entries = sortPinnedFirst(
+                filterEntries(cached, search.text, e => e.preview),
+                pinned, e => hashPreview(e.preview))
             if (entries.length === 0) {
-                entriesBox.append(emptyLabel)
+                entriesBox.append(cached.length === 0 ? emptyLabel : noMatchLabel)
                 refocusIndex = null
                 return
             }
@@ -276,6 +314,20 @@ function buildClipboardList(onClose: () => void): { widget: Gtk.Widget; refresh:
                     },
                 })
                 del.opacity = 0; del.can_target = false
+                // Pin toggle, the delete button's twin: same hover/focus
+                // reveal, except a PINNED row keeps it visible — the mark
+                // is the state, and hiding it would hide why the row sits
+                // at the top. Keyboard: P on the row (below).
+                const entryPinned = isPinned(pins(), hashPreview(entry.preview))
+                const pin = IconButton({
+                    icon: uiIcon("nd-emblem-default"), iconSize: 12, variant: "neutral", captureClick: true,
+                    valign: Gtk.Align.CENTER,
+                    tooltip: entryPinned ? t("widget.clipboard.unpin") : t("widget.clipboard.pin"),
+                    onClick: () => { toggleEntryPin(entry); render() },
+                })
+                pin.opacity = entryPinned ? 1 : 0
+                pin.can_target = entryPinned
+                pin.focusable = false
                 // Never a keyboard stop: hidden at rest, it still took the focus, so every
                 // ↓ through the list stopped twice — once on the row, once on an invisible
                 // ✕ (owner-caught 2026-09-27). The keyboard deletes with Delete on the row,
@@ -284,6 +336,7 @@ function buildClipboardList(onClose: () => void): { widget: Gtk.Widget; refresh:
 
                 const rowBox = new Gtk.Box({ orientation: Gtk.Orientation.HORIZONTAL, spacing: 8, hexpand: true })
                 rowBox.append(child)
+                rowBox.append(pin)
                 rowBox.append(del)
 
                 const btn = new Gtk.Button({
@@ -295,6 +348,7 @@ function buildClipboardList(onClose: () => void): { widget: Gtk.Widget; refresh:
                 const showDel = () => {
                     const on = hovered || btn.is_focus()
                     del.opacity = on ? 1 : 0; del.can_target = hovered
+                    pin.opacity = on || entryPinned ? 1 : 0; pin.can_target = hovered || entryPinned
                 }
                 const hover = new Gtk.EventControllerMotion()
                 hover.connect("enter", () => { hovered = true; showDel() })
@@ -303,6 +357,11 @@ function buildClipboardList(onClose: () => void): { widget: Gtk.Widget; refresh:
                 btn.connect("state-flags-changed", showDel)
                 const keys = new Gtk.EventControllerKey()
                 keys.connect("key-pressed", (_c: any, keyval: number) => {
+                    if (keyval === Gdk.KEY_p || keyval === Gdk.KEY_P) {
+                        toggleEntryPin(entry)
+                        render()
+                        return true
+                    }
                     if (keyval !== Gdk.KEY_Delete && keyval !== Gdk.KEY_KP_Delete) return false
                     let i = 0
                     for (let r = entriesBox.get_first_child(); r && r !== btn; r = r.get_next_sibling()) i++
@@ -325,10 +384,10 @@ function buildClipboardList(onClose: () => void): { widget: Gtk.Widget; refresh:
                 row?.grab_focus()
                 refocusIndex = null
             }
-        })
+        }
     }
     refresh()
-    return { widget: entriesBox, refresh }
+    return { search, widget: entriesBox, refresh }
 }
 
 // ── Clear-all footer ─────────────────────────────────────────────────────────
@@ -363,6 +422,7 @@ function buildClearFooter(refresh: () => void): Gtk.Widget {
     cancelBtn.connect("clicked", () => show(clearRow))
     confirmBtn.connect("clicked", () => {
         show(clearRow)
+        pinStore.set("pinnedHashes", [])
         wipeHistory().then(refresh).catch(e => console.error("[Clipboard] wipe failed:", e))
     })
 
@@ -378,7 +438,7 @@ function buildClearFooter(refresh: () => void): Gtk.Widget {
 // their own), so its footer rides at the end of the list instead. Same position,
 // same order; the difference is who owns the viewport, not the design.
 function buildClipboardContent(onClose: () => void): Gtk.Widget {
-    const { widget: list, refresh } = buildClipboardList(onClose)
+    const { search, widget: list, refresh } = buildClipboardList(onClose)
     // VeltrixScrolled, not Gtk.ScrolledWindow: every row carries a ✕ at its right
     // edge, and GTK's overlay slider grows toward the pointer as it approaches,
     // eating that button's hit area (tech-debt #15).
@@ -413,7 +473,10 @@ function buildClipboardContent(onClose: () => void): Gtk.Widget {
     const footer = buildClearFooter(refresh)
     footer.margin_start = PANEL_PAD; footer.margin_end = PANEL_PAD
 
+    search.margin_start = PANEL_PAD; search.margin_end = PANEL_PAD
+    search.margin_top = 4; search.margin_bottom = 8
     const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL })
+    box.append(search)
     box.append(scroll)
     box.append(sep)
     box.append(footer)
@@ -431,8 +494,10 @@ function buildBarExpanded(onClose: () => void): Gtk.Widget {
 }
 
 function buildCCDetail(onClose: () => void): Gtk.Widget {
-    const { widget: list, refresh } = buildClipboardList(onClose)
+    const { search, widget: list, refresh } = buildClipboardList(onClose)
+    search.margin_bottom = 8
     const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL })
+    box.append(search)
     box.append(list)
     box.append(menuSeparator())
     box.append(buildClearFooter(refresh))
