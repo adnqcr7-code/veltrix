@@ -368,6 +368,15 @@ phase_run() {
     # and died exactly there. This is the consent a user grants in
     # Settings → AI, given here to the disposable CI user only.
     gsettings set org.veltrix.ai allow-screenshot true
+    # Configuration writes are a third gate (allow-config-write): the
+    # settings-patch check below sends `msg settings` as the same external
+    # CLI, and CI #31 died there ("a settings patch was not applied",
+    # Configure denied) because this was only set further down, before the
+    # Config1 check. Grant it with the others; the negative control above
+    # (window control denied with consent off) is unaffected. No access.d
+    # grant: that would give the CLI a trusted role and bypass the very
+    # consent path these checks exist to exercise.
+    gsettings set org.veltrix.ai allow-config-write true
     # Wait for the settings notification, using an invalid command that cannot
     # produce an effect. Never retry an actual workspace/window mutation.
     local permitted=false

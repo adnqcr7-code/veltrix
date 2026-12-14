@@ -179,8 +179,15 @@ phase_boot() {
     mkdir -p "$OUT" /tmp/smoke && chown ci /tmp/smoke "$OUT"
 
     # Everything below runs unprivileged, with a private session bus.
-    runuser -u ci -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" REPO="$REPO" OUT="$OUT" \
-        dbus-run-session -- bash "$REPO/scripts/ci/headless-smoke.sh" run
+    # Wrapped, not bare: a bare failure here is what the ERR trap reports as
+    # "command failed (line N): runuser …", which names the wrapper, not the
+    # gate inside that actually failed (CI #31's only [smoke] FAIL line).
+    # phase_run names its own gate in its failure dump.
+    if ! runuser -u ci -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" REPO="$REPO" OUT="$OUT" \
+        dbus-run-session -- bash "$REPO/scripts/ci/headless-smoke.sh" run; then
+        log "FAIL: boot phase (phase_run) exited non-zero — see its gate dump above"
+        return 1
+    fi
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -226,6 +233,11 @@ phase_run() {
     shell_log=/tmp/smoke/shell.log
     hypr_pid=""
     shell_pid=""
+    # The gate currently running, printed by finish() on failure. Several
+    # steps below are bare commands under `set -e` with the ERR trap cleared
+    # (an IPC call, a hyprctl query): without this, one of those dying is a
+    # silent exit 1 and the only FAIL line is the outer wrapper's (CI #31).
+    gate="startup"
 
     # Always ship the logs + screenshots as artifacts, pass or fail.
     finish() {
@@ -240,8 +252,13 @@ phase_run() {
         # itself never reached the artifact, so the assert that fired was
         # unreadable. Ship it, and print it below on failure.
         cp -f "$HOME"/.cache/hyprland/hyprlandCrashReport*.txt /tmp/smoke/ 2>/dev/null || true
-        cp -f /tmp/smoke/*.png /tmp/smoke/*.log /tmp/smoke/*.json /tmp/smoke/hyprlandCrashReport*.txt "$OUT"/ 2>/dev/null || true
+        # *.txt/*.err too: the text-budget, config-probe, JS-error and
+        # CRITICAL gates write their evidence there, and grim's stderr to
+        # grim.err — none of it reached the artifact in CI #31, so the
+        # failing gate could not be identified from what shipped.
+        cp -f /tmp/smoke/*.png /tmp/smoke/*.log /tmp/smoke/*.json /tmp/smoke/*.txt /tmp/smoke/*.err /tmp/smoke/hyprlandCrashReport*.txt "$OUT"/ 2>/dev/null || true
         if [ $rc -ne 0 ]; then
+            log "FAIL: gate '$gate' (exit $rc)"
             # The env that decides aquamarine's backend/renderer, and the
             # DRM nodes it had to choose from: a boot death here is usually
             # one of these, and none of them is visible in the logs below.
@@ -277,6 +294,7 @@ phase_run() {
     log "versions: $(Hyprland --version 2>/dev/null | head -1); aquamarine $(pacman -Q aquamarine 2>/dev/null | awk '{print $2}'); mesa $(pacman -Q mesa 2>/dev/null | awk '{print $2}')"
 
     # ── 1. Hyprland, with the SHIPPED config (that's part of the test) ────────
+    gate="hyprland-boot"
     log "booting Hyprland (headless)…"
     Hyprland -c "$REPO/config/hypr/hyprland.lua" >"$hypr_log" 2>&1 &
     hypr_pid=$!
@@ -293,6 +311,7 @@ phase_run() {
     log "Hyprland up (instance $sig)"
 
     # ── 2. Ensure a virtual output exists ─────────────────────────────────────
+    gate="monitors"
     if [ "$(hyprctl monitors -j | jq 'length')" = "0" ]; then
         hyprctl output create headless SMOKE-1
         sleep 1
@@ -300,6 +319,27 @@ phase_run() {
     hyprctl monitors -j > /tmp/smoke/monitors.json
     [ "$(jq 'length' /tmp/smoke/monitors.json)" != "0" ] || { log "FAIL: no output after 'output create headless'"; exit 1; }
     log "monitors: $(jq -r '.[].name' /tmp/smoke/monitors.json | tr '\n' ' ')"
+    # One output only. vkms exposes TWO connectors (Virtual-1, Virtual-2) on
+    # the one card AQ_DRM_DEVICES pins, and aquamarine cannot create a
+    # renderer for the second under software GBM — CI #31's hyprland.log is
+    # a repeating "CDRMRenderer(drm): Can't create renderer, no matching
+    # devices found / initMgpu: no renderer / Failed to update renderer
+    # state for Virtual-2" loop, and no screenshot reached the artifact
+    # (grim composites every output, including the renderer-less one).
+    # The shipped config has already booted with both; disabling the extras
+    # now is smoke-environment shaping, like the AQ_DRM_DEVICES pin, not a
+    # config change. Lua form: `hyprctl keyword` is rejected by the Lua
+    # parser (dev-workflow trap 1c). Best-effort + verified: if a disable
+    # does not take, grim below still targets the first output explicitly.
+    first_monitor="$(jq -r '.[0].name' /tmp/smoke/monitors.json)"
+    local extra
+    for extra in $(jq -r '.[1:][].name' /tmp/smoke/monitors.json); do
+        log "disabling extra output $extra (software GBM renders one vkms connector)"
+        hyprctl eval "hl.monitor({ output = '$extra', disabled = true })" >/dev/null 2>&1 || true
+    done
+    sleep 1
+    hyprctl monitors -j > /tmp/smoke/monitors.json
+    log "monitors now: $(jq -r '.[].name' /tmp/smoke/monitors.json | tr '\n' ' ')"
 
     # Hyprland names its Wayland socket itself; discover it instead of guessing.
     local wl
@@ -307,6 +347,7 @@ phase_run() {
     [ -n "$wl" ] || { log "FAIL: no Wayland socket in XDG_RUNTIME_DIR"; exit 1; }
     export WAYLAND_DISPLAY="$wl"
 
+    gate="shell-boot"
     # ── 3. The shell bundle, exactly as production runs it ────────────────────
     log "booting veltrix bundle…"
     export GDK_BACKEND=wayland
@@ -316,6 +357,7 @@ phase_run() {
     ./build/veltrix >"$shell_log" 2>&1 &
     shell_pid=$!
 
+    gate="ipc"
     # ── 4. Gate: stays alive + IPC answers ────────────────────────────────────
     # Compiled from THIS tree rather than assumed on PATH: the smoke builds from
     # source, and a binary an earlier install left on the box would let a broken
@@ -332,7 +374,8 @@ phase_run() {
     [ -n "$ok" ] || { log "FAIL: shell never answered 'veltrix-ipc listActions'"; exit 1; }
     jq -e . /tmp/smoke/listActions.json >/dev/null || { log "FAIL: listActions is not valid JSON"; exit 1; }
 
-    /tmp/smoke/veltrix-ipc dumpState >/tmp/smoke/dumpState.json
+    /tmp/smoke/veltrix-ipc dumpState >/tmp/smoke/dumpState.json \
+        || { log "FAIL: veltrix-ipc dumpState"; exit 1; }
     jq -e '.shell.version' /tmp/smoke/dumpState.json >/dev/null || { log "FAIL: dumpState has no .shell.version"; exit 1; }
     log "IPC OK — shell version $(jq -r '.shell.version' /tmp/smoke/dumpState.json)"
 
@@ -346,17 +389,19 @@ phase_run() {
         || { log "FAIL: shell never published org.veltrix.Shell"; exit 1; }
 
     log "IPC OK — org.veltrix.Shell answers"
+    gate="settings-process"
     if ! VELTRIX_SETTINGS_CHECK_ISOLATED=1 "$REPO/scripts/ci/settings-process-check.sh" /tmp/smoke/veltrix-ipc /tmp/smoke; then
         log "FAIL: settings process check (see PASS lines above for how far it got)"
         exit 1
     fi
 
 
+    gate="grim"
     # ── 5. Screenshots for human review (NOT a gate beyond grim succeeding) ───
     sleep 4                                   # let the first frames render
-    if ! grim /tmp/smoke/desktop.png 2>/tmp/smoke/grim.err; then
+    if ! grim -o "$first_monitor" /tmp/smoke/desktop.png 2>/tmp/smoke/grim.err; then
         sleep 3
-        grim /tmp/smoke/desktop.png 2>>/tmp/smoke/grim.err || {
+        grim -o "$first_monitor" /tmp/smoke/desktop.png 2>>/tmp/smoke/grim.err || {
             log "FAIL: grim could not capture desktop.png: $(cat /tmp/smoke/grim.err)"
             exit 1
         }
@@ -366,10 +411,11 @@ phase_run() {
     # boot gate, but the picture is valuable to reviewers.
     if /tmp/smoke/veltrix-ipc toggleControlCenter >/dev/null 2>&1; then
         sleep 2
-        grim /tmp/smoke/control-center.png || true
+        grim -o "$first_monitor" /tmp/smoke/control-center.png || true
         log "captured control-center.png"
     fi
 
+    gate="text-budget"
     # ── 6. Do the shipped locales still FIT? ─────────────────────────────────
     # scripts/dev/text-budget.js measures every string of THREE fixed-width boxes in
     # all 12 locales — the Settings sidebar, the CC's 2×1 tile title and the CC's
@@ -391,6 +437,7 @@ phase_run() {
         exit 1
     fi
 
+    gate="config-store"
     # ── 6b. The config store's invariants, exercised ─────────────────────────
     # `scripts/dev/define-config-probe.ts` asserts what `defineSettings` promises and
     # what a reader cannot see by looking: that a subscriber to one key is NOT woken
@@ -413,6 +460,7 @@ phase_run() {
         exit 1
     fi
 
+    gate="js-errors"
     # ── 7. JS errors are a hard failure (boot must be clean) ──────────────────
     if grep -nE "JS ERROR|Unhandled promise rejection" "$shell_log" > /tmp/smoke/js-errors.txt; then
         log "FAIL: JS errors during boot:"
@@ -420,6 +468,7 @@ phase_run() {
         exit 1
     fi
 
+    gate="toolkit-criticals"
     # ── 7a. A toolkit CRITICAL is a hard failure too ──────────────────────────
     # GTK/GDK/GSK/GLib/GJS CRITICALs are failed assertions: our code handed the
     # toolkit something invalid, and the toolkit skipped the call and carried on.
@@ -437,6 +486,7 @@ phase_run() {
         exit 1
     fi
 
+    gate="settings-schema"
     # ── 7b. Every settings store agrees with its installed schema ─────────────
     # `defineSettings` never throws on a missing schema, a missing key or a default
     # that differs from the code — the desktop has to start — so it only logs.
