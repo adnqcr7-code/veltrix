@@ -13,6 +13,7 @@ import agentConfig from "../../core/AgentConfig"
 import { makeBatteryGlyph, batteryPresent, batteryFrac } from "../../common/BatteryGlyph"
 import { makeWorkspaceDot, makeActiveDotGlyph, WS_COUNT } from "../../common/WorkspaceDot"
 import { uiIcon } from "../../core/Icons"
+import focusService from "../../core/FocusService"
 import type { IslandActivity } from "./ActivityIsland"
 import { BAR_ICON_SIZE, BAR_PILL_PAD } from "../../common/widget-kit"
 
@@ -395,8 +396,42 @@ function agentActivity(): IslandActivity {
     }
 }
 
+
+// ── Focus timer: DND glyph + countdown ──────────────────────────────────────
+// Priority 15, between ambient media and a live capture: a session the user
+// deliberately started outranks playback, a recording outranks both. No
+// island mode of its own — the controls (pause/cancel) live in the focus
+// widget's CC detail, so onExpand goes straight there, the recording
+// pill's old lesson applied from the start.
+function focusActivity(): IslandActivity {
+    const labels: Gtk.Label[] = []
+    const syncLabels = () => { const v = focusService.countdown(); for (const l of labels) l.label = v }
+    const makeForm = (opts: { ghost?: boolean } = {}) => {
+        const box = opts.ghost
+            ? new Gtk.Box({ spacing: 8 })
+            : new Gtk.Box({ spacing: 8, margin_start: BAR_PILL_PAD, margin_end: BAR_PILL_PAD, halign: Gtk.Align.CENTER })
+        box.append(new Gtk.Image({ gicon: uiIcon("nd-notifications-disabled"), pixel_size: BAR_ICON_SIZE, valign: Gtk.Align.CENTER, css_classes: ["nd-icon"] }))
+        const time = new Gtk.Label({ css_classes: ["island-rec-time"], valign: Gtk.Align.CENTER, label: focusService.countdown() })
+        labels.push(time)
+        box.append(time)
+        return box
+    }
+    return {
+        id: "focus",
+        priority: 15,
+        compact: makeForm(),
+        makeGhost: () => makeForm({ ghost: true }),
+        indicator: () => new Gtk.Image({ gicon: uiIcon("nd-notifications-disabled"), pixel_size: BAR_ICON_SIZE, css_classes: ["nd-icon"] }),
+        onExpand: () => { status.cc_open = true; status.cc_detail_id = "focus" },
+        watch: (changed) => {
+            focusService.subscribe(() => { syncLabels(); changed() })
+        },
+        isLive: () => focusService.active,
+    }
+}
+
 // Dots FIRST: they are the priority-0 always-live activity, so they are both
 // the compact stack's initial page and the capsule's resting form.
 export function buildActivities(): IslandActivity[] {
-    return [dotsActivity(), mediaActivity(), recActivity(), batteryActivity(), agentActivity()]
+    return [dotsActivity(), mediaActivity(), focusActivity(), recActivity(), batteryActivity(), agentActivity()]
 }
