@@ -506,6 +506,29 @@
         letter-spacing: 0.04em;
     }
 
+    /* Focus timer detail (widgets/focus.ts): the countdown is the hero,
+       tabular so the ticking digits do not jitter — the recording clock's
+       recipe at detail size. */
+    .focus-countdown {
+        font-size: $fs-title-1;
+        font-weight: $fw-semibold;
+        font-variant-numeric: tabular-nums;
+        color: var(--veltrix-text);
+    }
+
+    /* Clipboard search (widgets/clipboard.ts): the Prism field's recipe at
+       panel size — no inner box, the panel glass is the focus surface. */
+    .clipboard-search {
+        background: none;
+        border: none;
+        color: var(--veltrix-text);
+        font-size: $fs-body;
+        caret-color: var(--veltrix-accent);
+        padding: $space-2 $space-3;
+
+        &:focus, &:focus-visible, &:focus-within { outline: none; box-shadow: none; }
+    }
+
     .veltrix-detail-section-label {
         font-size: $fs-caption;
         font-weight: $fw-bold;
