@@ -702,6 +702,18 @@ jobs:
       # crashes the shell at BOOT, which tsc cannot see.
       - name: Widget boundary (no surface imports, kit stays a leaf)
         run: node scripts/ci/widget-boundary-check.mjs
+      # Pure-core feature logic, fixture-tested in node (scripts/ci/pure-module.mjs
+      # bundles each import-free module with esbuild): Prism's calculator /
+      # conversions / emoji / system rows, the focus timer's DND-restore
+      # promise, clipboard pins, and the read-only package-update parsers.
+      - name: Prism actions (calculator, conversions, emoji, system rows)
+        run: node scripts/ci/prism-actions-check.mjs
+      - name: Focus timer (countdown + DND restore in every exit path)
+        run: node scripts/ci/focus-timer-check.mjs
+      - name: Clipboard pins (hashes, cap, pinned-first, search)
+        run: node scripts/ci/clipboard-pins-check.mjs
+      - name: Package update counts (read-only parsers)
+        run: node scripts/ci/update-sources-check.mjs
       # Settings is becoming its own process (#571), and a process runs the top level
       # of everything it imports. On 2026-09-14 Settings.tsx alone reached 192 of the
       # shell's 216 modules. A ratchet: a forbidden module reached and not in the
