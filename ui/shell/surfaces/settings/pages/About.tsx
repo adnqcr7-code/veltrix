@@ -3,11 +3,13 @@ import GLib from "gi://GLib"
 import Pango from "gi://Pango"
 import { execAsync, spawn } from "../../../../lib/process"
 import { VeltrixButton } from "../../../../lib/veltrix-kit"
-import { listGroup, createRow, pageBox, staticLabel, onPageShown } from "../SettingsHelpers"
+import { listGroup, createRow, toggleRow, pageBox, staticLabel, onPageShown } from "../SettingsHelpers"
 import { t } from "../../../core/i18n"
 import { readShellVersion } from "../../../core/Paths"
 import compositor from "../../../core/CompositorState"
 import * as sys from "../../../core/SystemInfo"
+import { countPackageUpdates, lastPackageCounts, packageUpdatesEnabled, setPackageUpdatesEnabled, watchPackageUpdatesEnabled } from "../../../core/PackageUpdates"
+import { formatCounts, type PackageUpdateCounts } from "../../../core/update-sources"
 
 /**
  * Settings → About is the DETAIL half of the pair (owner's call, 2026-08-25,
@@ -434,6 +436,33 @@ export default function AboutPage() {
 
     shellList.append(createRow(t("settings.about.update"),
         t("settings.about.update.desc"), updateBtn, undefined, undefined, statusLabel))
+
+    // Package updates — the count beside the release check. Read-only by
+    // construction (core/PackageUpdates.ts hard-codes query argv; nothing
+    // here can install), and the toggle stops the counting entirely.
+    // Painted from this process's cache instantly, refreshed on page show.
+    const packageLabel = staticLabel(t("settings.about.packages.checking"))
+    const paintPackages = (counts: PackageUpdateCounts | null) => {
+        if (!packageUpdatesEnabled()) { packageLabel.label = t("settings.about.packages.unavailable"); return }
+        if (!counts) { packageLabel.label = t("settings.about.packages.checking"); return }
+        if (!counts.answered) { packageLabel.label = t("settings.about.packages.unavailable"); return }
+        packageLabel.label = counts.total === 0
+            ? t("settings.about.packages.none")
+            : `${t("settings.about.packages.count").replace("%s", String(counts.total))} · ${formatCounts(counts)}`
+    }
+    paintPackages(lastPackageCounts())
+    const refreshPackages = () => {
+        if (!packageUpdatesEnabled()) { paintPackages(null); return }
+        void countPackageUpdates().then(paintPackages).catch(() => paintPackages(null))
+    }
+    onPageShown(refreshPackages)
+    shellList.append(createRow(t("settings.about.packages"),
+        t("settings.about.packages.desc"), packageLabel))
+    shellList.append(toggleRow(t("settings.about.packages.toggle"),
+        t("settings.about.packages.toggle.desc"),
+        packageUpdatesEnabled(),
+        (on) => { setPackageUpdatesEnabled(on); refreshPackages() },
+        (apply) => watchPackageUpdatesEnabled(() => apply(packageUpdatesEnabled()))))
 
     // Retried on every visit UNTIL it answers, then never again — except
     // while an update is running in the terminal, where the version file is
