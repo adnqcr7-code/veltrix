@@ -31,11 +31,11 @@ concurrency:
 jobs:
   warm:
     name: Warm the Hyalo build cache
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             hyalo/target
@@ -44,7 +44,7 @@ jobs:
           restore-keys: |
             hyalo-build-${{ runner.os }}-${{ hashFiles('hyalo/Cargo.lock', 'session/Cargo.lock') }}-
             hyalo-build-${{ runner.os }}-
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: toolkit/target
           key: nk-phase0-arch-${{ hashFiles('toolkit/Cargo.lock') }}-${{ github.run_id }}
@@ -53,8 +53,10 @@ jobs:
             nk-phase0-arch-
       - name: Build as ci.yml's hyalo job does (same container, same script, same environment)
         run: |
+          # archlinux pinned by digest (latest as of 2026-12-14): bump deliberately;
+          # a stale base eventually breaks pacman keyring/mirrors inside.
           docker run --rm \
             -v "$PWD:/repo" \
             -e CARGO_HOME=/repo/hyalo/target/cargo-home -e CARGO_INCREMENTAL=0 \
             -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
-            archlinux:latest bash /repo/scripts/ci/hyalo-smoke.sh build
+            archlinux@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c bash /repo/scripts/ci/hyalo-smoke.sh build

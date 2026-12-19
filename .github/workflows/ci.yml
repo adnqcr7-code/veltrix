@@ -42,6 +42,13 @@
 #     Wayland namespace — the pin selects by `window#<name>`. A surface that leaves the
 #     bar's window leaves the pin with it, and only a user who pinned the shell AGAINST
 #     their system mode ever sees the result. Logic in scripts/ci/chrome-scope-check.mjs.
+#   - pkgbuild: PKGBUILD parses, its arrays source whole, kit API version and
+#     VERSION = pkgver = CHANGELOG newest release all agree, referenced
+#     helpers are installed by both paths, migrations are idempotent.
+#   - update-install: bash -n on install/bootstrap/update, then the six
+#     hermetic update probes (download/delta/helper/bootstrap/terminal/
+#     install, root halves under sudo). Added 2026-12-19: the probes
+#     existed but no job ran them.
 #   - nightly (schedule, 03:17 UTC): the whole workflow on main, gates included; a failure
 #     opens or updates the issue "Nightly CI failed" (`nightly-report`), success closes it.
 #   - scope: decides whether the change needs the four long jobs (smoke, hyalo,
@@ -94,7 +101,11 @@
 #     the two pure halves of the mirror measurement — the reflector invocation, and
 #     the parse whose output is prepended to a pacman mirrorlist. Each probe gets a
 #     positive control ahead of it: a probe that has only ever printed "ok" has been
-#     run, not tested.
+#     run, not tested. The greeter's greetd conversation probe rides along here
+#     too (scripts/dev/greetd-conversation-probe.ts): not installer logic, but
+#     the same shape — a pure state machine, bundled and run by the gjs this
+#     job already installs — and a faillock notice cancelling the login is
+#     exactly the silent-until-a-person-hits-it failure this job exists for.
 
 name: CI
 
@@ -145,14 +156,14 @@ concurrency:
 jobs:
   scope:
     name: Change scope (docs only?)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       code: ${{ steps.scope.outputs.code }}
       gates: ${{ steps.scope.outputs.gates }}
       full: ${{ steps.scope.outputs.full }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: The classifier's own controls
         run: scripts/ci/ci-scope.sh --self-test
       - id: scope
@@ -163,13 +174,13 @@ jobs:
 
   styles:
     name: Build styles (SCSS)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: lts/*
+          node-version: '24' # pinned major (was floating lts/*)
       - name: Compile SCSS (must succeed)
         working-directory: ui/shell
         run: npx --yes sass@1.97.3 --no-charset style.scss /tmp/style.css
@@ -443,10 +454,10 @@ jobs:
 
   pkgbuild:
     name: PKGBUILD parses
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # `bash -n` only, not a full makepkg: this catches the class that actually
       # bit (v0.6.0, an unquoted `hyprland>=0.56` — bash read `>` as a
       # redirection, the depends=() array never closed and the file stopped
@@ -483,9 +494,15 @@ jobs:
           js="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' ui/lib/veltrix-kit/package.json)"
           echo "PKGBUILD _kitapi=$pk  package.json version=$js"
           [ -n "$pk" ] && [ "$pk" = "$js" ] || { echo "::error::veltrix-kit API version: PKGBUILD says '$pk', package.json says '$js'"; exit 1; }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: lts/*
+          node-version: '24' # pinned major (was floating lts/*)
+      # VERSION is the single source of truth; pkgver and CHANGELOG.md's
+      # newest released heading must equal it. The PKGBUILD header claimed
+      # "CI enforces" this while no check existed, and pkgver sat at 1.0
+      # through the published 2.2 release (source= fetched the v1.0 archive).
+      - name: VERSION = pkgver = CHANGELOG newest release (must succeed)
+        run: node scripts/ci/version-consistency-check.mjs
       # Every helper the UI invokes must actually be installed by BOTH the
       # PKGBUILD and install.sh: Content Safety shipped with its helper in
       # install.sh only, so the packaged install had no
@@ -509,15 +526,60 @@ jobs:
       - name: Config migrations are valid and idempotent (must succeed)
         run: node scripts/ci/migrations-check.mjs
 
-  typecheck:
-    name: Typecheck (tsc)
-    runs-on: ubuntu-latest
+  # The update/install path had probes but no CI job ran them, so a broken
+  # updater could only be found by a user mid-update (2026-12-19 bug hunt,
+  # A16). The probes are hermetic — local fake GitHub, fixture trees, scratch
+  # HOME; nothing leaves the runner. The helper and bootstrap probes have
+  # root-only halves (fixture user, runuser as nobody), so those two run
+  # under sudo on the disposable runner; without root they would skip the
+  # very halves that exercise the privileged path.
+  update-install:
+    name: Update/install probes + shell syntax
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # bash -n first: a syntax error in any of these is a broken install or
+      # update for every user, and it is the cheapest possible catch. The two
+      # Python halves get py_compile for the same reason.
+      - name: bash -n install/bootstrap/update scripts (must parse)
+        run: |
+          for f in install.sh bootstrap.sh bin/veltrix-update \
+                   scripts/build-delta.sh packaging/veltrix/PKGBUILD \
+                   scripts/dev/update-download-probe.sh \
+                   scripts/dev/update-helper-probe.sh \
+                   scripts/dev/update-delta-probe.sh \
+                   scripts/dev/update-bootstrap-probe.sh \
+                   scripts/dev/update-terminal-probe.sh \
+                   scripts/dev/update-install-probe.sh; do
+            echo "bash -n $f"
+            bash -n "$f"
+          done
+          python3 -m py_compile bin/veltrix-update-download bin/veltrix-update-helper
+      - name: rsync for the delta paths
+        run: command -v rsync >/dev/null || scripts/ci/apt.sh install rsync
+      - name: Update download probe (must succeed)
+        run: bash scripts/dev/update-download-probe.sh
+      - name: Update delta probe (must succeed)
+        run: bash scripts/dev/update-delta-probe.sh
+      - name: Update helper probe, incl. root half (must succeed)
+        run: sudo -E bash scripts/dev/update-helper-probe.sh
+      - name: Update bootstrap probe, root half (must succeed)
+        run: sudo -E bash scripts/dev/update-bootstrap-probe.sh
+      - name: Update terminal probe (must succeed)
+        run: bash scripts/dev/update-terminal-probe.sh
+      - name: Update install probe (must succeed)
+        run: bash scripts/dev/update-install-probe.sh
+
+  typecheck:
+    name: Typecheck (tsc)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: lts/*
+          node-version: '24' # pinned major (was floating lts/*)
       - name: Download @girs snapshot (ci-assets release)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -570,10 +632,10 @@ jobs:
     name: Headless boot smoke
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Hyprland cannot boot with zero DRM devices (aquamarine's allocator
       # needs a node — see the header of headless-smoke.sh), so give the
       # runner a VIRTUAL one: the kernel's vkms module. The Arch container
@@ -590,12 +652,14 @@ jobs:
       # a tarball proving a removal that never happened.)
       - name: Bundle + headless boot (Arch container on vkms)
         run: |
+          # archlinux pinned by digest (latest as of 2026-12-14): bump deliberately;
+          # a stale base eventually breaks pacman keyring/mirrors inside.
           docker run --rm --privileged \
             -v "$PWD:/repo" \
-            archlinux:latest bash /repo/scripts/ci/headless-smoke.sh
+            archlinux@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c bash /repo/scripts/ci/headless-smoke.sh
       - name: Upload screenshots + logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: smoke-artifacts
           path: smoke-out/
@@ -612,10 +676,10 @@ jobs:
     name: Hyalo (build, clippy, tests, boot on vkms)
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Load vkms (virtual KMS device)
         run: scripts/ci/load-vkms.sh
       # The Rust build is most of this job (≈ 6 of its 9 minutes on 2026-10-05: release 3m43s,
@@ -625,7 +689,7 @@ jobs:
       # (see `on:`), so main's is warmed by hyalo-cache.yml. A stale cache is still correct:
       # cargo rebuilds whatever its fingerprints say changed (a new Arch rustc: all of it).
       - name: Restore the Rust build cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             hyalo/target
@@ -639,7 +703,7 @@ jobs:
       # 2026-11-04 its key had no run id: saved once per Cargo.lock, never again, and no run on
       # main saved one at all, so every PR rebuilt it almost from nothing.
       - name: Restore toolkit test-window build cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: toolkit/target
           key: nk-phase0-arch-${{ hashFiles('toolkit/Cargo.lock') }}-${{ github.run_id }}
@@ -659,15 +723,17 @@ jobs:
         run: |
           # CARGO_HOME inside the cached dir; no incremental state and no debuginfo in the
           # dev/test profiles (CI never debugs them): a cache several times smaller.
+          # archlinux pinned by digest (latest as of 2026-12-14): bump deliberately;
+          # a stale base eventually breaks pacman keyring/mirrors inside.
           docker run --rm --privileged \
             -v "$PWD:/repo" \
             -e CARGO_HOME=/repo/hyalo/target/cargo-home -e CARGO_INCREMENTAL=0 \
             -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
             -e NK_REAL_GATES -e NK_REAL_FULL -e HYALO_ANIMATION_CHECKS \
-            archlinux:latest bash /repo/scripts/ci/hyalo-smoke.sh
+            archlinux@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c bash /repo/scripts/ci/hyalo-smoke.sh
       - name: Upload screenshots + logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hyalo-artifacts
           path: hyalo-out/
@@ -681,13 +747,13 @@ jobs:
 
   widgets-gen:
     name: Widget registry freshness
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: lts/*
+          node-version: '24' # pinned major (was floating lts/*)
       - name: Regenerate widgets.gen.ts (must succeed)
         run: node scripts/gen-widget-index.mjs
       - name: Verify committed file is fresh
@@ -714,6 +780,8 @@ jobs:
         run: node scripts/ci/clipboard-pins-check.mjs
       - name: Package update counts (read-only parsers)
         run: node scripts/ci/update-sources-check.mjs
+      - name: Wi-Fi band selection (decent 5/6 GHz over stronger 2.4, weak falls back)
+        run: node scripts/ci/wifi-band-check.mjs
       # Settings is becoming its own process (#571), and a process runs the top level
       # of everything it imports. On 2026-09-14 Settings.tsx alone reached 192 of the
       # shell's 216 modules. A ratchet: a forbidden module reached and not in the
@@ -819,10 +887,10 @@ jobs:
 
   hypr-config:
     name: Compositor config (parses + rules)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install lua
         run: scripts/ci/apt.sh install lua5.4
       # The session's whole config is one Lua chunk: a syntax error anywhere in it
@@ -830,9 +898,9 @@ jobs:
       # `luac -p` needs none of the `hl` API to catch that.
       - name: luac -p config/hypr/hyprland.lua (must parse)
         run: luac5.4 -p config/hypr/hyprland.lua
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: lts/*
+          node-version: '24' # pinned major (was floating lts/*)
       # A rule matches a string a GTK window announces, and nothing in the repo
       # connects the two: rename one and the rule stops matching, with no error
       # anywhere. Worse, the direction of the trap depends on the EFFECT — a static
@@ -871,13 +939,13 @@ jobs:
 
   skill-docs:
     name: Docs + prose shape
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: lts/*
+          node-version: '24' # pinned major (was floating lts/*)
       - name: No repeated headings in .claude/skills, and one copy of the skill (must succeed)
         run: node scripts/ci/skill-docs-check.mjs
       # A wrapping GtkLabel must FILL its column. The rule was written in
@@ -915,13 +983,13 @@ jobs:
 
   icons:
     name: Veltrix icon theme is complete and in sync
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: lts/*
+          node-version: '24' # pinned major (was floating lts/*)
       # The theme is COMMITTED, once: ui/shell/assets/icons/veltrix is both what the
       # shell draws and the spec's reference theme (#587). Its 16x16 variant is
       # derived from the scalable drawings — a drawing changed in one size and
@@ -933,13 +1001,13 @@ jobs:
 
   i18n:
     name: Translations (parity + ledger)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: lts/*
+          node-version: '24' # pinned major (was floating lts/*)
       # Two releases shipped with 82 keys missing from ten locales and nobody noticed
       # the number move to 84, because no artifact recorded it. This fails when the
       # committed ledger no longer matches the catalogs — so untranslated and stale
@@ -1027,13 +1095,13 @@ jobs:
 
   agent-loop:
     name: Assistant loop (veltrix-agent)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # The daemon is plain GJS (no Node) and imports gi://Secret, so the runner
       # needs the gjs interpreter and the libsecret typelib. curl + python3 are
-      # already on ubuntu-latest. gjs pulls the GLib/Gio/GioUnix typelibs it needs;
+      # already on ubuntu-24.04. gjs pulls the GLib/Gio/GioUnix typelibs it needs;
       # glib's tools compile the settings schemas the daemon reads (#573).
       - name: Install gjs + libsecret typelib
         run: |
@@ -1046,11 +1114,11 @@ jobs:
     name: Toolkit (Rust build, text, CPU render and a11y)
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -1063,9 +1131,9 @@ jobs:
       # The native Settings' tests read the real exports (its manifest parser refuses a field it
       # does not know, so a manifest.ts change it cannot draw fails here, not at start-up) and
       # talk to a Config1 on a private dbus-daemon of their own (toolkit/settings/tests/bus.rs).
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: lts/*
+          node-version: '24' # pinned major (was floating lts/*)
       - name: The Settings exports the native Settings reads
         run: |
           node --experimental-strip-types scripts/export-settings-data.mjs
@@ -1104,7 +1172,7 @@ jobs:
           cat /tmp/nk-text-report.md
           cat /tmp/nk-text-report.md >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
           name: nk-text-corpus-report
@@ -1114,14 +1182,14 @@ jobs:
     name: Session daemon (Rust + private D-Bus integration)
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: lts/*
-      - uses: actions/cache@v4
+          node-version: '24' # pinned major (was floating lts/*)
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -1169,13 +1237,13 @@ jobs:
 
   installer-logic:
     name: Installer logic (no disk)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: lts/*
+          node-version: '24' # pinned major (was floating lts/*)
       # The probe is TypeScript that imports `gi://GLib`, so it is bundled with
       # our own esbuild wrapper and run by gjs — the same two tools the bundle
       # itself is built with, rather than a Node reimplementation of them. gjs
@@ -1816,6 +1884,36 @@ jobs:
           ./scripts/bundle.sh --js scripts/dev/memory-probe.ts /tmp/memory-probe.js
           gjs -m /tmp/memory-probe.js
 
+      # The greeter's greetd conversation (ui/greeter/lib/greetd-conversation.ts):
+      # faillock's info notice arrives BEFORE the password prompt, and the
+      # client that cancelled on anything but one secret prompt made the
+      # correct password unsendable. The control restores that defect — info
+      # as a terminal error — and the probe must notice. The socket half
+      # (fake-greetd.py + greetd-probe.ts) stays a by-hand probe; the rules
+      # that broke are in the pure state machine this one feeds.
+      - name: The greetd conversation probe can fail (control, must be caught)
+        run: |
+          cp ui/greeter/lib/greetd-conversation.ts /tmp/greetd-conversation.bak
+          sed -i 's|return { kind: "ack", messageKind: response.auth_message_type, message }|return { kind: "error", isAuthFailure: true, message }|' \
+            ui/greeter/lib/greetd-conversation.ts
+          if git diff --quiet ui/greeter/lib/greetd-conversation.ts; then
+            echo "::error::the control patched nothing — the info ack has moved or been reworded"
+            exit 1
+          fi
+          ./scripts/bundle.sh --js scripts/dev/greetd-conversation-probe.ts /tmp/greetd-conversation-defect.js
+          if gjs -m /tmp/greetd-conversation-defect.js; then
+            echo "::error::the probe passed with a faillock notice cancelling the login"
+            cp /tmp/greetd-conversation.bak ui/greeter/lib/greetd-conversation.ts
+            exit 1
+          fi
+          cp /tmp/greetd-conversation.bak ui/greeter/lib/greetd-conversation.ts
+          git diff --quiet ui/greeter/lib/greetd-conversation.ts
+
+      - name: Faillock, passwordless, OTP and expired-password logins (must succeed)
+        run: |
+          ./scripts/bundle.sh --js scripts/dev/greetd-conversation-probe.ts /tmp/greetd-conversation.js
+          gjs -m /tmp/greetd-conversation.js
+
       # ⚠️ And the bundle itself, which nothing was building. The probes above
       # reach `lib/`, so a syntax error THERE has always been caught on the way
       # in — but `steps/` and `app.ts` are in no job at all, and the installer is
@@ -1831,9 +1929,9 @@ jobs:
   # when the night fails, closed when it is green again. Only on the schedule.
   nightly-report:
     name: Nightly report
-    needs: [scope, styles, pkgbuild, typecheck, smoke, hyalo, widgets-gen, hypr-config, skill-docs, icons, agent-loop, toolkit, sessiond, installer-logic]
+    needs: [scope, styles, pkgbuild, update-install, typecheck, smoke, hyalo, widgets-gen, hypr-config, skill-docs, icons, agent-loop, toolkit, sessiond, installer-logic]
     if: ${{ always() && github.event_name == 'schedule' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       issues: write
