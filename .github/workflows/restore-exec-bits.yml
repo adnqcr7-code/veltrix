@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Restore executable bits
         run: |
-          chmod +x \
+          for f in \
             bin/veltrix-a11y bin/veltrix-act bin/veltrix-agent \
             bin/veltrix-anonymity bin/veltrix-click bin/veltrix-doctor \
             bin/veltrix-mcp bin/veltrix-setup bin/veltrix-type \
@@ -32,7 +32,9 @@ jobs:
             scripts/dev/update-bootstrap-probe.sh \
             scripts/dev/update-helper-probe.sh \
             scripts/dev/update-install-probe.sh \
-            scripts/dev/update-terminal-probe.sh
+            scripts/dev/update-terminal-probe.sh; do
+            [ -e "$f" ] && chmod +x "$f"
+          done
           if git diff --quiet; then
             echo "modes already correct"
             exit 0
