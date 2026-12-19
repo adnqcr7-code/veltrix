@@ -97,7 +97,7 @@ const ethernetWidget: AtomicWidget = {
     defaultInBar: false,
     barActive: () => Net.wiredConnected(),
     watchBarActive: (cb) => Net.watchWired(cb),
-    watchAvailable: (cb) => { Net.watchDevices(cb) },
+    watchAvailable: (cb) => Net.watchDevices(cb),
     defaultSize: WidgetSize.WIDE,
     supportedSizes: [WidgetSize.SINGLE, WidgetSize.WIDE, WidgetSize.SQUARE],
     buildContent,

@@ -11,6 +11,7 @@ import { safeDisconnect } from "../../core/signals"
 import { makeWorkspaceDot, WS_COUNT } from "../../common/WorkspaceDot"
 import { makeWorkspaceModeBadge } from "../../common/WorkspaceModeControl"
 import { warmUp as warmUpCapture } from "../../core/WindowCapture"
+import { subscriptionBag } from "../../common/dispose"
 
 /**
  * How close the panel comes to the screen edge. The overview stays a floating
@@ -282,19 +283,16 @@ export default function WorkspaceOverview(gdkmonitor: Gdk.Monitor) {
     // window each event (a real cost when "changed" storms — see tech-debt #11). The
     // overview is re-synced on open via notify::island-mode below.
     const isOpen = () => status.island_mode === ISLAND_OVERVIEW
-    const changedId = compositor.connect("changed", () => { if (isOpen()) syncAllFresh() })
+    const subs = subscriptionBag(windowContent)
+    subs.connect(compositor, "changed", () => { if (isOpen()) syncAllFresh() })
 
-    status.connect("notify::island-mode", () => {
+    subs.connect(status, "notify::island-mode", () => {
         if (!isOpen()) return
         // Thumbnails are captured once per open, never refreshed while the surface
         // sits there: each capture is a compositor render pass, and re-running them
         // on a timer is exactly the continuous GPU draw the animation budget bans.
         slots.forEach(ctx => ctx.refreshThumbs())
         syncAllFresh()
-    })
-
-    windowContent.connect("unrealize", () => {
-        safeDisconnect(compositor, changedId)
     })
 
     overview.append(list)

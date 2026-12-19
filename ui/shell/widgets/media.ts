@@ -11,6 +11,7 @@ import * as media from "../core/MediaService"
 import Theme from "../core/ThemeManager"
 import { attachTooltip, GlassBubbleMenu } from "../../lib/veltrix-kit"
 import { menuRow, menuSeparator } from "../common/MenuRow"
+import { bindWhileRealized } from "../../lib/veltrix-kit/lifetime"
 
 // NO bar variant. The Activity Island already carries the player as an activity
 // (IslandActivities' mediaActivity: cover art in the compact capsule the moment
@@ -248,9 +249,14 @@ export function buildMediaDetailPanel(widthRequest: number): Gtk.Widget {
     play.connect("clicked", () => { try { player?.play_pause() } catch {} })
     next.connect("clicked", () => { try { player?.next()       } catch {} })
 
-    const unsubscribe = media.subscribe(updatePlayer)
+    // Bound to realized (A11): re-arms if the panel is re-shown, and the
+    // singleton subscription never roots a discarded panel.
+    bindWhileRealized(root, () => {
+        const unsubscribe = media.subscribe(updatePlayer)
+        updatePlayer()
+        return unsubscribe
+    })
     root.connect("unrealize", () => {
-        unsubscribe()
         safeDisconnect(player, playerSigId)
         if (progressTimer !== null) { try { GLib.source_remove(progressTimer) } catch {} ; progressTimer = null }
         // The popover is parented to sourceBtn, not a child of root — release it

@@ -458,6 +458,14 @@ export default function AboutPage() {
     onPageShown(refreshPackages)
     shellList.append(createRow(t("settings.about.packages"),
         t("settings.about.packages.desc"), packageLabel))
+    // toggleRow, not settingRow: this switch is backed by PackageUpdates'
+    // own defineSettings store, not a registered ConfigEntry, and flipping
+    // it has a side effect (refreshPackages) a declarative row cannot carry.
+    // About is an exempt info page in the manifest; the row is declared in
+    // scripts/ci/settings-rows-allowlist.txt with this justification.
+    // Migrating for real means registering the key in config-entries.ts
+    // (which also exposes it to the agent config surface) plus a manifest
+    // entry — a product decision, not a rename.
     shellList.append(toggleRow(t("settings.about.packages.toggle"),
         t("settings.about.packages.toggle.desc"),
         packageUpdatesEnabled(),

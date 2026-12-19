@@ -25,10 +25,15 @@ export default registry
 export const widgetAvailable = (w: AtomicWidget): boolean => w.isAvailable?.() ?? true
 
 // Re-run cb whenever any widget's availability may have changed (BT adapter
-// plugged, wifi device gone…). Subscriptions are shell-lifetime — callers are
-// the per-monitor bar and the CC grid, which live as long as the shell.
-export function watchWidgetAvailability(cb: () => void) {
-    for (const w of ALL_WIDGETS) w.watchAvailable?.(cb)
+// plugged, wifi device gone…). Returns the aggregate disposer: callers are
+// the per-monitor bar and the CC grid, and since hotplug (A12) a bar does
+// NOT live as long as the shell — an undroppable subscription here roots
+// the bar of a monitor that has been unplugged.
+export function watchWidgetAvailability(cb: () => void): () => void {
+    const offs = ALL_WIDGETS
+        .map(w => w.watchAvailable?.(cb))
+        .filter((off): off is () => void => typeof off === "function")
+    return () => { for (const off of offs) off() }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -1,4 +1,5 @@
 import Gtk from "gi://Gtk?version=4.0"
+import { clearChildren } from "../../../common/dispose"
 import Gio from "gi://Gio"
 import { VeltrixRow } from "../../../../lib/veltrix-kit"
 import { listGroup, createRow, pageBox, onPageShown, type SettingsNav } from "../SettingsHelpers"
@@ -113,12 +114,7 @@ export default function AppsPage(nav: SettingsNav) {
         t("settings.apps.shortcuts.footer"),
     )
     const refreshShortcuts = () => {
-        let child = scList.get_first_child()
-        while (child) {
-            const next = child.get_next_sibling()
-            scList.remove(child)
-            child = next
-        }
+        clearChildren(scList)   // rows rebuilt: dispose (A11)
         const shortcuts = collectShortcuts()
         for (const app of shortcuts) scList.append(shortcutRow(app))
         scBox.visible = shortcuts.length > 0

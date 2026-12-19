@@ -6,11 +6,17 @@ import { ScaleRevealer, attachSwipeDismiss } from "../../common/ScaleRevealer"
 import notifConfig from "../../core/NotifConfig"
 import { type Notification, getNotification, isCritical, dontDisturb, watchNotified, watchResolved } from "../../core/NotifService"
 import status from "../../core/Status"
+import { disposeWidget, subscriptionBag } from "../../common/dispose"
 
 const MAX_VISIBLE = 4       // cap stacked banners; oldest gets retired first
 const ANIM_MS = 300         // grow/shrink in+out duration
 
-export function NotificationPopupsWidget() {
+// Which monitor claimed a banner when the resolver could not name one
+// (A12): first widget to process the notification owns it, so an unknown
+// focused monitor degrades to one banner somewhere, never one per screen.
+const bannerClaims = new Map<number, string>()
+
+export function NotificationPopupsWidget(connector = "") {
     const box = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL,
         spacing: 16,   // between the banners' glass (12 between their boxes until #762)
@@ -72,9 +78,11 @@ export function NotificationPopupsWidget() {
         clearTimer(id)
         const entry = entries.get(id)
         if (entry) {
-            if (entry.revealer.get_parent() === box) box.remove(entry.revealer)
-            entry.revealer.dismantle()
+            // Disposed, not dismantled-and-dropped (A11): the capsule
+            // inside subscribes to Theme and rooted itself there.
+            disposeWidget(entry.revealer)
             entries.delete(id)
+            if (bannerClaims.get(id) === connector) bannerClaims.delete(id)
             notifyStackChanged()   // stack shrank — re-stamp the input region
         }
     }
@@ -123,6 +131,17 @@ export function NotificationPopupsWidget() {
     }
 
     const onNotified = (id: number, replaced: boolean) => {
+        // One banner, on one monitor (A12): the focused monitor's bar
+        // builds it; every other bar stands down BEFORE the transient
+        // dismissal below, which is the owning widget's call. Unknown
+        // target: first claim wins (see bannerClaims).
+        const target = status.resolvePanelMonitor("banner")
+        if (target && target !== connector) return
+        if (!target) {
+            const claim = bannerClaims.get(id)
+            if (claim && claim !== connector) return
+            bannerClaims.set(id, connector)
+        }
         const n = getNotification(id)
         if (!n) return
         // CRITICAL cuts through DND (that's what critical is for — battery dying), and
@@ -196,12 +215,22 @@ export function NotificationPopupsWidget() {
     // but a banner ALREADY on screen would sit on top of the opening panel — the
     // banners are top-center and overlap the panel's corner. Retire live ones too.
     // (animateOut defers the map deletion to the reveal callback, so iterating here is safe.)
-    const retireForPanel = () => { if (status.cc_open || status.nc_open) entries.forEach((_e, id) => animateOut(id)) }
-    status.connect("notify::cc-open", retireForPanel)
-    status.connect("notify::nc-open", retireForPanel)
+    // Only a panel on THIS monitor retires these banners (A12).
+    const retireForPanel = () => {
+        if ((status.cc_open || status.nc_open) && status.isPanelMonitor(connector))
+            entries.forEach((_e, id) => animateOut(id))
+    }
+    const subs = subscriptionBag(box)
+    subs.connect(status, "notify::cc-open", retireForPanel)
+    subs.connect(status, "notify::nc-open", retireForPanel)
 
-    watchNotified((id, replaced) => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { onNotified(id, replaced); return GLib.SOURCE_REMOVE }))
-    watchResolved((id) => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { onResolved(id); return GLib.SOURCE_REMOVE }))
+    subs.add(watchNotified((id, replaced) => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { onNotified(id, replaced); return GLib.SOURCE_REMOVE })))
+    subs.add(watchResolved((id) => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { onResolved(id); return GLib.SOURCE_REMOVE })))
+    box.connect("destroy", () => {
+        for (const timer of timerMap.values()) GLib.source_remove(timer)
+        timerMap.clear()
+        for (const [id, claim] of bannerClaims) if (claim === connector) bannerClaims.delete(id)
+    })
 
     return box
 }

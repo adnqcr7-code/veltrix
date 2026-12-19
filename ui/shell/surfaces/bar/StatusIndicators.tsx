@@ -5,6 +5,7 @@ import SquircleContainer, { Shape } from "../../common/SquircleContainer"
 import { VeltrixButton } from "../../../lib/veltrix-kit/button"
 import { VeltrixClamp } from "../../../lib/veltrix-kit/clamp"
 import { t } from "../../core/i18n"
+import { clearChildren, subscriptionBag } from "../../common/dispose"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Status indicators — a PERMISSION the Control Center holds the switch for
@@ -32,9 +33,9 @@ interface BarIndicator {
     label: () => string          // the pill's one line (what is on)
     detail: () => string         // the pill's tooltip, after the label (what that means)
     state: () => IndicatorState
-    // Register cb to run whenever state() may have changed. Shell-lifetime — the
-    // banner lives as long as the CC, so subscriptions are never torn down.
-    subscribe: (cb: () => void) => void
+    // Register cb to run whenever state() may have changed; returns the
+    // disposer — the banner is per-monitor and dies on unplug (A12).
+    subscribe: (cb: () => void) => (() => void) | void
     // Stop/revoke, surfaced as the banner's action button.
     onClick: () => void
 }
@@ -62,14 +63,16 @@ const INDICATORS: BarIndicator[] = [
         state: () => !agentConfig.allowComputerControl
             ? "hidden"
             : agentConfig.computerActing ? "active" : "armed",
-        subscribe: (cb) => { agentConfig.onChange(cb) },
+        subscribe: (cb) => agentConfig.onChange(cb),
         onClick: () => agentConfig.setAllowComputerControl(false),
     },
 ]
 
 // Subscribe a callback to every indicator's change signal.
-function subscribeAll(cb: () => void) {
-    for (const ind of INDICATORS) ind.subscribe(cb)
+function subscribeAll(cb: () => void): () => void {
+    const offs = INDICATORS.map(ind => ind.subscribe(cb))
+        .filter((off): off is () => void => typeof off === "function")
+    return () => { for (const off of offs) off() }
 }
 
 // ── Control-Center notice ─────────────────────────────────────────────────────
@@ -145,8 +148,7 @@ export function ccStatusBanner(): Gtk.Widget {
     const list = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 12, halign: Gtk.Align.FILL, css_classes: ["cc-status-notices"] })
 
     const rebuild = () => {
-        let c = list.get_first_child()
-        while (c) { const n = c.get_next_sibling(); list.remove(c); c = n }
+        clearChildren(list)   // pills are rebuilt; dispose, don't drop (A11)
         let any = false
         for (const ind of INDICATORS) {
             const s = ind.state()
@@ -156,7 +158,7 @@ export function ccStatusBanner(): Gtk.Widget {
         }
         list.set_visible(any)
     }
-    subscribeAll(rebuild)
+    subscriptionBag(list).add(subscribeAll(rebuild))
     rebuild()
     return list
 }

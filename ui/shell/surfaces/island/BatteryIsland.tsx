@@ -5,6 +5,7 @@ import { PANEL_W } from "../../common/widget-kit"
 import { makeBatteryGlyph, batteryFrac } from "../../common/BatteryGlyph"
 import { t } from "../../core/i18n"
 import * as Battery from "../../core/BatteryService"
+import { bindWhileRealized } from "../../../lib/veltrix-kit/lifetime"
 
 // The battery-critical expanded surface — the island's auto-expand prototype
 // (opened by the battery activity taking the compact's front, see
@@ -32,9 +33,9 @@ export default function BatteryIsland(): Gtk.Widget {
         sub.label = `${Math.round(batteryFrac() * 100)}% · ${t("island.battery.hint")}`
         glyph.queue_draw()
     }
-    sync()
-    const dispose = Battery.watch(sync)
-    glyph.connect("unrealize", dispose)
+    // bindWhileRealized, not one-shot unrealize (A11): the mode is built
+    // once and re-shown; a dead watch froze the percentage.
+    bindWhileRealized(glyph, () => { sync(); return Battery.watch(sync) })
 
     const inner = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL, spacing: 8,

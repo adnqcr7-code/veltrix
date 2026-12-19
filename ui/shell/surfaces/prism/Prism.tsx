@@ -14,6 +14,7 @@ import { prismActions, webSearchAction, type PrismAction } from "../../core/pris
 import shellActions from "../../core/ShellActions"
 import { dontDisturb, toggleDontDisturb } from "../../core/NotifService"
 import nightLight from "../../core/NightLightManager"
+import { clearChildren, subscriptionBag } from "../../common/dispose"
 
 const MAX_FILE_RESULTS = 6
 
@@ -103,7 +104,7 @@ function SeparatorRow(label: string): Gtk.ListBoxRow {
     return row
 }
 
-export default function Prism() {
+export default function Prism(connector = "") {
     const entry = new Gtk.Text({
         placeholder_text: t("prism.placeholder"),
         css_classes: ["prism-search-entry"],
@@ -132,10 +133,8 @@ export default function Prism() {
 
     const prismWrapper = SquircleContainer({ child: contentBox, radius: RADIUS.xl, n: 3.2, css_classes: ["prism-wrapper"], useShellOpacity: true, gloss: true, borderColor: { r: 1, g: 1, b: 1, a: 0.15 } })
 
-    const clearList = () => {
-        let child = resultsList.get_first_child()
-        while (child) { resultsList.remove(child); child = resultsList.get_first_child() }
-    }
+    // Rows are rebuilt per keystroke and disposed (A11), not just removed.
+    const clearList = () => clearChildren(resultsList)
 
     const launchResult = (row: any) => {
         const action = (row as any).prismAction as PrismAction | undefined
@@ -295,14 +294,21 @@ export default function Prism() {
     // is deferred one frame because the bar's notify handler (which makes the
     // wrapper visible) connects AFTER this one and runs second.
     const sync = () => {
-        if (status.prism_open) {
+        // Only the panel monitor's Prism resets and takes the entry focus
+        // (A12): every bar has one, and a hidden entry grabbing focus is
+        // focus stolen from the monitor the user is actually on.
+        if (status.prism_open && status.isPanelMonitor(connector)) {
             entry.text = ""
             clearList()
             revealer.reveal_child = false
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => { if (status.prism_open) entry.grab_focus(); return GLib.SOURCE_REMOVE })
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
+                if (status.prism_open && status.isPanelMonitor(connector)) entry.grab_focus()
+                return GLib.SOURCE_REMOVE
+            })
         }
     }
-    status.connect("notify::prism-open", sync)
+    const revealerRoot = new ScaleRevealer(prismWrapper, { ...OVERLAY_POP, pivot: "center" })
+    subscriptionBag(revealerRoot).connect(status, "notify::prism-open", sync)
 
-    return new ScaleRevealer(prismWrapper, { ...OVERLAY_POP, pivot: "center" })
+    return revealerRoot
 }

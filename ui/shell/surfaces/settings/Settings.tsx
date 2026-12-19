@@ -1,4 +1,5 @@
 import Gtk from "gi://Gtk?version=4.0"
+import { clearChildren } from "../../common/dispose"
 import Gdk from "gi://Gdk?version=4.0"
 import app from "../../../lib/veltrix-kit/platform/host"
 import {
@@ -192,8 +193,7 @@ export default function Settings(monitor?: Gdk.Monitor) {
     // ── Header breadcrumb (title, with a clickable parent for subpages) ─────────
     const breadcrumb = new Gtk.Box({ spacing: 8, valign: Gtk.Align.CENTER, css_classes: ["veltrix-window-breadcrumb"] })
     const updateBreadcrumb = (pageId: string) => {
-        let c = breadcrumb.get_first_child()
-        while (c) { breadcrumb.remove(c); c = breadcrumb.get_first_child() }
+        clearChildren(breadcrumb)   // rebuilt per page: dispose (A11)
         const meta = pageTitles.get(pageId)
         if (!meta) return   // e.g. the search-results page — no title
 
@@ -323,8 +323,7 @@ export default function Settings(monitor?: Gdk.Monitor) {
     pageCache.set("search-results", srScroll)
 
     const populateResults = (query: string) => {
-        let child = searchResultsList.get_first_child()
-        while (child) { searchResultsList.remove(child); child = searchResultsList.get_first_child() }
+        clearChildren(searchResultsList)   // rebuilt per keystroke: dispose (A11)
 
         const q = query.toLowerCase().trim()
         const matches = getSearchIndex().filter(item =>

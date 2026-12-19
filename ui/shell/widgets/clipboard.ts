@@ -6,6 +6,7 @@ import GdkPixbuf from "gi://GdkPixbuf"
 import { squircleThumb } from "../common/DrawingUtils"
 import { menuRow, menuSeparator } from "../common/MenuRow"
 import IconButton from "../common/IconButton"
+import { clearChildren } from "../common/dispose"
 import { VeltrixScrolled } from "../../lib/veltrix-kit"
 import { RADIUS, rowInsetFor } from "../../lib/veltrix-kit/platform/tokens"
 import { BAR_ICON_SIZE, BAR_ITEM_PAD, AtomicWidget, ContentBudget, PANEL_W, WidgetSize, makeCapsuleTile } from "../common/widget-kit"
@@ -265,8 +266,11 @@ function buildClipboardList(onClose: () => void): { search: Gtk.Widget; widget: 
 
     const render = () => {
         {
-            let child = entriesBox.get_first_child()
-            while (child) { entriesBox.remove(child); child = entriesBox.get_first_child() }
+            // Rows are rebuilt per keystroke and DISPOSED (A11): each row's
+            // IconButtons carry tooltips subscribed to Theme, so remove()
+            // alone rooted up to 200 rows per keystroke. The two labels are
+            // reused and only removed.
+            clearChildren(entriesBox, new Set([emptyLabel, noMatchLabel]))
             const pinned = pins()
             const entries = sortPinnedFirst(
                 filterEntries(cached, search.text, e => e.preview),

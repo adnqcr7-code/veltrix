@@ -1,4 +1,5 @@
 import { runSettingsAction } from "../SettingsErrors"
+import { clearChildren } from "../../../common/dispose"
 import { widgetSettingsPage } from "../widgetSettings"
 import Gtk from "gi://Gtk?version=4.0"
 import Gio from "gi://Gio"
@@ -97,10 +98,8 @@ function configureButton(nav: SettingsNav, w: WidgetCatalogEntry): Gtk.Button {
     return btn
 }
 
-const clearRows = (listBox: Gtk.ListBox) => {
-    let c = listBox.get_first_child()
-    while (c) { const n = c.get_next_sibling(); listBox.remove(c); c = n }
-}
+// Rows are rebuilt and disposed (A11), not just removed.
+const clearRows = (listBox: Gtk.ListBox) => clearChildren(listBox)
 
 export const build = (ctx: PageCtx) => {
     const itemsGroup = (): Gtk.Widget => {

@@ -6,6 +6,7 @@ import { uiIcon } from "../core/Icons"
 import * as AudioSvc from "../core/AudioService"
 import { safeDisconnect } from "../core/signals"
 import { VeltrixButton } from "../../lib/veltrix-kit/button"
+import { clearChildren } from "../common/dispose"
 
 // ── CC tile content ───────────────────────────────────────────────────────────
 
@@ -266,15 +267,13 @@ function buildCCDetail(_onClose: () => void): Gtk.Widget {
     })
 
     const refreshSpeakers = () => {
-        let c = speakersList.get_first_child()
-        while (c) { speakersList.remove(c); c = speakersList.get_first_child() }
+        clearChildren(speakersList)   // rows rebuilt: dispose (A11)
         const defId = AudioSvc.defaultSpeaker(audio)?.id
         AudioSvc.speakers(audio).forEach((ep: any) => speakersList.append(buildSpeakerRow(ep, ep.id === defId)))
     }
 
     const refreshStreams = () => {
-        let c = streamsList.get_first_child()
-        while (c) { streamsList.remove(c); c = streamsList.get_first_child() }
+        clearChildren(streamsList)   // rows rebuilt: dispose (A11)
         const streams = AudioSvc.streams(audio)
         if (streams.length === 0) {
             streamsList.append(emptyStreams)

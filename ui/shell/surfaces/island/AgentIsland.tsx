@@ -11,6 +11,7 @@ import agentService, { Turn, ToolCall } from "../../core/AgentService"
 import shellActions from "../../core/ShellActions"
 import status, { ISLAND_AGENT } from "../../core/Status"
 import { t } from "../../core/i18n"
+import { disposeWidget, subscriptionBag } from "../../common/dispose"
 
 // The Activity Island's AGENT mode — the built-in Assistant's face. Both halves:
 //
@@ -79,10 +80,12 @@ export function AgentCompact(opts: { ghost?: boolean } = {}): Gtk.Widget {
     const breath = pulseOpacity(glyph, { ghost: opts.ghost })
     // Both real and ghost track the status word so a dissolving twin matches the
     // capsule mid-morph (a label update is trivial — no timer, unlike the EQ).
-    agentService.subscribe(() => {
+    // Ghost twins are built per morph and discarded: the subscription dies
+    // with the box or it roots the twin forever (A11).
+    box.connect("destroy", agentService.subscribe(() => {
         label.label = statusWord()
         breath.setActive(agentService.busy)
-    })
+    }))
     breath.setActive(agentService.busy)
     return box
 }
@@ -367,7 +370,7 @@ export default function AgentIsland() {
         while (rendered.length > tr.length) {
             rendered.pop()
             const last = listBox.get_last_child()
-            if (last) listBox.remove(last)
+            if (last) disposeWidget(last)   // truncated turn row: dispose (A11)
         }
         // Only the last turn mutates after creation (deltas + tool events stream
         // into it); every earlier turn already painted in makeBubble. It is also
@@ -376,7 +379,7 @@ export default function AgentIsland() {
         if (tr.length) rendered[tr.length - 1].update(tr[tr.length - 1], svc.busy)
         GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => { scrollToBottom(); return GLib.SOURCE_REMOVE })
     }
-    svc.subscribe(reconcile)
+    const offReconcile = svc.subscribe(reconcile)
     reconcile()
 
     // Glass + morph wrapper, same shape as PlayerIsland/BatteryIsland.
@@ -390,6 +393,7 @@ export default function AgentIsland() {
     })
     const windowContent = new Gtk.Box({ halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER, hexpand: true, vexpand: true })
     windowContent.append(squircle)
+    subscriptionBag(windowContent).add(offReconcile)
 
     // Morph handles (no morphArt — the sparkles compact dissolves via the source
     // twin, it doesn't fly a slot into the panel).

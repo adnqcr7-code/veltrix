@@ -282,7 +282,9 @@ export const barPanelOpen = () =>
 // the panel. Here "a panel is open" is Status state, so that is what closes it.
 // `bar-overflow-open` is here only so the `»` capsule repaints as OPEN; it does not
 // suppress tooltips (barPanelOpen), since the unfolded widgets are ordinary pills.
-const PANEL_PROPS = ["bar-expanded-id", "cc-open", "nc-open", "system-menu-open", "prism-open", "bar-overflow-open"]
+// "panel-monitor" too (A12): an open pill is open only on the panel's own
+// monitor, and the stamp can move without any open state changing.
+const PANEL_PROPS = ["bar-expanded-id", "cc-open", "nc-open", "system-menu-open", "prism-open", "bar-overflow-open", "panel-monitor"]
 
 // The widget that anchors the bar's shared "custom" expansion (a tray item's menu,
 // the window menu). Bar.tsx sets it; it counts only while that expansion is up.
@@ -292,6 +294,9 @@ const anchorListeners = new Set<() => void>()
 export function setBarCustomAnchor(anchor: Gtk.Widget | null) {
     if (customAnchor === anchor) return
     customAnchor = anchor
+    // A disposed anchor (its tray item left while the menu was up) must not
+    // stay rooted by this module global (A11).
+    anchor?.connect("destroy", () => { if (customAnchor === anchor) setBarCustomAnchor(null) })
     for (const cb of anchorListeners) cb()
 }
 export const isBarCustomAnchor = (w: Gtk.Widget) =>

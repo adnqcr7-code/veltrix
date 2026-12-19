@@ -9,6 +9,7 @@ import SquircleContainer, { GLASS_SHADOW } from "../../common/SquircleContainer"
 import { RADIUS, rowInsetFor } from "../../../lib/veltrix-kit/platform/tokens"
 import { menuRow, menuSeparator } from "../../common/MenuRow"
 import { iconDirection } from "../../../lib/rtl"
+import { clearChildren, disposeWidget } from "../../common/dispose"
 
 // Right-click context menu for CC tiles.
 // Replaces the old cycling "1×1 → 2×1" pill with a standardized size picker
@@ -111,10 +112,8 @@ export function createCCContextMenu(opts: CCContextMenuOpts = {}): CCContextMenu
     scrimClick.connect("released", () => close())
     scrim.add_controller(scrimClick)
 
-    const clearRows = () => {
-        let c = rows.get_first_child()
-        while (c) { rows.remove(c); c = rows.get_first_child() }
-    }
+    // Rows are rebuilt per open and disposed (A11), not just removed.
+    const clearRows = () => clearChildren(rows)
 
     const close = () => {
         if (!open) return
@@ -174,7 +173,7 @@ export function createCCContextMenu(opts: CCContextMenuOpts = {}): CCContextMenu
         }))
         // "Show details" and nothing after it (a fixed, single-size widget): no trailing rule.
         const last = rows.get_last_child()
-        if (last instanceof Gtk.Separator) rows.remove(last)
+        if (last instanceof Gtk.Separator) disposeWidget(last)
     }
 
     const doOpen = (id: string, anchorX: number, anchorY: number, gridHeight: number) => {

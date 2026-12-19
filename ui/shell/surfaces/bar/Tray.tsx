@@ -15,6 +15,7 @@ import appService from "../../core/AppService"
 import Theme from "../../core/ThemeManager"
 import { chromeIsDarkFor } from "../../common/ShellGlass"
 import { cairoDraw } from "../../../lib/veltrix-kit/platform/cairo-draw"
+import { clearChildren, disposeWidget } from "../../common/dispose"
 
 // ── Which APP owns a tray icon ────────────────────────────────────────────────
 // An SNI item names itself with `Id` and `Title`, and Electron apps do it badly:
@@ -182,6 +183,9 @@ export interface TraySource {
     /** The live icons' bar keys (`tray:<SNI Id>`), in the order they arrived. */
     keys(): string[]
     widget(key: string): Gtk.Widget | null
+    /** Drop the tray-service subscriptions and every item (the bar that
+     *  owns this tray is being destroyed — monitor unplugged, A12). */
+    dispose(): void
 }
 
 export default function Tray(openMenu?: OpenMenu, onItemsChanged?: () => void): TraySource {
@@ -196,6 +200,8 @@ export default function Tray(openMenu?: OpenMenu, onItemsChanged?: () => void): 
     // callback sets, but they still have to be released or the closures keep the
     // dead item — and this widget — alive.
     const cleanups = new Map<string, () => void>()
+    const serviceOffs: Array<() => void> = []
+    let disposed = false
 
     const createItem = (tray: ReturnType<typeof getTray>, id: string) => {
         if (items.has(id)) return;
@@ -304,14 +310,16 @@ export default function Tray(openMenu?: OpenMenu, onItemsChanged?: () => void): 
                 const wrapper = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL })
                 const onClose = () => { status.bar_expanded_id = "" }
                 const repopulate = () => {
-                    let c = wrapper.get_first_child()
-                    while (c) { const n = c.get_next_sibling(); wrapper.remove(c); c = n }
+                    clearChildren(wrapper)   // old menu rows disposed (A11)
                     try { wrapper.append(renderMenuModel(menuModel, actionGroup, onClose)) } catch (e) { }
                 }
                 repopulate()
                 // The model object is stable across rebuilds (core/dbusmenu.ts mutates
                 // it in place), so ONE connection covers every future layout update.
                 try { menuChangedId = menuModel.connect("items-changed", repopulate) } catch (e) { }
+                // Cached across opens: the bar's expansion clearing must
+                // remove it, not dispose it (Bar.tsx clearExpansionContent).
+                ;(wrapper as any).__veltrixReused = true
                 menuWrapper = wrapper
             }
             item.about_to_show()
@@ -400,6 +408,7 @@ export default function Tray(openMenu?: OpenMenu, onItemsChanged?: () => void): 
         cleanups.set(id, () => {
             for (const off of unsubs) { try { off() } catch (e) { } }
             if (menuChangedId) safeDisconnect(item.menu_model, menuChangedId)
+            if (menuWrapper) { disposeWidget(menuWrapper); menuWrapper = null }
         })
         // An item of the bar's right group, like search and the widgets: the button
         // fills it, so the whole item left-clicks (activate) and right-clicks (menu);
@@ -433,17 +442,16 @@ export default function Tray(openMenu?: OpenMenu, onItemsChanged?: () => void): 
 
         const entry = items.get(id)
         if (entry) {
-            try {
-                const parent = entry.widget.get_parent() as Gtk.Box | null
-                parent?.remove(entry.widget)
-            } catch (e) { }
+            // Disposed, not removed (A11): the capsule's tooltip and
+            // open-pill subscriptions root it after a bare remove.
+            disposeWidget(entry.widget)
             items.delete(id)
         }
     }
 
     // Sync Tray Mechanism
     getServiceSafe(() => getTray(), "Tray").then(tray => {
-        if (!tray) return;
+        if (!tray || disposed) return;
 
         const addItem = (id: string) => {
             if (!id || items.has(id)) return
@@ -460,8 +468,8 @@ export default function Tray(openMenu?: OpenMenu, onItemsChanged?: () => void): 
         // Still routed through an idle: an item can register and vanish inside one
         // main-loop turn (an app that crashes on start), and building a capsule for
         // a dead item is wasted work either way.
-        tray.onItemAdded(id => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { addItem(id); return GLib.SOURCE_REMOVE }))
-        tray.onItemRemoved(id => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { delItem(id); return GLib.SOURCE_REMOVE }))
+        serviceOffs.push(tray.onItemAdded(id => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { if (!disposed) addItem(id); return GLib.SOURCE_REMOVE })))
+        serviceOffs.push(tray.onItemRemoved(id => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { if (!disposed) delItem(id); return GLib.SOURCE_REMOVE })))
 
         // Seed whatever registered before this widget existed. The service is
         // constructed by the first getTray() above, so at this point items are
@@ -476,5 +484,10 @@ export default function Tray(openMenu?: OpenMenu, onItemsChanged?: () => void): 
     return {
         keys: () => [...items.values()].map(v => v.key),
         widget: (key) => [...items.values()].find(v => v.key === key)?.widget ?? null,
+        dispose: () => {
+            disposed = true
+            for (const off of serviceOffs.splice(0)) { try { off() } catch (e) { } }
+            for (const id of [...items.keys()]) removeItem(id)
+        },
     }
 }

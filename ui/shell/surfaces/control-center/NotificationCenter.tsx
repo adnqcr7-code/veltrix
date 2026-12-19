@@ -24,6 +24,7 @@ import { type Notification, notifications as allNotifications, watchNotified, wa
 import { cairoDraw } from "../../../lib/veltrix-kit/platform/cairo-draw"
 import { compositorPaintsGlass, trackGlass, type GlassShape } from "../../../lib/veltrix-kit/platform/material"
 import { glassAlphaFor, glassTintFor } from "../../common/ShellGlass"
+import { disposeWidget, subscriptionBag } from "../../common/dispose"
 
 export function createIconWidget(n: Notification, size: number) {
     const img = new Gtk.Image({ pixel_size: size, halign: Gtk.Align.START, valign: Gtk.Align.CENTER })
@@ -469,7 +470,8 @@ export function makeGroupStack(card: Gtk.Widget, groupCount: number): Gtk.Widget
     return wrapper
 }
 
-export default function NotificationCenter() {
+export default function NotificationCenter(connector = "") {
+    const mine = () => status.isPanelMonitor(connector)
     const expandedGroups = new Set<string>()
     const expandedItems = new Set<number>()   // individual notifs (by n.id) in expanded size
     // The row whose chevron was just clicked — its rebuilt capsule starts in the hover
@@ -561,7 +563,7 @@ export default function NotificationCenter() {
             return timeB - timeA || Math.max(...groups.get(b)!.map(x => x.id)) - Math.max(...groups.get(a)!.map(x => x.id))
         })
         emptyBox.set_visible(notifs.length === 0); pillBox.set_visible(notifs.length > 0)
-        groupCache.forEach((cache, id) => { if (!Array.from(groups.keys()).includes(id)) { if (cache.subClearTimer !== null) GLib.source_remove(cache.subClearTimer); if (cache.container.get_parent()) notificationItemsBox.remove(cache.container); groupCache.delete(id) } })
+        groupCache.forEach((cache, id) => { if (!Array.from(groups.keys()).includes(id)) { if (cache.subClearTimer !== null) GLib.source_remove(cache.subClearTimer); disposeWidget(cache.container); groupCache.delete(id) } })
 
         sortedIds.forEach((id, index) => {
             const gl = groups.get(id)!; const sortedGroup = gl.sort((a, b) => b.time - a.time || b.id - a.id)
@@ -585,7 +587,10 @@ export default function NotificationCenter() {
                 // Rows (and the expanded-group header) are ScaleRevealer wrappers —
                 // dismantle so the wrapped card unparents too (no "still has
                 // children" on GC).
-                const disownRow = (c: Gtk.Widget) => { if (typeof (c as any).dismantle === "function") (c as any).dismantle(); c.unparent() }
+                // Disposed, not just dismantled+unparented (A11): the card
+                // inside subscribes to Theme, and an orphaned card rooted
+                // itself there forever. disposeWidget dismantles first.
+                const disownRow = (c: Gtk.Widget) => disposeWidget(c)
                 // Choreography inputs, captured BEFORE teardown: the old height of the
                 // headerBox content (the header ⇄ stacked-capsule swap morphs instead of
                 // snapping ±50px) and of the row whose chevron was just toggled.
@@ -718,7 +723,9 @@ export default function NotificationCenter() {
 
     let timestampTimer: number | null = null
 
-    status.connect("notify::nc-open", () => {
+    const subs = subscriptionBag(outer)
+    subs.connect(status, "notify::nc-open", () => {
+        if (!mine()) return   // another monitor's NC (A12)
         if (status.nc_open) {
             updateNotifs()
             refreshTimes()   // groups with an unchanged signature keep their old labels
@@ -741,8 +748,12 @@ export default function NotificationCenter() {
     })
     // Only rebuild when NC is open — opening NC always calls updateNotifs() above;
     // a running clear cascade defers rebuilds to finishClear.
-    watchNotified(() => { if (status.nc_open && !pendingClear) updateNotifs() })
-    watchResolved(() => { if (status.nc_open && !pendingClear) updateNotifs() })
+    subs.add(watchNotified(() => { if (status.nc_open && mine() && !pendingClear) updateNotifs() }))
+    subs.add(watchResolved(() => { if (status.nc_open && mine() && !pendingClear) updateNotifs() }))
+    outer.connect("destroy", () => {
+        if (timestampTimer !== null) { GLib.source_remove(timestampTimer); timestampTimer = null }
+        groupCache.forEach(cache => { if (cache.subClearTimer !== null) GLib.source_remove(cache.subClearTimer) })
+    })
     updateNotifs()
 
     // Bar owns the panel geometry and pushes the vertical budget (bar→dock gap)

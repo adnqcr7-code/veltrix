@@ -6,6 +6,7 @@ import { MorphRevealer, MorphGlass, MorphPair } from "../../common/MorphRevealer
 import { makeWorkspaceDot, WS_COUNT } from "../../common/WorkspaceDot"
 import { BAR_CAPSULE_H, BAR_GAP, CAPSULE_BORDER } from "../bar/capsule"
 import status, { ISLAND_OVERVIEW, ISLAND_PLAYER, ISLAND_BATTERY, ISLAND_AGENT, ISLAND_RECORDING } from "../../core/Status"
+import { subscriptionBag } from "../../common/dispose"
 import WorkspaceOverview, { WO_GLASS } from "../overview/WorkspaceOverview"
 import PlayerIsland, { PLAYER_GLASS } from "./PlayerIsland"
 import BatteryIsland, { BATTERY_GLASS } from "./BatteryIsland"
@@ -108,8 +109,9 @@ export interface IslandActivity {
      *  from the desktop whenever anything outranked it, which is the failure
      *  the row exists to fix. Keep it ~16px of ink, the icon weight of the bar. */
     indicator: () => Gtk.Widget
-    /** Wire liveness; call `changed` whenever isLive() may have flipped. */
-    watch: (changed: () => void) => void
+    /** Wire liveness; call `changed` whenever isLive() may have flipped.
+     *  Returns the disposer: the island is per-monitor and dies on unplug. */
+    watch: (changed: () => void) => (() => void) | void
     isLive: () => boolean
     /** Show a chip WITHOUT competing for the front. Defaults to `isLive` — an
      *  activity is normally indicated exactly when it is running. The Assistant
@@ -143,6 +145,7 @@ const CHIP_GAP = BAR_GAP
  *  screen rather than to a constant — but it is the island's own monitor, so it
  *  belongs on the island's signature rather than being fetched from anywhere. */
 export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
+    const connector = gdkmonitor.get_connector() ?? ""
     // ── Compact state: one page per activity, in a morphing stack ────────────
     // The workspace dots are an activity too (priority 0, always live — see
     // IslandActivities' dotsActivity), so there is no separate dots page and no
@@ -185,8 +188,11 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
     // also via the workspaces' own chip.
     let front: IslandActivity | null = null
     const openFront = () => {
-        if (front?.expandMode) status.toggleIsland(front.expandMode)
-        else front?.onExpand?.()
+        if (front?.expandMode) {
+            // The click was on THIS monitor's capsule (A12).
+            if (status.island_mode !== front.expandMode) status.stampPanelMonitor(connector)
+            status.toggleIsland(front.expandMode)
+        } else front?.onExpand?.()
     }
     const capsule = SquircleContainer({ child: compactStack, gloss: true, useShellOpacity: true, chrome: true, opacityRole: "bar", borderColor: CAPSULE_BORDER, hoverLift: true, perfect: true, onClick: () => openFront() })
     // Live dot refs for the morph: ghosts lerp FROM these bounds. (While the
@@ -231,14 +237,24 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
     // "show this in the capsule", and yanking the user to a different surface
     // because an activity CHANGED is not the same act as asking for it.
     // Expanding stays an explicit second click (user call, 2026-08-01).
-    const openAfterSwap = (a: IslandActivity) => {
+    const openAfterSwap = (a: IslandActivity, explicit = false) => {
         if (!a.expandMode) return
         if (autoExpandTimer !== null) GLib.source_remove(autoExpandTimer)
         autoExpandTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, COMPACT_SWAP_MS + 80, () => {
             autoExpandTimer = null
             // Still the front and still live: the beat is long enough for the
             // world to have moved on (the turn ended, the battery recovered).
-            if (front === a && (a.isLive() || a.isIndicated?.())) status.island_mode = a.expandMode!
+            if (front !== a || !(a.isLive() || a.isIndicated?.())) return GLib.SOURCE_REMOVE
+            if (explicit) {
+                // A chip click on this monitor: open here (A12).
+                status.stampPanelMonitor(connector)
+                status.island_mode = a.expandMode!
+            } else {
+                // Auto-expand is ambient: only the focused monitor's island
+                // opens it, or every bar would stamp the target in turn.
+                const target = status.resolvePanelMonitor("banner")
+                if (!target || target === connector) status.island_mode = a.expandMode!
+            }
             return GLib.SOURCE_REMOVE
         })
     }
@@ -294,7 +310,7 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
         if (!a.isLive() && !a.isIndicated?.()) return
         pinned = a
         arbitrate()
-        if (barConfig.get("chipOpensPanel")) openAfterSwap(a)
+        if (barConfig.get("chipOpensPanel")) openAfterSwap(a, true)
     }
     // ── The indicator row (Dynamic indicator slots) ─────────────────────────
     // Instead of a fixed revealer per activity (which causes overlapping cross-slides
@@ -383,10 +399,14 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
     }
     backgroundSubs.push(syncIndicators)
 
-    for (const a of activities) a.watch(arbitrate)
+    const subs = subscriptionBag(capsule)
+    for (const a of activities) subs.add(a.watch(arbitrate))
     // Closing a mode can end a liveness clause (media holds its compact while
     // its panel is open; a pause grace may have expired underneath).
-    status.connect("notify::island-mode", () => { if (status.island_mode === "") arbitrate() })
+    subs.connect(status, "notify::island-mode", () => { if (status.island_mode === "") arbitrate() })
+    capsule.connect("destroy", () => {
+        if (autoExpandTimer !== null) { GLib.source_remove(autoExpandTimer); autoExpandTimer = null }
+    })
     arbitrate()
     // The first arbitration runs before the subscription above could fire (and
     // `backChanged` is false when the session starts idle), so seed the row.

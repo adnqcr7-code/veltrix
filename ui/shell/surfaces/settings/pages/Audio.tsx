@@ -1,4 +1,5 @@
 import Gtk from "gi://Gtk?version=4.0"
+import { clearChildren } from "../../../common/dispose"
 import { listGroup, pageBox, bindWhileRealized } from "../SettingsHelpers"
 import { t } from "../../../core/i18n"
 import { uiIcon } from "../../../core/Icons"
@@ -184,10 +185,7 @@ export default function AudioPage() {
 
     // ── Devices ───────────────────────────────────────────────────────────────
     const refreshDevices = () => {
-        [speakerGroup, micGroup].forEach(g => {
-            let c = g.listBox.get_first_child()
-            while (c) { g.listBox.remove(c); c = g.listBox.get_first_child() }
-        })
+        [speakerGroup, micGroup].forEach(g => clearChildren(g.listBox))   // dispose (A11)
 
         const defaultSpk = AudioSvc.defaultSpeaker()
         const defaultMic = AudioSvc.defaultMicrophone()
@@ -206,8 +204,7 @@ export default function AudioPage() {
 
     // ── Streams ───────────────────────────────────────────────────────────────
     const refreshStreams = () => {
-        let c = streamGroup.listBox.get_first_child()
-        while (c) { streamGroup.listBox.remove(c); c = streamGroup.listBox.get_first_child() }
+        clearChildren(streamGroup.listBox)   // rows rebuilt: dispose (A11)
 
         AudioSvc.streams().forEach(s => streamGroup.listBox.append(createStreamRow(s)))
         applyVisibility()

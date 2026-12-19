@@ -8,6 +8,8 @@ import { uiIcon } from "../core/Icons"
 import { INK } from "../../lib/veltrix-kit/platform/tokens"
 import { cairoDraw } from "../../lib/veltrix-kit/platform/cairo-draw"
 import { chromeIsDarkFor } from "../common/ShellGlass"
+import { bindWhileRealized } from "../../lib/veltrix-kit/lifetime"
+import { safeDisconnect } from "../core/signals"
 
 function readFile(path: string): string {
     try {
@@ -82,7 +84,12 @@ function makeArc(
     pollWhileMapped(overlay, interval, () => poll(v => { if (v !== pct) { pct = v; canvas.queue_draw() } }))
     // Repaint on a dark/light change (the poll only redraws on a
     // value change, so without this the ring colour lagged a theme toggle).
-    Theme.connect("changed", () => { if (canvas.get_mapped()) canvas.queue_draw() })
+    // Bound to realized (A11): a bare Theme.connect rooted every discarded
+    // arc forever — the singleton's handler list held the canvas.
+    bindWhileRealized(canvas, () => {
+        const id = Theme.connect("changed", () => { if (canvas.get_mapped()) canvas.queue_draw() })
+        return () => safeDisconnect(Theme, id)
+    })
 
     return overlay
 }

@@ -23,6 +23,8 @@ import { safeDisconnect } from "../../core/signals"
 import { attachTooltip, GlassBubbleMenu } from "../../../lib/veltrix-kit"
 import { renderMenuModel } from "../../common/VeltrixMenu"
 import { trackFluidCrystal, trackGlassPiece } from "../../../lib/veltrix-kit/platform/material"
+import { clearChildren, subscriptionBag } from "../../common/dispose"
+import { bindWhileRealized } from "../../../lib/veltrix-kit/lifetime"
 
 // Extract just the desktop basename, stripping path and .desktop extension
 const normId = (s: string) => {
@@ -184,11 +186,16 @@ export default function AppGridPanel(
         wsStrip.append(itemBox)
     }
 
-    const stripChangedId = compositor.connect("changed", () => {
-        if (wsNav > 0) wsNav = compositor.focusedWorkspaceId || 1
+    // bindWhileRealized, not one-shot unrealize (A11): the grid is hidden
+    // and re-shown, and a dead strip subscription froze the schematics.
+    bindWhileRealized(wsStrip, () => {
+        const id = compositor.connect("changed", () => {
+            if (wsNav > 0) wsNav = compositor.focusedWorkspaceId || 1
+            syncWsStrip()
+        })
         syncWsStrip()
+        return () => safeDisconnect(compositor, id)
     })
-    wsStrip.connect("unrealize", () => safeDisconnect(compositor, stripChangedId))
     // hs emits "changed" in its constructor before AppGrid connects — do an
     // initial sync on the next idle tick so schematics are populated immediately.
     GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { syncWsStrip(); return GLib.SOURCE_REMOVE })
@@ -553,8 +560,7 @@ export default function AppGridPanel(
         widgetCache.clear()
         iconRefMap.clear()
         cacheInitialized = false
-        let child = flowbox.get_first_child()
-        while (child) { const next = child.get_next_sibling(); flowbox.remove(child); child = next }
+        clearChildren(flowbox)   // app widgets discarded: dispose (A11)
     }
 
     // Theme/icon changes: refresh icon images in-place, no widget recreation
@@ -569,9 +575,10 @@ export default function AppGridPanel(
         }
     }
 
-    appService.connect(refreshIcons)
+    const subs = subscriptionBag(panelPop)
+    subs.add(appService.connect(refreshIcons))
     // AppService already reloaded its registry before firing this — no second scan.
-    appService.connectStructural(() => { resetCache(); initCache() })
+    subs.add(appService.connectStructural(() => { resetCache(); initCache() }))
 
     const initCache = () => {
         if (cacheInitialized) return

@@ -1,4 +1,5 @@
 import Gtk from "gi://Gtk?version=4.0"
+import { clearChildren } from "../../../common/dispose"
 import Gio from "gi://Gio"
 import { listGroup, createRow, staticLabel, pageBox, onPageShown, bindWhileRealized, type SettingsNav } from "../SettingsHelpers"
 import { t } from "../../../core/i18n"
@@ -287,7 +288,7 @@ function buildApRow(ap: any, isSaved: boolean, onRefresh: () => void, onDetails?
 
     const subtitle = link === "idle" && failedSsids.has(ssid)
         ? t("settings.network.ap.failed")
-        : `${ap.strength}% • ${ap.frequency} MHz`
+        : `${ap.strength}% • ${Net.freqBand(ap.frequency)} • ${ap.frequency} MHz`
     return createRow(ssid, subtitle, rightBox, lockIcon)
 }
 
@@ -329,8 +330,7 @@ function buildApDetailPage(ap: any): Gtk.Widget {
         const has = !!target.profile()
         if (has === hasForm) return
         hasForm = has
-        let child = ipHolder.get_first_child()
-        while (child) { ipHolder.remove(child); child = ipHolder.get_first_child() }
+        clearChildren(ipHolder)   // form rebuilt: dispose (A11)
         if (has) ipHolder.append(buildIpSettings(target))
     }
 
@@ -538,10 +538,12 @@ export default function NetworkPage(nav?: SettingsNav) {
         const activeAp    = wifi.active_access_point
         const activeBssid = activeAp?.bssid
 
-        const aps: any[] = (wifi.get_access_points() || [])
-            .filter((ap: any) => !!Net.apSsid(ap))
-            .sort((a: any, b: any) => b.strength - a.strength)
-            .slice(0, 12)
+        // One row per SSID, the same selection as the panel: a decent 5/6 GHz
+        // radio offered over the stronger-reading 2.4 GHz one, and the AP the
+        // adapter is on always keeps its row (core/wifi-band.ts +
+        // NetworkService.visibleNetworks). Listing every AP here sorted by
+        // strength put the slow band first with the primary Connect button.
+        const aps: any[] = Net.visibleNetworks(12)
 
         // The connected AP must always be shown, even if it fell outside top-12.
         if (activeAp && activeBssid && !aps.some((ap: any) => ap.bssid === activeBssid)) {
@@ -550,8 +552,7 @@ export default function NetworkPage(nav?: SettingsNav) {
 
         const savedSsids = Net.savedWifiSsids()
 
-        let child = apList.get_first_child()
-        while (child) { apList.remove(child); child = apList.get_first_child() }
+        clearChildren(apList)   // rows rebuilt: dispose (A11)
 
         for (const ap of aps) {
             const ssid = Net.apSsid(ap)
@@ -778,8 +779,7 @@ export default function NetworkPage(nav?: SettingsNav) {
         Net.listVpnProfiles().then(profiles => {
             if (gen !== vpnGen) return   // a newer refresh already ran
 
-            let child = vpnList.get_first_child()
-            while (child) { vpnList.remove(child); child = vpnList.get_first_child() }
+            clearChildren(vpnList)   // rows rebuilt: dispose (A11)
 
             if (profiles.length === 0) {
                 // Built fresh each time, not once and re-appended: the label above was a

@@ -532,12 +532,20 @@ export default function AgentPointer(gdkmonitor: Gdk.Monitor): Gtk.Window {
     }
 
     ;(win as any).isAgentPointerActive = () => phase !== "hidden"
-    instances.add(() => phase !== "hidden")
+    const instanceActive = () => phase !== "hidden"
+    instances.add(instanceActive)
 
     // Kill switch: revoking computer-control (IPC disableComputerControl, the bar
     // indicator, Settings → AI, Super+Shift+Esc) vanishes the cursor instantly.
-    agentConfig.onChange(() => {
+    const offConfig = agentConfig.onChange(() => {
         if (!agentConfig.allowComputerControl) (win as any).agentPointerCancel(true)
+    })
+    // Unplug teardown (A12): neither registry may root a dead monitor's
+    // pointer window, and the orphan timer must not fire into it.
+    win.connect("destroy", () => {
+        instances.delete(instanceActive)
+        offConfig()
+        if (orphanTimer) { GLib.source_remove(orphanTimer); orphanTimer = 0 }
     })
 
     return win

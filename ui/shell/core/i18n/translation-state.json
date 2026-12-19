@@ -1045,6 +1045,9 @@
     "widget.wifi.known": "72490825",
     "widget.wifi.others": "4dedfecc",
     "widget.wifi.settings": "03b52f5a",
+    "widget.wifi.portal": "848c54c5",
+    "widget.wifi.portal.open": "b324eb7d",
+    "widget.wifi.limited": "3053c591",
     "island.recording.title": "79a677af",
     "island.battery.critical": "df98178b",
     "island.battery.hint": "74a3697f",
@@ -1195,7 +1198,7 @@
   "locales": {
     "ar": {
       "translated": 1155,
-      "of": 1190,
+      "of": 1193,
       "untranslated": [
         "focus.timer.cancel",
         "focus.timer.dnd-note",
@@ -1231,7 +1234,10 @@
         "widget.clipboard.pin",
         "widget.clipboard.pinned",
         "widget.clipboard.search",
-        "widget.clipboard.unpin"
+        "widget.clipboard.unpin",
+        "widget.wifi.limited",
+        "widget.wifi.portal",
+        "widget.wifi.portal.open"
       ],
       "stale": [
         "island.agent.empty"
@@ -1239,7 +1245,7 @@
     },
     "de": {
       "translated": 768,
-      "of": 1190,
+      "of": 1193,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -1661,6 +1667,9 @@
         "widget.weather.snow",
         "widget.weather.thunderstorm",
         "widget.weather.unavailable",
+        "widget.wifi.limited",
+        "widget.wifi.portal",
+        "widget.wifi.portal.open",
         "workspace.mode.floating",
         "workspace.mode.tiling"
       ],
@@ -1685,8 +1694,8 @@
       ]
     },
     "es": {
-      "translated": 1190,
-      "of": 1190,
+      "translated": 1193,
+      "of": 1193,
       "untranslated": [],
       "stale": [
         "island.agent.empty"
@@ -1694,7 +1703,7 @@
     },
     "fr": {
       "translated": 768,
-      "of": 1190,
+      "of": 1193,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -2116,6 +2125,9 @@
         "widget.weather.snow",
         "widget.weather.thunderstorm",
         "widget.weather.unavailable",
+        "widget.wifi.limited",
+        "widget.wifi.portal",
+        "widget.wifi.portal.open",
         "workspace.mode.floating",
         "workspace.mode.tiling"
       ],
@@ -2141,7 +2153,7 @@
     },
     "it": {
       "translated": 768,
-      "of": 1190,
+      "of": 1193,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -2563,6 +2575,9 @@
         "widget.weather.snow",
         "widget.weather.thunderstorm",
         "widget.weather.unavailable",
+        "widget.wifi.limited",
+        "widget.wifi.portal",
+        "widget.wifi.portal.open",
         "workspace.mode.floating",
         "workspace.mode.tiling"
       ],
@@ -2588,7 +2603,7 @@
     },
     "ja": {
       "translated": 768,
-      "of": 1190,
+      "of": 1193,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -3010,6 +3025,9 @@
         "widget.weather.snow",
         "widget.weather.thunderstorm",
         "widget.weather.unavailable",
+        "widget.wifi.limited",
+        "widget.wifi.portal",
+        "widget.wifi.portal.open",
         "workspace.mode.floating",
         "workspace.mode.tiling"
       ],
@@ -3035,7 +3053,7 @@
     },
     "nl": {
       "translated": 768,
-      "of": 1190,
+      "of": 1193,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -3457,6 +3475,9 @@
         "widget.weather.snow",
         "widget.weather.thunderstorm",
         "widget.weather.unavailable",
+        "widget.wifi.limited",
+        "widget.wifi.portal",
+        "widget.wifi.portal.open",
         "workspace.mode.floating",
         "workspace.mode.tiling"
       ],
@@ -3482,7 +3503,7 @@
     },
     "pl": {
       "translated": 768,
-      "of": 1190,
+      "of": 1193,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -3904,6 +3925,9 @@
         "widget.weather.snow",
         "widget.weather.thunderstorm",
         "widget.weather.unavailable",
+        "widget.wifi.limited",
+        "widget.wifi.portal",
+        "widget.wifi.portal.open",
         "workspace.mode.floating",
         "workspace.mode.tiling"
       ],
@@ -3929,7 +3953,7 @@
     },
     "pt-BR": {
       "translated": 768,
-      "of": 1190,
+      "of": 1193,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -4351,6 +4375,9 @@
         "widget.weather.snow",
         "widget.weather.thunderstorm",
         "widget.weather.unavailable",
+        "widget.wifi.limited",
+        "widget.wifi.portal",
+        "widget.wifi.portal.open",
         "workspace.mode.floating",
         "workspace.mode.tiling"
       ],
@@ -4376,7 +4403,7 @@
     },
     "pt-PT": {
       "translated": 768,
-      "of": 1190,
+      "of": 1193,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -4798,6 +4825,9 @@
         "widget.weather.snow",
         "widget.weather.thunderstorm",
         "widget.weather.unavailable",
+        "widget.wifi.limited",
+        "widget.wifi.portal",
+        "widget.wifi.portal.open",
         "workspace.mode.floating",
         "workspace.mode.tiling"
       ],
@@ -4823,7 +4853,7 @@
     },
     "ru": {
       "translated": 768,
-      "of": 1190,
+      "of": 1193,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -5245,6 +5275,9 @@
         "widget.weather.snow",
         "widget.weather.thunderstorm",
         "widget.weather.unavailable",
+        "widget.wifi.limited",
+        "widget.wifi.portal",
+        "widget.wifi.portal.open",
         "workspace.mode.floating",
         "workspace.mode.tiling"
       ],
@@ -5270,7 +5303,7 @@
     },
     "zh-CN": {
       "translated": 768,
-      "of": 1190,
+      "of": 1193,
       "untranslated": [
         "bar.app-title.drag-hint",
         "bar.edit.done",
@@ -5692,6 +5725,9 @@
         "widget.weather.snow",
         "widget.weather.thunderstorm",
         "widget.weather.unavailable",
+        "widget.wifi.limited",
+        "widget.wifi.portal",
+        "widget.wifi.portal.open",
         "workspace.mode.floating",
         "workspace.mode.tiling"
       ],

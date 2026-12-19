@@ -9,6 +9,7 @@ import status from "../../core/Status"
 import shellActions from "../../core/ShellActions"
 import buildWindowMenu from "./WindowMenu"
 import { BAR_TEXT_PAD } from "../../common/widget-kit"
+import { subscriptionBag } from "../../common/dispose"
 
 // openMenu: opens arbitrary content in the bar's shared expansion capsule,
 // anchored under the given widget. Injected by Bar (same pattern as Tray).
@@ -213,8 +214,9 @@ export function AppTitle(monitorWidth: number, openMenu?: OpenMenu): AppTitleHan
     // A window's TITLE is not what this says any more, so "title-changed" (a terminal
     // running a command, a browser tab) is no reason to look again. The registry is:
     // an app installed while its window is up gets its entry's name when it lands.
-    compositor.connect("changed", sync)
-    appService.connect(sync)
+    const subs = subscriptionBag(capsule)
+    subs.connect(compositor, "changed", sync)
+    subs.add(appService.connect(sync))
     sync()
     return GLib.SOURCE_REMOVE
   })
@@ -256,6 +258,9 @@ export function AppTitle(monitorWidth: number, openMenu?: OpenMenu): AppTitleHan
     // without a synthetic click, then assert with `queryUI .veltrix-menu-label`.
     // Last bar wins on multi-monitor — fine, the menu is global (focused window).
     shellActions.openWindowMenu = openWindowMenu
+    capsule.connect("destroy", () => {
+      if (shellActions.openWindowMenu === openWindowMenu) shellActions.openWindowMenu = undefined
+    })
     setBarItemKey(capsule, openWindowMenu)
   }
 

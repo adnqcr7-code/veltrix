@@ -110,7 +110,7 @@ function buildDetail(_onClose: () => void): Gtk.Widget {
         outer.append(new Gtk.Label({
             label: t("focus.timer.dnd-note"),
             css_classes: ["veltrix-row-subtitle"],
-            halign: Gtk.Align.START, margin_bottom: 4, wrap: true,
+            halign: Gtk.Align.FILL, hexpand: true, xalign: 0, margin_bottom: 4, wrap: true,
         }))
     }
 

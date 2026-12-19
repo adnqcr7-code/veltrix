@@ -27,6 +27,7 @@ export class UIStatus extends GObject.Object {
                 "bar-keyboard": GObject.ParamSpec.boolean("bar-keyboard", "Bar Keyboard", "The bar's items are being walked with the keyboard (Super+Ctrl+B)", GObject.ParamFlags.READWRITE, false),
                 "bar-edit-mode": GObject.ParamSpec.boolean("bar-edit-mode", "Bar Edit Mode", "The bar's right group is being reordered in place", GObject.ParamFlags.READWRITE, false),
                 "cc-detail-id": GObject.ParamSpec.string("cc-detail-id", "CC Detail ID", "Widget ID to open in CC detail view, empty = none", GObject.ParamFlags.READWRITE, ""),
+                "panel-monitor": GObject.ParamSpec.string("panel-monitor", "Panel Monitor", "Connector the open panel belongs to, empty = unknown (every monitor)", GObject.ParamFlags.READWRITE, ""),
             },
         }, this)
     }
@@ -48,6 +49,7 @@ export class UIStatus extends GObject.Object {
     private _bar_edit_mode = false
     private _bar_keyboard = false
     private _dock_keyboard = false
+    private _panel_monitor = ""
 
     // The boolean mutually-exclusive overlays. Opening one closes the rest —
     // plus the Activity Island, whose state is a mode STRING (island_mode),
@@ -98,6 +100,50 @@ export class UIStatus extends GObject.Object {
         }
     }
 
+    // ── Which monitor the open panel belongs to (A12, 2026-12-19) ──────────
+    // There is ONE Status and one Bar per monitor, so without a qualifier
+    // every panel opened on every screen, focus went to whichever bar ran
+    // its handler last, and banners duplicated with independent timers.
+    // `panel_monitor` is the connector (DP-1, eDP-1, …) the current panel
+    // was opened for; each Bar shows its panels only when it is that
+    // monitor (`isPanelMonitor`). Empty means "unknown" and every bar
+    // answers — the pre-A12 behaviour, and what a single-monitor session
+    // sees whenever the resolver cannot name a monitor.
+    //
+    // core/ cannot ask Gdk or the compositor which monitor that is without
+    // instantiating the compositor backend at Status-import time, so app.ts
+    // registers the resolver (pointer-over-our-surface first for a panel —
+    // the click that opened it — else the focused monitor, the convention
+    // the dock walk and screenshot already use; banners ask for "banner"
+    // and get the focused monitor, where the user is working).
+    panelMonitorResolver: ((purpose: "panel" | "banner") => string) | null = null
+
+    resolvePanelMonitor(purpose: "panel" | "banner" = "panel"): string {
+        try { return this.panelMonitorResolver?.(purpose) ?? "" } catch { return "" }
+    }
+
+    public get panel_monitor() { return this._panel_monitor }
+    public set panel_monitor(v: string) {
+        if (this._panel_monitor === v) return
+        this._panel_monitor = v
+        this.notify("panel-monitor")
+    }
+
+    /** Stamp the target for a panel that is about to open. Called by the
+     *  opening setters BEFORE the field flips, so a handler reacting to the
+     *  surface this open closes already syncs against the new monitor.
+     *  A caller that KNOWS its monitor (a bar anchoring a custom expansion
+     *  to one of its own items) passes it explicitly. */
+    stampPanelMonitor(connector?: string) {
+        const target = connector ?? this.resolvePanelMonitor("panel")
+        if (target) this.panel_monitor = target
+    }
+
+    /** Does the open panel belong on `connector`? Unknown target = yes. */
+    isPanelMonitor(connector: string | null | undefined): boolean {
+        return !this._panel_monitor || !connector || this._panel_monitor === connector
+    }
+
     public get notif_active() { return this._notif_active }
     public set notif_active(v: boolean) {
         if (this._notif_active === v) return
@@ -108,6 +154,7 @@ export class UIStatus extends GObject.Object {
     public get cc_open() { return this._cc_open }
     public set cc_open(v: boolean) {
         if (this._cc_open === v) return
+        if (v) this.stampPanelMonitor()
         this._cc_open = v
         if (v) this.closeExclusive("_cc_open", { notif: true, barExpanded: true })
         this.notify("cc-open")
@@ -116,6 +163,7 @@ export class UIStatus extends GObject.Object {
     public get nc_open() { return this._nc_open }
     public set nc_open(v: boolean) {
         if (this._nc_open === v) return
+        if (v) this.stampPanelMonitor()
         this._nc_open = v
         if (v) this.closeExclusive("_nc_open", { notif: true, barExpanded: true })
         this.notify("nc-open")
@@ -124,6 +172,7 @@ export class UIStatus extends GObject.Object {
     public get prism_open() { return this._prism_open }
     public set prism_open(v: boolean) {
         if (this._prism_open === v) return
+        if (v) this.stampPanelMonitor()
         this._prism_open = v
         // Note: opening Prism does not dismiss active popups (preserves prior behavior).
         if (v) this.closeExclusive("_prism_open", { barExpanded: true })
@@ -139,6 +188,7 @@ export class UIStatus extends GObject.Object {
     public get app_grid_open() { return this._app_grid_open }
     public set app_grid_open(v: boolean) {
         if (this._app_grid_open === v) return
+        if (v) this.stampPanelMonitor()
         this._app_grid_open = v
         if (v) this.closeExclusive("_app_grid_open", { notif: true, barExpanded: true })
         this.notify("app-grid-open")
@@ -154,6 +204,7 @@ export class UIStatus extends GObject.Object {
     public get system_menu_open() { return this._system_menu_open }
     public set system_menu_open(v: boolean) {
         if (this._system_menu_open === v) return
+        if (v) this.stampPanelMonitor()
         this._system_menu_open = v
         if (v) this.closeExclusive("_system_menu_open", { barExpanded: true })
         this.notify("system-menu-open")
@@ -166,6 +217,7 @@ export class UIStatus extends GObject.Object {
     public get island_mode() { return this._island_mode }
     public set island_mode(v: string) {
         if (this._island_mode === v) return
+        if (v !== "") this.stampPanelMonitor()
         this._island_mode = v
         if (v !== "") this.closeExclusive("_island_mode", { barExpanded: true })
         this.notify("island-mode")
@@ -212,6 +264,7 @@ export class UIStatus extends GObject.Object {
     public get bar_expanded_id() { return this._bar_expanded_id }
     public set bar_expanded_id(v: string) {
         if (this._bar_expanded_id === v) return
+        if (v !== "") this.stampPanelMonitor()
         this._bar_expanded_id = v
         // A pill expansion is exclusive with the big overlays too — reachable
         // since the bar strip stays clickable while an overlay is open.
@@ -241,6 +294,7 @@ export class UIStatus extends GObject.Object {
     public get bar_keyboard() { return this._bar_keyboard }
     public set bar_keyboard(v: boolean) {
         if (this._bar_keyboard === v) return
+        if (v) this.stampPanelMonitor()
         this._bar_keyboard = v
         this.notify("bar-keyboard")
     }
@@ -263,6 +317,7 @@ export class UIStatus extends GObject.Object {
     public get bar_edit_mode() { return this._bar_edit_mode }
     public set bar_edit_mode(v: boolean) {
         if (this._bar_edit_mode === v) return
+        if (v) this.stampPanelMonitor()
         if (v) this.closeExclusive("_bar_edit_mode", { barExpanded: true })
         this._bar_edit_mode = v
         this.notify("bar-edit-mode")
@@ -313,7 +368,13 @@ export class UIStatus extends GObject.Object {
     toggleSystemMenu() { this.system_menu_open = !this.system_menu_open }
     toggleIsland(id: string) { this.island_mode = this.island_mode === id ? "" : id }
     toggleOverview() { this.toggleIsland(ISLAND_OVERVIEW) }
-    toggleBarOverflow() { this.bar_overflow_open = !this.bar_overflow_open }
+    // The overflow's setter does not stamp: edit mode unfolds it as a
+    // consequence, and restamping then would move it to wherever the
+    // pointer had wandered. The toggle — the user's own open — stamps.
+    toggleBarOverflow() {
+        if (!this.bar_overflow_open) this.stampPanelMonitor()
+        this.bar_overflow_open = !this.bar_overflow_open
+    }
     toggleAbout() { this.about_open = !this.about_open }
 }
 

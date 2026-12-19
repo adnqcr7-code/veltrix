@@ -1,4 +1,5 @@
 import Gtk from "gi://Gtk?version=4.0"
+import { clearChildren } from "../../../common/dispose"
 import { type Device } from "../../../core/BluetoothService"
 import GLib from "gi://GLib"
 import { listGroup, createRow, pageBox, bindWhileRealized } from "../SettingsHelpers"
@@ -190,8 +191,7 @@ export default function BluetoothPage() {
         devices: Device[],
         allowActions: boolean,
     ) => {
-        let child = listBox.get_first_child()
-        while (child) { listBox.remove(child); child = listBox.get_first_child() }
+        clearChildren(listBox)   // rows rebuilt: dispose (A11)
 
         if (devices.length === 0) {
             listBox.append(VeltrixEmptyRow(t("settings.bluetooth.no-devices")))

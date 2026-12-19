@@ -206,7 +206,7 @@ const batteryWidget: AtomicWidget = {
     defaultInBar: true,   // laptops only — hardware gate (isAvailable: present) hides it on desktops
     defaultInCc: false,   // situational — lives in the bar by default, available to add to the CC
     isAvailable: present,
-    watchAvailable: (cb) => { Battery.watchPresence(cb) },
+    watchAvailable: (cb) => Battery.watchPresence(cb),
     defaultSize: WidgetSize.SINGLE,
     supportedSizes: [WidgetSize.SINGLE, WidgetSize.WIDE, WidgetSize.SQUARE],
     buildContent,

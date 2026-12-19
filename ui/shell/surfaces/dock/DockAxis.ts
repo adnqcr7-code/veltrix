@@ -26,6 +26,8 @@ import { glassAlphaFor, glassTintFor } from "../../common/ShellGlass"
 import Theme from "../../core/ThemeManager"
 import { BAR_H } from "../bar/capsule"
 import { iconDirection } from "../../../lib/rtl"
+import { bindWhileRealized } from "../../../lib/veltrix-kit/lifetime"
+import { safeDisconnect } from "../../core/signals"
 
 type Rect = { x: number, y: number, width: number, height: number }
 
@@ -235,7 +237,10 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
                 can_focus: false,
             })
             gloss.set_draw_func(cairoDraw((_, cr, w, h) => paintDockGlass(gloss, cr, 0, 0, w, h)))
-            Theme.connect("changed", () => { if (gloss.get_mapped()) gloss.queue_draw() })
+            bindWhileRealized(gloss, () => {
+                const id = Theme.connect("changed", () => { if (gloss.get_mapped()) gloss.queue_draw() })
+                return () => safeDisconnect(Theme, id)
+            })
             trackGlass(gloss, () => {
                 const pw = gloss.get_width(), ph = gloss.get_height()
                 return [{ x: 0, y: 0, w: pw, h: ph, radius: Math.min(pw, ph) / 2, exponent: 3.2 }]
@@ -641,7 +646,10 @@ export function verticalAxis(gdkmonitor: any): AxisAdapter {
                 const cap = capsuleIn(_w, _h)
                 paintDockGlass(da, _cr, cap.x, cap.y, cap.width, cap.height)
             }))
-            Theme.connect("changed", () => { if (da.get_mapped()) da.queue_draw() })
+            bindWhileRealized(da, () => {
+                const id = Theme.connect("changed", () => { if (da.get_mapped()) da.queue_draw() })
+                return () => safeDisconnect(Theme, id)
+            })
             const pillArea = da
             trackGlass(pillArea, () => {
                 const { x, y, width, height } = capsuleIn(pillArea.get_width(), pillArea.get_height())

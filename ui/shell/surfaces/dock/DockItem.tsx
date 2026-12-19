@@ -27,6 +27,7 @@ import { DockIcon } from "./DockIcon"
 import { pickRestoreTarget } from "./restore-order"
 import { captureWindow } from "../../core/WindowCapture"
 import { chromeIsDarkFor } from "../../common/ShellGlass"
+import { bindWhileRealized } from "../../../lib/veltrix-kit/lifetime"
 
 /** A `*-symbolic` icon is a mask meant to take the text colour (see DockIcon). */
 const isSymbolicFile = (path: string | null | undefined) => !!path && /-symbolic\.(svg|png)$/.test(path)
@@ -936,8 +937,19 @@ export function DockItem(
         // surface commits on every sync).
     }
 
-    const hsChangedId = compositor.connect("changed", sync)
-    const themeChangedId = Theme.connect("changed", () => { if (dot.get_mapped()) dot.queue_draw() })
+    // Bound to the realized lifetime (A11): these two singleton
+    // subscriptions used to root the item forever, so removing it from the
+    // dock never fired destroy and every closed unpinned app kept syncing.
+    // DockCore also disposes evicted items; this makes removal alone safe.
+    bindWhileRealized(itemBox, () => {
+        sync()
+        const hsChangedId = compositor.connect("changed", sync)
+        const themeChangedId = Theme.connect("changed", () => { if (dot.get_mapped()) dot.queue_draw() })
+        return () => {
+            safeDisconnect(compositor, hsChangedId)
+            safeDisconnect(Theme, themeChangedId)
+        }
+    })
 
     // Note: notify::title per-client connections removed — they caused a dock surface
     // commit (and Hyprland blur pass) on every window title update from running apps
@@ -945,8 +957,6 @@ export function DockItem(
     // structural changes (focus, workspace, open/close) which is sufficient.
 
     itemBox.connect("destroy", () => {
-        safeDisconnect(compositor, hsChangedId)
-        safeDisconnect(Theme, themeChangedId)
         // Pending timers would otherwise keep firing against destroyed widgets
         // (the dock is rebuilt in-process on position/autoHide/geometry changes).
         if (bounceTimerId !== null) { GLib.source_remove(bounceTimerId); bounceTimerId = null; state.isBouncing = false }

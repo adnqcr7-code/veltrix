@@ -4,21 +4,29 @@ import displays from "./Displays"
 import { settings, type MonitorSetting } from "./CompositorState"
 import { displayLeases } from "./DisplayLease"
 import monitorConfig from "./MonitorConfig"
+import { mergeMonitorSettings, validMonitorPosition } from "./monitor-file"
 
 function snapshot(name: string): MonitorSetting {
     const mon = displays.monitors.find(m => m.name === name)
     if (!mon) throw Error(`Output unavailable: ${name}`)
+    // Position: the persisted spelling verbatim (auto-left stays relative),
+    // else where the monitor sits now — a live apply or save must never
+    // rearrange a user-positioned layout back to auto (A13).
+    const persisted = monitorConfig.persistedMonitors().get(name)
     return { scale: mon.scale, transform: mon.transform,
         mode: `${mon.width}x${mon.height}@${mon.refreshRate}`,
+        position: validMonitorPosition(persisted?.position) ? persisted.position : `${mon.x}x${mon.y}`,
         // The live monitor list carries no mirror; the persisted choice is read
         // back from the file (MonitorConfig), so a scale/mode save never wipes it.
         mirror: monitorConfig.getMirror(name) }
 }
 function save(name: string, cfg: MonitorSetting) {
     // Another output's unconfirmed mode must never reach the persistent file.
-    const all = new Map(displays.monitors.map(m => [m.name, leases.before(m.name) ?? snapshot(m.name)]))
-    all.set(name, cfg)
-    settings.saveMonitors(all, settings.readVrr(0))
+    const live = new Map(displays.monitors.map(m => [m.name, leases.before(m.name) ?? snapshot(m.name)]))
+    live.set(name, cfg)
+    // Merge over the persisted map (A13): an unplugged display's
+    // mode/scale/transform/mirror/position survive a change to another.
+    settings.saveMonitors(mergeMonitorSettings(monitorConfig.persistedMonitors(), live), settings.readVrr(0))
 }
 const journalPath = `${GLib.get_user_runtime_dir()}/veltrix-display-previews.json`
 const journal = new Map<string, { name: string; before: MonitorSetting }>()
@@ -37,7 +45,10 @@ export function recoverSettingsDisplayPreviews(): void {
     for (const [token, record] of entries) {
         if (typeof token !== "string" || typeof record?.name !== "string" || !record.before
             || !Number.isFinite(record.before.scale) || !Number.isInteger(record.before.transform)
-            || typeof record.before.mode !== "string") throw Error("Invalid display preview journal entry")
+            || typeof record.before.mode !== "string"
+            || (record.before.position !== undefined && !validMonitorPosition(record.before.position))
+            || (record.before.mirror !== undefined && typeof record.before.mirror !== "string"))
+            throw Error("Invalid display preview journal entry")
         if (displays.monitors.some(m => m.name === record.name)) settings.applyMonitor(record.name, record.before)
     }
     writeJournal()
@@ -105,7 +116,8 @@ export function settingsMonitorRequest(args: string[], owner: string): string {
     if (verb === "vrr" && name === "all" && [0, 1, 2].includes(number)) {
         if (displays.monitors.some(m => leases.pending(m.name))) throw Error("Confirm or revert the display preview first")
         settings.applyVrr(number)
-        settings.saveMonitors(new Map(displays.monitors.map(m => [m.name, snapshot(m.name)])), number)
+        settings.saveMonitors(mergeMonitorSettings(monitorConfig.persistedMonitors(),
+            new Map(displays.monitors.map(m => [m.name, snapshot(m.name)]))), number)
         return "ok"
     }
     throw Error("Invalid display request")

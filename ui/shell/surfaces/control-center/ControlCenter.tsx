@@ -36,7 +36,7 @@ export function ControlCenterWidget(monitor: Gdk.Monitor) {
     // Status banner (recording / AI control) above the widgets — collapses to
     // nothing when nothing is active. The kill switch / Stop lives here.
     layout.append(ccStatusBanner())
-    layout.append(IslandGrid())
+    layout.append(IslandGrid(monitor.get_connector() ?? ""))
 
     // No container under the tiles: the halo that stood there (2026-09-29/30) read as a
     // ghost panel and was removed by the owner. The panel itself is for Increase

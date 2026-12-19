@@ -1120,6 +1120,9 @@ export default {
     "widget.wifi.known": "Redes conocidas",
     "widget.wifi.others": "Otras redes",
     "widget.wifi.settings": "Ajustes de red…",
+    "widget.wifi.portal": "Esta red pide iniciar sesión antes de que funcione internet.",
+    "widget.wifi.portal.open": "Abrir página de acceso",
+    "widget.wifi.limited": "Conectado a la red, pero no se puede llegar a internet.",
 
     // Activity Island — captura de pantalla en curso
     "island.recording.title": "Grabando la pantalla",

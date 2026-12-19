@@ -170,10 +170,18 @@ function mediaActivity(): IslandActivity {
         indicator: () => new Gtk.Image({ gicon: uiIcon("nd-audio-x-generic"), pixel_size: BAR_ICON_SIZE, css_classes: ["nd-icon"] }),
         watch: (cb) => {
             changed = cb
-            media.subscribe(rewire)
+            const offMedia = media.subscribe(rewire)
             rewire()
-            compositor.connect("changed", () => changed())
-            compositor.connect("title-changed", () => changed())
+            const c1 = compositor.connect("changed", () => changed())
+            const c2 = compositor.connect("title-changed", () => changed())
+            return () => {
+                offMedia()
+                safeDisconnect(compositor, c1)
+                safeDisconnect(compositor, c2)
+                safeDisconnect(curPlayer, statusSig); statusSig = null
+                safeDisconnect(curPlayer, metaSig); metaSig = null
+                cancelGrace()
+            }
         },
         // Front the capsule only when media is active AND running in the background.
         isLive: () => {
@@ -246,10 +254,14 @@ function recActivity(): IslandActivity {
         // capture has exactly one mark across the whole desktop.
         indicator: () => new Gtk.Box({ css_classes: ["island-rec-dot"], width_request: 8, height_request: 8 }),
         watch: (changed) => {
-            status.connect("notify::recording", () => {
+            const id = status.connect("notify::recording", () => {
                 if (status.recording) { syncLabels(); ensureTick() }
                 changed()
             })
+            return () => {
+                safeDisconnect(status, id)
+                if (tick !== null) { GLib.source_remove(tick); tick = null }
+            }
         },
         isLive: () => status.recording,
     }
@@ -324,8 +336,9 @@ function batteryActivity(): IslandActivity {
         // actually shows — it exists so that stops being true silently.
         indicator: () => { const g = makeBatteryGlyph(BAR_ICON_SIZE); glyphs.push(g); return g },
         watch: (changed) => {
-            Battery.watch(() => { evalCritical(); syncForms(); changed() })
+            const off = Battery.watch(() => { evalCritical(); syncForms(); changed() })
             evalCritical(); syncForms()
+            return off
         },
         isLive: () => critical,
     }
@@ -371,20 +384,22 @@ function agentActivity(): IslandActivity {
                     ? ["island-chip-badge", "error"]
                     : ["island-chip-badge"])
             }
-            agentService.subscribe(syncBadge)
+            const offBadge = agentService.subscribe(syncBadge)
+            wrap.connect("destroy", offBadge)
             syncBadge()
             return wrap
         },
         watch: (changed) => {
-            agentService.subscribe(changed)
+            const offAgent = agentService.subscribe(changed)
             // Re-arbitrate on island open/close too: opening the agent cold via
             // Super+A must mutate the compact to the agent form BEFORE the morph
             // reads its source (no dots-blink), and closing must revert.
-            status.connect("notify::island-mode", changed)
+            const id = status.connect("notify::island-mode", changed)
             // Configuring a provider in Settings adds the chip THERE AND THEN,
             // which is the moment the feature becomes real to the user; without
             // this it would appear on the next shell reload and read as a bug.
-            agentConfig.onChange(changed)
+            const offConfig = agentConfig.onChange(changed)
+            return () => { offAgent(); safeDisconnect(status, id); offConfig() }
         },
         isLive: () => agentService.busy || status.island_mode === ISLAND_AGENT,
         // Configured = always reachable. Deliberately NOT part of isLive: an
@@ -423,9 +438,7 @@ function focusActivity(): IslandActivity {
         makeGhost: () => makeForm({ ghost: true }),
         indicator: () => new Gtk.Image({ gicon: uiIcon("nd-notifications-disabled"), pixel_size: BAR_ICON_SIZE, css_classes: ["nd-icon"] }),
         onExpand: () => { status.cc_open = true; status.cc_detail_id = "focus" },
-        watch: (changed) => {
-            focusService.subscribe(() => { syncLabels(); changed() })
-        },
+        watch: (changed) => focusService.subscribe(() => { syncLabels(); changed() }),
         isLive: () => focusService.active,
     }
 }

@@ -14,6 +14,8 @@ import { uiIcon } from "../core/Icons"
 // A form opened from the CC must close it first: an open overlay holds the keyboard grab.
 const closeOverlays = () => status.closeOverlays()
 import * as Net from "../core/NetworkService"
+import { clearChildren } from "../common/dispose"
+import { spawn } from "../../lib/process"
 
 // The adapter is read through Net.wifi() on every call rather than captured, so a
 // dongle plugged in mid-session reaches these; the watchers re-arm themselves on
@@ -170,7 +172,10 @@ function buildWifiPanel(opts: { withSwitch: boolean }): Gtk.Widget {
         const ssid = Net.apSsid(ap)
         const line = new Gtk.Box({ spacing: 10 })
         line.append(apBadge(ap, false))
-        line.append(rowText(ssid, failed.has(ssid) ? t("settings.network.ap.failed") : "", Net.isSecured(ap), null))
+        // The band is in the row, not only the details: which radio of a dual-band
+        // router this row will join is the difference between fast and slow Wi-Fi
+        // (core/wifi-band.ts), and it must be visible before the tap, not after.
+        line.append(rowText(ssid, failed.has(ssid) ? t("settings.network.ap.failed") : Net.freqBand(ap.frequency), Net.isSecured(ap), null))
         const btn = new Gtk.Button({ child: line, css_classes: ["wifi-net"], hexpand: true })
         btn.connect("clicked", () => join(ap, saved))
         return keep(`net:${ssid}`, btn)
@@ -207,7 +212,7 @@ function buildWifiPanel(opts: { withSwitch: boolean }): Gtk.Widget {
         line.append(leave)
 
         const arrow = disclosure(() => detailsOpen, "nd-pan-down")
-        const text = rowText(Net.apSsid(ap), link === "connecting" ? t("settings.network.ap.connecting") : "",
+        const text = rowText(Net.apSsid(ap), link === "connecting" ? t("settings.network.ap.connecting") : Net.freqBand(ap.frequency),
             Net.isSecured(ap), link === "connected" ? arrow.image : null)
         let details: Gtk.Widget | null = null
         const main = new Gtk.Button({ child: text, css_classes: ["wifi-current-main"], hexpand: true, sensitive: link === "connected" })
@@ -247,8 +252,7 @@ function buildWifiPanel(opts: { withSwitch: boolean }): Gtk.Widget {
         for (const [k, w] of keyed) if (focus && (focus === w || focus.is_ancestor(w))) focusKey = k
         keyed = new Map()
         detailValues.length = 0
-        let child = body.get_first_child()
-        while (child) { body.remove(child); child = body.get_first_child() }
+        clearChildren(body)   // rows rebuilt: dispose (A11)
         rebuild()
         if (focusKey !== null) (keyed.get(focusKey) ?? keyed.get("others"))?.grab_focus()
     }
@@ -263,6 +267,30 @@ function buildWifiPanel(opts: { withSwitch: boolean }): Gtk.Widget {
         const hidden = Net.savedHiddenNetworks().slice(0, MAX_KNOWN)
 
         if (current) body.append(currentRow(current, Net.apLinkState(current) as "connected" | "connecting"))
+        // Captive portal / limited: connected to the network, not to the internet.
+        // Without this row a hotel or café network just looks broken — "connected",
+        // nothing loads, no hint a login page is waiting. The button opens a plain
+        // http page in the default browser, which is what the portal intercepts
+        // and redirects to its login; https would only fail the certificate check.
+        const conn = Net.connectivity()
+        if (current && Net.apLinkState(current) === "connected" && conn !== "ok") {
+            const banner = new Gtk.Box({ spacing: 8, css_classes: ["wifi-net"], margin_top: 4 })
+            banner.append(new Gtk.Label({
+                label: t(conn === "portal" ? "widget.wifi.portal" : "widget.wifi.limited"),
+                css_classes: ["veltrix-row-subtitle"], hexpand: true, xalign: 0, wrap: true,
+            }))
+            if (conn === "portal") {
+                const open = VeltrixButton({ label: t("widget.wifi.portal.open"), variant: "secondary", pill: true, valign: Gtk.Align.CENTER })
+                open.connect("clicked", () => {
+                    closeOverlays()
+                    // spawn(), not Gio.AppInfo: a child started any other way inherits
+                    // GTK_THEME=Empty and draws with no theme (ui/lib/process.ts).
+                    try { spawn(["xdg-open", "http://ping.archlinux.org"]) } catch {}
+                })
+                banner.append(keep("portal-open", open))
+            }
+            body.append(banner)
+        }
         if (known.length + hidden.length > 0) {
             body.append(menuHeader(t("widget.wifi.known")))
             for (const ap of known) body.append(networkRow(ap, true))
@@ -327,7 +355,8 @@ function buildWifiPanel(opts: { withSwitch: boolean }): Gtk.Widget {
     // NM's own cadence is minutes when connected.
     const disposeAps = Net.watchAccessPoints(apply)
     const disposeIp = Net.watchWifi(() => detailValues.forEach(r => r.update()))
-    outer.connect("unrealize", () => { disposeAps(); disposeIp() })
+    const disposeConn = Net.watchConnectivity(apply)
+    outer.connect("unrealize", () => { disposeAps(); disposeIp(); disposeConn() })
     apply()
     Net.rescan()
     return outer
@@ -358,7 +387,7 @@ const wifiWidget: AtomicWidget = {
     // A plain on/off control: shown or not, and the icon says radio off (contract.ts
     // `barActive`). A machine without Wi-Fi never shows it — it is not available.
     ccFixed: true,
-    watchAvailable: (cb) => { Net.watchDevices(cb) },
+    watchAvailable: (cb) => Net.watchDevices(cb),
     defaultSize: WidgetSize.WIDE,
     supportedSizes: [WidgetSize.SINGLE, WidgetSize.WIDE, WidgetSize.SQUARE],
     buildContent,

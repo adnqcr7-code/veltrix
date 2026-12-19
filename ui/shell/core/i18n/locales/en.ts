@@ -1155,6 +1155,9 @@ export default {
     "widget.wifi.known": "Known Networks",
     "widget.wifi.others": "Other Networks",
     "widget.wifi.settings": "Network Settings…",
+    "widget.wifi.portal": "This network needs a sign-in before the internet works.",
+    "widget.wifi.portal.open": "Open sign-in page",
+    "widget.wifi.limited": "Connected to the network, but the internet isn't reachable.",
 
     // Activity Island — live screen capture
     "island.recording.title": "Recording screen",

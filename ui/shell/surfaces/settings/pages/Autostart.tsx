@@ -1,4 +1,5 @@
 import Gtk from "gi://Gtk?version=4.0"
+import { clearChildren } from "../../../common/dispose"
 import Gio from "gi://Gio"
 import GLib from "gi://GLib"
 import { listGroup, createRow, pageBox, type SettingsNav } from "../SettingsHelpers"
@@ -376,8 +377,7 @@ export default function AutostartPage(nav: SettingsNav) {
     const refresh = () => {
         // Removing rows can leave descender ink (y/g/j/p) behind — the same GTK4
         // repaint bug as filter-hide in the app lists. Known; see tech-debt.md #29.
-        let child = listBox.get_first_child()
-        while (child) { listBox.remove(child); child = listBox.get_first_child() }
+        clearChildren(listBox)   // rows rebuilt: dispose (A11)
 
         if (entries.length === 0) {
             listBox.append(VeltrixEmptyRow(t("settings.autostart.empty")))

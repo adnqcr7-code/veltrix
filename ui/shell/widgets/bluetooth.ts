@@ -4,6 +4,7 @@ import { AtomicWidget, ContentBudget, WidgetSize, makeRoundTile, makeSplitCapsul
 import { t } from "../core/i18n"
 import { uiIcon } from "../core/Icons"
 import * as BT from "../core/BluetoothService"
+import { clearChildren } from "../common/dispose"
 
 const getIcon = () => BT.isPowered() ? uiIcon("nd-bluetooth-active") : uiIcon("nd-bluetooth-disabled")
 
@@ -41,8 +42,7 @@ function buildDeviceList(): { box: Gtk.ListBox; refresh: () => void } {
     const listBox = new Gtk.ListBox({ css_classes: ["boxed-list"], selection_mode: Gtk.SelectionMode.NONE })
 
     const refresh = () => {
-        let child = listBox.get_first_child()
-        while (child) { listBox.remove(child); child = listBox.get_first_child() }
+        clearChildren(listBox)   // rows rebuilt: dispose (A11)
 
         const devices = BT.pairedDevices() as any[]
         if (devices.length === 0) {
@@ -134,7 +134,7 @@ const btWidget: AtomicWidget = {
     // one line here reverts it if Adnan prefers the old default.
     defaultInBar: true,
     ccFixed: true,
-    watchAvailable: (cb) => { BT.watchAdapter(cb) },
+    watchAvailable: (cb) => BT.watchAdapter(cb),
     defaultSize: WidgetSize.SINGLE,
     supportedSizes: [WidgetSize.SINGLE, WidgetSize.WIDE, WidgetSize.SQUARE],
     buildContent,

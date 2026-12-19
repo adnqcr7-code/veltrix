@@ -7,6 +7,7 @@ import BaseIsland, { islandPadding, resolveIslandShape } from "./BaseIsland"
 import ccLayout, { UNIT, GAP, GRID_COLS, GRID_ROWS, GRID_WIDTH, GRID_HEIGHT, SIZE_MAP } from "./CCLayoutManager"
 import { AtomicWidget, WidgetSize } from "../../common/widget-kit"
 import status from "../../core/Status"
+import { clearChildren, disposeWidget, subscriptionBag } from "../../common/dispose"
 import widgetConfig from "../../core/WidgetConfig"
 import registry, { widgetAvailable, watchWidgetAvailability } from "../../widgets/index"
 import { uiIcon } from "../../core/Icons"
@@ -268,7 +269,8 @@ function makeIslandWidget(
     return overlay
 }
 
-export default function IslandGrid() {
+export default function IslandGrid(connector = "") {
+    const mine = () => status.isPanelMonitor(connector)
     let editMode = false
     let activeDetailId = ""
 
@@ -387,8 +389,12 @@ export default function IslandGrid() {
         activeDetailId = ""
         mainStack.set_visible_child_name("overview")
         focusSoon(() => { (widgetRefs.get(from) as any)?.focusTarget?.grab_focus() })
+        // Capture THIS island: reopening a detail inside the 220 ms must
+        // not have the new one removed by the old one's timer. Disposed,
+        // not removed — its content subscribes to services (A11).
+        const closing = detailIsland
         GLib.timeout_add(GLib.PRIORITY_DEFAULT, 220, () => {
-            if (detailIsland) { try { detailPage.remove(detailIsland) } catch {} ; detailIsland = null }
+            if (closing && detailIsland === closing) { disposeWidget(closing); detailIsland = null }
             return GLib.SOURCE_REMOVE
         })
     }
@@ -401,7 +407,7 @@ export default function IslandGrid() {
         if (!activeDetailId && !detailIsland) return
         activeDetailId = ""
         mainStack.set_visible_child_full("overview", Gtk.StackTransitionType.NONE)
-        if (detailIsland) { try { detailPage.remove(detailIsland) } catch {} ; detailIsland = null }
+        if (detailIsland) { disposeWidget(detailIsland); detailIsland = null }
     }
 
     const showDetail = (id: string) => {
@@ -410,7 +416,7 @@ export default function IslandGrid() {
         if (!w?.buildCCDetail) return
         if (activeDetailId === id) { hideDetail(); return }
 
-        if (detailIsland) { try { detailPage.remove(detailIsland) } catch {} ; detailIsland = null }
+        if (detailIsland) { disposeWidget(detailIsland); detailIsland = null }
 
         activeDetailId = id
 
@@ -579,7 +585,7 @@ export default function IslandGrid() {
     const syncSlots = (cells: Array<{ x: number; y: number }>) => {
         const want = new Set(cells.map(c => `${c.x},${c.y}`))
         for (const [k, w] of [...slotRefs])
-            if (!want.has(k)) { try { slotLayer.remove(w) } catch {} ; slotRefs.delete(k) }
+            if (!want.has(k)) { disposeWidget(w); slotRefs.delete(k) }
         for (const c of cells) {
             const k = `${c.x},${c.y}`
             if (!slotRefs.has(k)) {
@@ -590,7 +596,7 @@ export default function IslandGrid() {
         }
     }
     const clearSlots = () => {
-        for (const [, w] of slotRefs) { try { slotLayer.remove(w) } catch {} }
+        for (const [, w] of slotRefs) disposeWidget(w)
         slotRefs.clear()
     }
 
@@ -619,7 +625,7 @@ export default function IslandGrid() {
     let dropGhost: Gtk.Widget | null = null
     let dropGhostSetInvalid: ((v: boolean) => void) | null = null
     const removeGhost = () => {
-        if (dropGhost) { try { fixed.remove(dropGhost) } catch {} ; dropGhost = null }
+        if (dropGhost) { disposeWidget(dropGhost); dropGhost = null }
         dropGhostSetInvalid = null
         widgetRefs.delete(GHOST_KEY)
     }
@@ -739,12 +745,10 @@ export default function IslandGrid() {
         dropGhostSetInvalid = null
         ctxMenu.close()
 
-        let child = fixed.get_first_child()
-        while (child) {
-            const next = child.get_next_sibling()
-            fixed.remove(child)
-            child = next
-        }
+        // Tiles are rebuilt from scratch: dispose the old generation
+        // (A11) — each subscribes to services/Theme, and remove() alone
+        // rooted every tile ever built.
+        clearChildren(fixed)
 
         // Resize both layers to match actual content in normal mode; full grid in edit mode
         fixed.height_request = slotLayer.height_request = editMode ? GRID_HEIGHT : computeContentHeight()
@@ -806,7 +810,8 @@ export default function IslandGrid() {
         return true
     })
     overviewPage.add_controller(editEsc)
-    ccLayout.connect("changed", () => rebuild())
+    const subs = subscriptionBag(outer)
+    subs.connect(ccLayout, "changed", () => rebuild())
 
     // Sync CC layout with widget placement config. Hardware gate at the layout
     // level (not render) so the grid stays coherent: no invisible tiles blocking
@@ -821,15 +826,16 @@ export default function IslandGrid() {
         }
     }
     syncCCLayout()  // initial pass — catches widgets enabled before WIDGET_META had their entry
-    widgetConfig.connect("changed", syncCCLayout)
-    watchWidgetAvailability(syncCCLayout)
+    subs.connect(widgetConfig, "changed", syncCCLayout)
+    subs.add(watchWidgetAvailability(syncCCLayout))
 
     // Reset edit mode + detail strip when CC is closed. The detail waits for the
     // close pop to END: the CC's ScaleRevealer hides itself when its animation
     // finishes, which unmaps this tree. Reopened mid-close = never unmapped, and the
     // detail is simply still there, which is what the panel was showing.
     outer.connect("unmap", () => { if (!status.cc_open) resetDetailNow() })
-    status.connect("notify::cc-open", () => {
+    subs.connect(status, "notify::cc-open", () => {
+        if (!mine()) return   // another monitor's CC (A12)
         if (!status.cc_open) {
             ctxMenu.close()
             if (editMode) {
@@ -841,7 +847,8 @@ export default function IslandGrid() {
     })
 
     // Open a specific detail view when requested from outside (e.g. bar widget tap)
-    status.connect("notify::cc-detail-id", () => {
+    subs.connect(status, "notify::cc-detail-id", () => {
+        if (!mine()) return
         const id = status.cc_detail_id
         if (id) {
             status.cc_detail_id = ""

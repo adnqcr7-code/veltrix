@@ -288,6 +288,11 @@ export interface MonitorSetting {
     mode?: string
     /** Mirror this output onto another monitor's content (`mirror = "eDP-1"`); undefined = extend. Hyprland only — Hyalo has no mirror field and drops it (a setting the compositor lacks is a no-op). */
     mirror?: string
+    /** Logical position as Hyprland spells it: `"1920x0"`, `"auto"`, `"auto-left"`…;
+     *  undefined = unknown. Carried through apply/save so a scale/mode change never
+     *  rearranges a user-positioned layout back to `auto` (A13). Hyalo keeps its own
+     *  position and ignores this. */
+    position?: string
 }
 
 /** A blur: kawase size and passes. */

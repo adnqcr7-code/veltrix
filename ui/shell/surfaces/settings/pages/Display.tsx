@@ -1,4 +1,5 @@
 import { runSettingsAction } from "../SettingsErrors"
+import { clearChildren } from "../../../common/dispose"
 import { isSettingsProcess } from "../../../core/SettingsProcess"
 import Gtk from "gi://Gtk?version=4.0"
 import { listGroup, createRow, pageBox, staticLabel, bindWhileRealized, onPageShown } from "../SettingsHelpers"
@@ -401,14 +402,9 @@ export default function DisplayPage() {
     const placeholder = (label: string) =>
         page.append(new Gtk.Label({ label, css_classes: ["settings-placeholder"], margin_top: 40 }))
 
-    const clearPage = () => {
-        let child = page.get_first_child()
-        while (child) {
-            const next = child.get_next_sibling()
-            page.remove(child)
-            child = next
-        }
-    }
+    // Per-monitor sections are rebuilt and DISPOSED (A11); globalBox below
+    // is built once and re-appended, so it is only removed.
+    const clearPage = () => clearChildren(page, new Set([globalBox]))
 
     // Built ONCE and re-appended by every render: the per-monitor sections are
     // rebuilt from scratch on a topology change, but this one is not per monitor

@@ -10,6 +10,7 @@ import Theme from "../../core/ThemeManager"
 import { safeDisconnect } from "../../core/signals"
 import { cairoDraw } from "../../../lib/veltrix-kit/platform/cairo-draw"
 import { chromeIsDarkFor } from "../../common/ShellGlass"
+import { bindWhileRealized } from "../../../lib/veltrix-kit/lifetime"
 
 // The Activity Island's PLAYER mode — both halves of the media activity:
 //
@@ -189,13 +190,22 @@ export function PlayerCompact(opts: {
         if (player) playerSig = player.connect("notify", update)
         update()
     }
-    media.subscribe(rewire)
-    // Rare (appearance flip while music plays) but the Cairo chrome color must
-    // follow it, same as every other bar painter.
-    Theme.connect("changed", () => {
-        if (eq.get_mapped()) eq.queue_draw()   // the art follows it inside makeCoverArt
+    // Bound to the realized lifetime (A11): ghost twins are built per
+    // morph, and bare media/Theme subscriptions rooted every one.
+    bindWhileRealized(box, () => {
+        const offMedia = media.subscribe(rewire)
+        // Rare (appearance flip while music plays) but the Cairo chrome
+        // color must follow it, same as every other bar painter.
+        const themeId = Theme.connect("changed", () => {
+            if (eq.get_mapped()) eq.queue_draw()   // the art follows it inside makeCoverArt
+        })
+        rewire()
+        return () => {
+            offMedia()
+            safeDisconnect(Theme, themeId)
+            safeDisconnect(player, playerSig); playerSig = null
+        }
     })
-    rewire()
 
     // Source handle for the art MorphPair (ActivityIsland wires it).
     ;(box as any).artDa = artDa

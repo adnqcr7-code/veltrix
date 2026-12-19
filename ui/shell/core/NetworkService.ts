@@ -32,6 +32,7 @@ import NM from "gi://NM?version=1.0"
 import { t, currentLocale } from "./i18n"
 import { consumeUserCancel } from "./NetworkCancels"
 import { parseNmcliImportOutput } from "./nmcli-parse"
+import { preferAp } from "./wifi-band"
 import { safeDisconnect } from "./signals"
 
 type Dispose = () => void
@@ -456,13 +457,14 @@ export function nmObjects(): { client: NM.Client; device: NM.DeviceWifi } | null
     return c && d ? { client: c, device: d } : null
 }
 
-/** A visible access point broadcasting `conn`'s SSID, strongest first — what libnma's
- *  dialog needs to be built for a connection. Null for a hidden or out-of-range one. */
+/** A visible access point broadcasting `conn`'s SSID — the one `preferAp` offers
+ *  (decent 5/6 GHz over stronger 2.4 GHz), which is what libnma's dialog needs to
+ *  be built for a connection. Null for a hidden or out-of-range one. */
 export function apForConnection(conn: NM.Connection): NM.AccessPoint | null {
     const want = ssidBytesOf(conn)
-    return (_wifiDevice?.get_access_points() ?? [])
+    const aps = (_wifiDevice?.get_access_points() ?? [])
         .filter(ap => sameBytes(ap.ssid?.get_data() ?? null, want))
-        .sort((a, b) => b.strength - a.strength)[0] ?? null
+    return aps.reduce<NM.AccessPoint | null>((best, ap) => best ? preferAp(ap, best) : ap, null)
 }
 
 /** True when joining `ap` needs more than a password — an 802.1X (enterprise) network,
@@ -635,8 +637,11 @@ export function signalLevel(strength: number): 0 | 1 | 2 | 3 {
 /**
  * The networks in range, one row per SSID — an access point per radio and band is an
  * implementation detail, not a choice for the user (a dual-band router is two APs
- * with one name). Keeps the strongest AP of each; the network the adapter is on or
- * joining comes first, then by strength. Hidden networks (empty SSID) are not listed.
+ * with one name). Keeps the AP `preferAp` offers of each: a decent 5/6 GHz radio
+ * over the stronger-reading 2.4 GHz one (strength is not speed — core/wifi-band.ts),
+ * falling back when the fast radio is genuinely weak. Selection only: the saved
+ * profile pins no band/BSSID, so roaming stays free. The network the adapter is on
+ * or joining comes first, then by strength. Hidden networks (empty SSID) are not listed.
  */
 export function visibleNetworks(limit = 12): NM.AccessPoint[] {
     const dev = _wifiDevice
@@ -646,7 +651,17 @@ export function visibleNetworks(limit = 12): NM.AccessPoint[] {
         const ssid = apSsid(ap)
         if (!ssid) continue
         const prev = best.get(ssid)
-        if (!prev || ap.strength > prev.strength) best.set(ssid, ap)
+        if (!prev) { best.set(ssid, ap); continue }
+        // The AP the adapter is ON (or joining) always keeps its row:
+        // preferAp arbitrates only idle APs. Without this, being connected
+        // to the 2.4 GHz radio while a decent 5 GHz sibling exists made the
+        // current network vanish from the panel — no disconnect, no
+        // details, and no captive-portal banner, in exactly the dual-band
+        // case the preference creates.
+        const apLive = apLinkState(ap) !== "idle"
+        const prevLive = apLinkState(prev) !== "idle"
+        if (apLive && !prevLive) best.set(ssid, ap)
+        else if (!apLive && !prevLive && preferAp(ap, prev) === ap) best.set(ssid, ap)
     }
     const rank = (ap: NM.AccessPoint) => apLinkState(ap) === "idle" ? 0 : 1
     return [...best.values()]
@@ -1401,6 +1416,36 @@ export function watchAccessPoints(cb: () => void): Dispose {
         b.on(w.device, "access-point-added", cb)
         b.on(w.device, "access-point-removed", cb)
         b.on(w.device, "notify::active-access-point", cb)
+        return b.dispose
+    }, cb)
+}
+
+/**
+ * Internet reachability as NetworkManager's own connectivity check sees it:
+ * "portal" (a login page is hijacking the connection), "limited" (on a
+ * network, no full internet, no portal detected), or "ok" for everything
+ * else — full, none, and UNKNOWN included. Unknown deliberately reads as
+ * ok: it means the check is off or has not run, and warning on a working
+ * connection teaches people to click past the warning that matters (the
+ * installer's rule, ui/installer/lib/network.ts). Arch's NM already runs
+ * the check against ping.archlinux.org; Veltrix adds no endpoint of its own.
+ */
+export type Connectivity = "ok" | "portal" | "limited"
+
+export function connectivity(): Connectivity {
+    switch (client()?.connectivity) {
+        case NM.ConnectivityState.PORTAL:  return "portal"
+        case NM.ConnectivityState.LIMITED: return "limited"
+        default:                           return "ok"
+    }
+}
+
+/** The connectivity state above, and nothing else — the captive-portal banner's
+ *  subscription. NM re-checks on its own cadence; this never forces a check. */
+export function watchConnectivity(cb: () => void): Dispose {
+    return rebindable(() => {
+        const b = bag()
+        b.on(client(), "notify::connectivity", cb)
         return b.dispose
     }, cb)
 }

@@ -1,4 +1,5 @@
 import Gdk from "gi://Gdk?version=4.0"
+import { clearChildren } from "../../../common/dispose"
 import Gtk from "gi://Gtk?version=4.0"
 import GLib from "gi://GLib"
 import Gio from "gi://Gio"
@@ -558,10 +559,11 @@ export default function UsersPage() {
     const otherList  = otherGroup.listBox
 
     const rebuildOtherUsers = () => {
-        // Rows must be removed through the ListBox (remove_all), never unparent()ed
+        // Rows must be removed through the ListBox, never unparent()ed
         // directly: that leaves the box's internal row bookkeeping stale and every
         // later append() dies on a gtk_widget_insert_after assertion (empty list).
-        otherList.remove_all()
+        // clearChildren removes through the parent, then disposes (A11).
+        clearChildren(otherList)
 
         const others = getUsers().filter(u => u.username !== username)
         if (others.length === 0) {

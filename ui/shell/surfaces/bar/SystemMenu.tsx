@@ -10,6 +10,7 @@ import shellActions from "../../core/ShellActions"
 import SquircleContainer from "../../common/SquircleContainer"
 import { RADIUS, rowInsetFor } from "../../../lib/veltrix-kit/platform/tokens"
 import { t } from "../../core/i18n"
+import { subscriptionBag } from "../../common/dispose"
 
 // System menu dropdown (About / Settings / Lock / Suspend / Logout / Restart / Shutdown)
 // with an inline confirmation page for destructive actions.
@@ -17,7 +18,7 @@ import { t } from "../../core/i18n"
 // Page switching uses a single-child swap (not Gtk.Stack) — a hidden 0×0 Stack
 // child triggers a pixman "Invalid rectangle" warning, the same issue fixed in
 // the Settings window (commit 2dc6f52).
-export function SystemMenuOverlay() {
+export function SystemMenuOverlay(connector = "") {
   // ── Shared confirm state ───────────────────────────────────────────────
   let pendingCmd: (() => void) | null = null
 
@@ -194,8 +195,11 @@ export function SystemMenuOverlay() {
   confirmBox.append(confirmQuestion)
   confirmBox.append(confirmBtnRow)
 
-  // Reset to menu page and restore sensitivity when closed / reopened
-  status.connect("notify::system-menu-open", () => {
+  // Reset to menu page and restore sensitivity when closed / reopened.
+  // Only the panel monitor's menu answers (A12); the bag drops the
+  // subscription when this bar's window is destroyed (unplug).
+  const onOpenChanged = () => {
+    if (!status.isPanelMonitor(connector)) return
     if (status.system_menu_open) {
       actionDispatched = false
       pageHost.sensitive = true
@@ -208,7 +212,7 @@ export function SystemMenuOverlay() {
         return GLib.SOURCE_REMOVE
       })
     }
-  })
+  }
 
   showPage(menuBox)
 
@@ -228,6 +232,7 @@ export function SystemMenuOverlay() {
     halign: Gtk.Align.START,
   })
   outerBox.append(squircleWrapper)
+  subscriptionBag(outerBox).connect(status, "notify::system-menu-open", onOpenChanged)
   return outerBox
 }
 

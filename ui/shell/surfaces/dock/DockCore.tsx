@@ -38,6 +38,7 @@ import { iconAssetPath } from "../../core/Icons"
 import { safeDisconnect } from "../../core/signals"
 import inputYield from "../../core/InputYield"
 import { acquireFocusGrab, releaseFocusGrab } from "../../common/FocusGrab"
+import { disposeWidget } from "../../common/dispose"
 import { registerGlassSurface } from "../../common/ShellGlass"
 import { trackGlassPiece, trackModeGlass, trackNoInk } from "../../../lib/veltrix-kit/platform/material"
 import { iconDirection } from "../../../lib/rtl"
@@ -1157,10 +1158,15 @@ export default function DockCore(gdkmonitor: any, axis: AxisAdapter) {
                 return widget
             })
 
-            for (const [id] of widgetCache) {
+            for (const [id, widget] of widgetCache) {
                 if (!currentIds.has(id)) {
                     widgetCache.delete(id)
                     animRegistry.delete(id)
+                    // DISPOSE, not just forget (A11): the item's compositor/
+                    // Theme subscriptions root it, so dropping the cache
+                    // entry left every closed unpinned app alive, syncing
+                    // on every compositor change for the rest of the session.
+                    disposeWidget(widget)
                 }
             }
 
@@ -1200,7 +1206,10 @@ export default function DockCore(gdkmonitor: any, axis: AxisAdapter) {
             let c = bar.get_first_child()
             while (c) {
                 const next = c.get_next_sibling()
-                if (!finalSet.has(c)) bar.remove(c)
+                // Anything not in the final set is discarded (an evicted
+                // item, the pre-icon-theme-change generation): dispose it,
+                // remove() alone leaks it through its subscriptions (A11).
+                if (!finalSet.has(c)) disposeWidget(c)
                 c = next
             }
 
@@ -1617,11 +1626,12 @@ export default function DockCore(gdkmonitor: any, axis: AxisAdapter) {
     win.add_controller(walkKeys)
     // Step aside for computer-use like every other grab holder (core/InputYield):
     // the walk simply ends — it is a moment of keyboard use, not a state to restore.
-    inputYield.registerHolder(() => walking)
+    const offHolder = inputYield.registerHolder(() => walking)
     const yieldConn = inputYield.connect("notify::active", () => {
         if (inputYield.active && walking) status.dock_keyboard = false
     })
     win.connect("destroy", () => {
+        offHolder()
         safeDisconnect(status, walkConn); safeDisconnect(inputYield, yieldConn)
         if (walkToken) { releaseFocusGrab(walkToken); walkToken = 0 }
     })

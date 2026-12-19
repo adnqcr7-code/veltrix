@@ -12,6 +12,7 @@ import status, { recordingElapsed } from "../../core/Status"
 // boot-crashing cycle to avoid is the one through CCLayoutManager → widgets/index,
 // see architecture.md).
 import { stopRecording } from "../../widgets/screenrecord"
+import { bindWhileRealized } from "../../../lib/veltrix-kit/lifetime"
 
 // The live-capture expanded surface: the elapsed clock, big, and Stop.
 //
@@ -63,10 +64,14 @@ export default function RecordingIsland(): Gtk.Widget {
             return GLib.SOURCE_CONTINUE
         })
     }
-    const sigId = status.connect("notify::recording", sync)
     clock.connect("map", sync)
     clock.connect("unmap", stopTick)
-    clock.connect("unrealize", () => { safeDisconnect(status, sigId); stopTick() })
+    // bindWhileRealized, not one-shot unrealize (A11).
+    bindWhileRealized(clock, () => {
+        sync()
+        const sigId = status.connect("notify::recording", sync)
+        return () => { safeDisconnect(status, sigId); stopTick() }
+    })
 
     // VeltrixButton, not `suggested-action`: the Adwaita class is only restyled
     // inside `.bar-expansion-panel` / `.veltrix-detail-panel`, and the island is

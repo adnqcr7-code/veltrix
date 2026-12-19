@@ -6,6 +6,7 @@ import { execAsync } from "../../lib/process"
 
 import { t } from "../core/i18n"
 import { uiIcon } from "../core/Icons"
+import { clearChildren } from "../common/dispose"
 
 // ── nmcli helpers ─────────────────────────────────────────────────────────────
 
@@ -78,8 +79,7 @@ function buildVpnContent(onClose: () => void): Gtk.Widget {
 
     const refresh = () => {
         stack.set_visible_child_name("loading")
-        let child = listBox.get_first_child()
-        while (child) { listBox.remove(child); child = listBox.get_first_child() }
+        clearChildren(listBox)   // rows rebuilt: dispose (A11)
 
         listVpnProfiles().then(profiles => {
             if (profiles.length === 0) {

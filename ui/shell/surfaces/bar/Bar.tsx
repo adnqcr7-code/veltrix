@@ -50,8 +50,9 @@ import compositor, { bareAddr } from "../../core/CompositorState"
 import { safeDisconnect } from "../../core/signals"
 import { BAR_ICON_SIZE, BAR_ITEM_PAD, BAR_TEXT_PAD } from "../../common/widget-kit"
 import { registerGlassSurface } from "../../common/ShellGlass"
+import { clearChildren, disposeWidget, subscriptionBag } from "../../common/dispose"
 
-function SystemMenuIcon(): Gtk.Widget {
+function SystemMenuIcon(connector: string, subs: ReturnType<typeof subscriptionBag>): Gtk.Widget {
   // The same size and air as every other bar icon (it was 2px larger, with 1px less
   // air a side, until 2026-10-06: one icon size across the bar and the island).
   const img = new Gtk.Image({ pixel_size: BAR_ICON_SIZE, css_classes: ["bar-distro-icon"], margin_start: BAR_ITEM_PAD, margin_end: BAR_ITEM_PAD })
@@ -65,9 +66,9 @@ function SystemMenuIcon(): Gtk.Widget {
   }
 
   applyIcon()
-  onBarSettingsChanged(applyIcon)
+  subs.add(onBarSettingsChanged(applyIcon))
 
-  const item = barItem({ child: img, ...barOpen(() => status.system_menu_open), onClick: () => status.toggleSystemMenu() })
+  const item = barItem({ child: img, ...barOpen(() => status.system_menu_open && status.isPanelMonitor(connector)), onClick: () => status.toggleSystemMenu() })
   barTooltip(item, () => t("bar.tooltip.system-menu"))
   return item
 }
@@ -109,6 +110,21 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     visible: false
   })
   win.set_opacity(0)
+
+  // ── One bar per monitor, one Status (A12) ────────────────────────────────
+  // Panels belong to ONE monitor: Status stamps `panel_monitor` when a
+  // panel opens (the click's monitor, else the focused one — app.ts
+  // registers the resolver), and this bar shows/grabs/focuses its panels
+  // only while it is that monitor. `mine()` is that test; unknown target
+  // ("") answers yes everywhere, which is the single-monitor session.
+  const connector = gdkmonitor.get_connector() ?? ""
+  const mine = () => status.isPanelMonitor(connector)
+  // Every singleton subscription this bar takes, dropped when the window is
+  // destroyed (unplug). Without it each handler roots this whole tree and
+  // keeps firing into it — the A11 leak at window scale.
+  const subs = subscriptionBag(win)
+  let destroyed = false
+  win.connect("destroy", () => { destroyed = true })
 
   const masterOverlay = new Gtk.Overlay({ valign: Gtk.Align.FILL, vexpand: true })
   // The strip: ONE full-width piece of bar glass (barStrip, capsule.ts), 36px at
@@ -168,7 +184,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // unclipAtRest: the CC's tiles reach its edges, and their keyboard ring (GTK's,
   // an outline outside the tile) was cut there.
   const cc = new ScaleRevealer(ControlCenterWidget(gdkmonitor), { ...OVERLAY_POP, pivot: "top-right", unclipAtRest: true })
-  const ncWidget = NotificationCenter()
+  const ncWidget = NotificationCenter(connector)
   const nc = new ScaleRevealer(ncWidget, { ...OVERLAY_POP, pivot: "top-right" })
   // On Hyalo, the panes of each lie on ONE fixed veil behind them, the size of the panel and
   // fading outside it — the reference's Control Center, measured over known wallpapers
@@ -182,9 +198,9 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // capsules, the island — a control's. design-system.md, "The glass material".
   trackGlassPiece(cc, "controlCenter")
   trackGlassPiece(nc, "controlCenter")
-  const prism = Prism()
+  const prism = Prism(connector)
   trackGlassPiece(prism, "panel")
-  const popups = NotificationPopupsWidget()
+  const popups = NotificationPopupsWidget(connector)
   // The notifications that come up on their own are the notifications too (owner, 2026-10-21).
   trackGlassPiece(popups, "controlCenter")
   // White text ALWAYS in the Control Center and the notifications, whatever is behind them
@@ -198,7 +214,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // its own, and over a wallpaper bright on one side only that end had dark text. Whether it
   // turns with the backdrop again — the whole bar at once, by majority, gradually — is for later.
   trackModeInk(strip.widget)
-  const systemMenu = new ScaleRevealer(SystemMenuOverlay(), { ...OVERLAY_POP, pivot: "top-left" })
+  const systemMenu = new ScaleRevealer(SystemMenuOverlay(connector), { ...OVERLAY_POP, pivot: "top-left" })
   trackGlassPiece(systemMenu, "panel")
   // The Activity Island: the bar-center workspace capsule as a multi-purpose
   // morphing surface — capsule = compact state, expanded modes morph out of
@@ -315,7 +331,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     ipadLaunchPendingUntil = Date.now() + IPAD_LAUNCH_WINDOW_MS
     ipadLaunchBefore = new Set((compositor.clients ?? []).map(c => bareAddr(c.address)))
   }
-  appService.connectLaunch(() => ipadNoteLaunch())
+  subs.add(appService.connectLaunch(() => ipadNoteLaunch()))
   const ipad = IPadModePanel(gdkmonitor)
   ipad.widget.visible = false
   ipad.widget.halign = Gtk.Align.CENTER
@@ -329,7 +345,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     // focused. A focused window — fullscreen or windowed — is in front, and
     // the home screen must never paint over it (see the rule above).
     const show = interfaceConfig.ipadMode
-      && !status.isAnyOverlayOpen
+      && !(status.isAnyOverlayOpen && mine())
       && !compositor.focusedClient
     ipad.setVisible(show)
     // The region follows the widget's visibility (updateInputRegion reads
@@ -386,8 +402,8 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
       }
     }
   }
-  interfaceConfig.subscribe("ipadMode", () => syncIPad())
-  compositor.connect("changed", () => syncIPad())
+  subs.add(interfaceConfig.subscribe("ipadMode", () => syncIPad()))
+  subs.connect(compositor, "changed", () => syncIPad())
   // Invisible below-bar button — dismisses any open overlay on outside click.
   // It deliberately does NOT cover the bar strip (margin_top set with the panel
   // geometry below): item clicks must reach the items so switching
@@ -573,7 +589,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     systemMenu.margin_start = SIDE_GAP + (dockSideState.position === startDock ? dockSideState.width : 0)
   }
   syncPanelMargins()
-  dockSideState.subscribe(syncPanelMargins)
+  subs.add(dockSideState.subscribe(syncPanelMargins))
 
   prism.margin_top = 0
   // Phone-style: the banners hang just under the top edge (6 px), not below
@@ -598,7 +614,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     ;(ncWidget as any).setMaxHeight?.(maxH)
   }
   applyPanelHeights()
-  onDockSettingsChanged(applyPanelHeights)
+  subs.add(onDockSettingsChanged(applyPanelHeights))
 
   // Our ownership token for the compositor focus grab that IS this window's
   // modality (0 when we hold none; see syncKeyboardMode). A token and not a boolean
@@ -1007,7 +1023,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // barModal's, which counts the walk. Not in edit mode: its ←/→ MOVE an item.
   const barKeys = new Gtk.EventControllerKey()
   barKeys.connect("key-pressed", (_c: any, keyval: number, _code: number, state: Gdk.ModifierType) => {
-    if (!status.bar_keyboard || status.bar_edit_mode) return false
+    if (!mine() || !status.bar_keyboard || status.bar_edit_mode) return false
     let dir = FOCUS_KEYS[keyval]
     if (dir === undefined || dir === Gtk.DirectionType.UP || dir === Gtk.DirectionType.DOWN) return false
     if (dir === Gtk.DirectionType.TAB_FORWARD && (state & Gdk.ModifierType.SHIFT_MASK)) dir = Gtk.DirectionType.TAB_BACKWARD
@@ -1048,7 +1064,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   })
   win.add_controller(escWatch)
   const backToWalk = () => {
-    if (!status.bar_keyboard || anyBarPanel()) return
+    if (!mine() || !status.bar_keyboard || anyBarPanel()) return
     if (!escPending) { status.bar_keyboard = false; return }
     GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
       if (status.bar_keyboard && walkItem?.get_mapped()) walkItem.grab_focus()
@@ -1056,11 +1072,12 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     })
   }
   for (const prop of ["cc-open", "nc-open", "system-menu-open", "prism-open", "bar-expanded-id"])
-    status.connect(`notify::${prop}`, backToWalk)
+    subs.connect(status, `notify::${prop}`, backToWalk)
 
-  status.connect("notify::bar-keyboard", () => {
+  subs.connect(status, "notify::bar-keyboard", () => {
     syncKeyboardMode()
     updateInputRegion()
+    if (!mine()) return
     if (!status.bar_keyboard) { walkItem = null; if (!barModal()) win.set_focus(null); return }
     GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
       if (!status.bar_keyboard) return GLib.SOURCE_REMOVE
@@ -1072,9 +1089,9 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     })
   })
 
-  status.connect("notify::cc-open", () => { if (status.cc_open) focusPanel(cc) })
-  status.connect("notify::nc-open", () => { if (status.nc_open) focusPanel(nc) })
-  status.connect("notify::system-menu-open", () => { if (status.system_menu_open) focusPanel(systemMenu) })
+  subs.connect(status, "notify::cc-open", () => { if (status.cc_open && mine()) focusPanel(cc) })
+  subs.connect(status, "notify::nc-open", () => { if (status.nc_open && mine()) focusPanel(nc) })
+  subs.connect(status, "notify::system-menu-open", () => { if (status.system_menu_open && mine()) focusPanel(systemMenu) })
 
   // Esc closes whichever of these panels is open. BUBBLE phase, so a focused control
   // that has its own use for Esc (an entry clearing itself, a dropdown closing) is
@@ -1082,7 +1099,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // own Esc — edit mode's, in particular, means "Done", not "close the panel".
   const panelKeys = new Gtk.EventControllerKey()
   panelKeys.connect("key-pressed", (_c: any, keyval: number) => {
-    if (keyval !== Gdk.KEY_Escape || status.bar_edit_mode || status.cc_edit_mode) return false
+    if (!mine() || keyval !== Gdk.KEY_Escape || status.bar_edit_mode || status.cc_edit_mode) return false
     if (!(status.cc_open || status.nc_open || status.system_menu_open
           || status.bar_expanded_id !== "" || status.bar_overflow_open)) {
       // No panel: an Esc in the keyboard walk leaves it (the SECOND Esc, after the one
@@ -1102,7 +1119,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     // whether the grab took (see syncKeyboardMode). It no-ops until layer-shell is
     // up, which is why it is safe from the construction-time call further down.
     syncKeyboardMode()
-    setCCVisible(status.cc_open); setNCVisible(status.nc_open); setPrismVisible(status.prism_open); setSystemMenuVisible(status.system_menu_open)
+    setCCVisible(status.cc_open && mine()); setNCVisible(status.nc_open && mine()); setPrismVisible(status.prism_open && mine()); setSystemMenuVisible(status.system_menu_open && mine())
     // The home screen hides while any of these is open (its full-screen input
     // region would swallow the outside press that dismisses them) and returns
     // when they close — the mode, the workspace and the fullscreen state are
@@ -1116,10 +1133,12 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
 
   // The island's modes: the same reveal contract as the panels above.
   const syncIslandModes = () => {
-    island.sync((r, open) => r.reveal(open, () => { if (!open) updateInputRegion() }))
+    // The compact capsule stays on every bar; an expanded mode is a panel
+    // and belongs to the panel monitor alone (A12).
+    island.sync((r, open) => r.reveal(open && mine(), () => { if (!open || !mine()) updateInputRegion() }))
     updateInputRegion()
   }
-  status.connect("notify::cc-open", syncOverlays); status.connect("notify::nc-open", syncOverlays); status.connect("notify::system-menu-open", syncOverlays)
+  subs.connect(status, "notify::cc-open", syncOverlays); subs.connect(status, "notify::nc-open", syncOverlays); subs.connect(status, "notify::system-menu-open", syncOverlays)
   // Toggling edit mode RESIZES the CC (content-height grid ↔ full 8-row board
   // + Done pill), and nothing else backs the region up, so it must track the
   // panel's real size. The synchronous stamp handles the grow
@@ -1127,7 +1146,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // settles the shrink direction (leaving edit mode briefly over-covers, which
   // would eat clicks meant for windows under the vacated strip) once the
   // post-toggle allocation exists (defer-a-frame idiom, as showExpansion).
-  status.connect("notify::cc-edit-mode", () => {
+  subs.connect(status, "notify::cc-edit-mode", () => {
     syncOverlays()
     GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => { updateInputRegion(); return GLib.SOURCE_REMOVE })
   })
@@ -1152,7 +1171,8 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   //    from the keyboard (Status.ccEditFromKeyboard), when releasing the grab would
   //    take the keyboard away from the person using it.
   const barModal = () =>
-    (status.cc_open || status.nc_open || status.prism_open || status.system_menu_open
+    mine()
+    && (status.cc_open || status.nc_open || status.prism_open || status.system_menu_open
       || status.island_mode !== "" || status.app_grid_open
       || status.bar_expanded_id !== "" || status.bar_overflow_open || status.bar_edit_mode || status.bar_keyboard)
       && (!status.cc_edit_mode || status.ccEditFromKeyboard)
@@ -1166,6 +1186,10 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // context menus are popovers, and FocusGrab suspends the lease for the life of one.)
   const onBarGrabCleared = () => {
     barGrabToken = 0
+    // The grab can also be taken BY another monitor's panel opening (the
+    // single slot changes hands): then the panel is alive over there and
+    // closing it from here would kill what the user just opened (A12).
+    if (!mine()) { updateInputRegion(); return }
     // The keyboard walk had the keys through this grab; without it keys go elsewhere.
     status.bar_keyboard = false
     if (!status.cc_edit_mode) {
@@ -1223,8 +1247,8 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     }
   }
 
-  inputYield.registerHolder(barGrabbing)
-  inputYield.connect("notify::active", () => {
+  subs.add(inputYield.registerHolder(barGrabbing))
+  subs.connect(inputYield, "notify::active", () => {
     // Yielding drops the grab, so for as long as the truce lasts an overlay left
     // open is NOT dismissable by clicking outside — the agent owns the pointer, and
     // the grab (with its dismissal) comes back when it hands it over.
@@ -1232,14 +1256,14 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     updateInputRegion()
   })
 
-  status.connect("notify::island-mode", () => {
+  subs.connect(status, "notify::island-mode", () => {
     // Our grab and whatever Status's mutual exclusion just closed, first.
     syncOverlays()   // runs syncKeyboardMode first — see its body
     // Pin the island's top to the capsule's top before the reveal (the capsule
     // ref is the truth — survives layout changes).
-    if (status.island_mode) island.syncAnchor(masterOverlay, PANEL_TOP)
+    if (status.island_mode && mine()) island.syncAnchor(masterOverlay, PANEL_TOP)
     syncIslandModes()
-    if (status.island_mode) island.onOpened()   // seed the mode's keyboard nav
+    if (status.island_mode && mine()) island.onOpened()   // seed the mode's keyboard nav
   })
 
   // Route keys to the open island mode (overview: ←/→ move the cursor, Enter
@@ -1248,6 +1272,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   const modeKeys = new Gtk.EventControllerKey()
   modeKeys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
   modeKeys.connect("key-pressed", (_c: any, keyval: number) => {
+    if (!mine()) return false
     if (status.island_mode) return island.handleKey(keyval)
     if (status.app_grid_open) return grid.handleKey(keyval)
     return false
@@ -1287,10 +1312,10 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
       if (!status.app_grid_open) liftForGrid(false)
     })
   }
-  status.connect("notify::app-grid-open", () => {
+  subs.connect(status, "notify::app-grid-open", () => {
     // Grab first (and its peers), then the panel: syncOverlays orders it.
     syncOverlays()
-    if (status.app_grid_open) openGrid()
+    if (status.app_grid_open && mine()) openGrid()
     else closeGrid()
   })
 
@@ -1344,8 +1369,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
       // snap it to the hidden state first — otherwise the new content paints
       // at the old spot for the layout frame below, then visibly jumps.
       if (expansionCapsule.get_visible()) expansionCapsule.snapClosed()
-      let c = expansionInner.get_first_child()
-      while (c) { const n = c.get_next_sibling(); expansionInner.remove(c); c = n }
+      clearExpansionContent()
       expansionInner.append(content)
       // Mapped but still transparent (reveal progress 0 = opacity 0). Defer one
       // frame so the panel is laid out, position it under the icon, THEN pop in —
@@ -1368,12 +1392,21 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
           return GLib.SOURCE_REMOVE
       })
   }
+  // Discarded expansion content is DISPOSED, not just removed (A11): a
+  // widget's expanded panel subscribes to singletons, and remove() alone
+  // roots it forever. Content flagged reused (the tray's cached menu
+  // wrapper) is only removed — its owner disposes it.
+  const clearExpansionContent = () => {
+      const keep = new Set<Gtk.Widget>()
+      for (let c = expansionInner.get_first_child(); c; c = c.get_next_sibling())
+          if ((c as any).__veltrixReused) keep.add(c)
+      clearChildren(expansionInner, keep)
+  }
   const hideExpansion = () => {
       // The content is cleared in the close callback — a reopen mid-close starts
       // a new reveal(true), so the pending callback never fires (no flash).
       expansionCapsule.reveal(false, () => {
-          let c = expansionInner.get_first_child()
-          while (c) { const n = c.get_next_sibling(); expansionInner.remove(c); c = n }
+          clearExpansionContent()
           updateInputRegion()
       })
   }
@@ -1381,6 +1414,9 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // capsule, anchored under `anchor`. Same glass/fade/positioning/dismissal as
   // the widget popovers — so it's consistent and free of Gtk.Popover quirks.
   const openCustomExpansion = (anchor: Gtk.Widget, builder: (onClose: () => void) => Gtk.Widget, align: "center" | "start" = "center") => {
+      // The anchor is on THIS bar, so this is the panel monitor by
+      // construction — stamp it rather than asking the resolver (A12).
+      status.stampPanelMonitor(connector)
       customAnchor = anchor
       setBarCustomAnchor(anchor)
       customContentBuilder = builder
@@ -1388,13 +1424,13 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
       if (status.bar_expanded_id === CUSTOM_ID) showExpansion(CUSTOM_ID)  // refresh anchor + content
       else status.bar_expanded_id = CUSTOM_ID
   }
-  status.connect("notify::bar-expanded-id", () => {
-      if (status.bar_expanded_id) showExpansion(status.bar_expanded_id)
+  subs.connect(status, "notify::bar-expanded-id", () => {
+      if (status.bar_expanded_id && mine()) showExpansion(status.bar_expanded_id)
       else hideExpansion()
       syncKeyboardMode()   // the expansion is modal too — grab before deciding the rest
       updateInputRegion()
   })
-  status.connect("notify::prism-open", () => {
+  subs.connect(status, "notify::prism-open", () => {
     // Prism is the one overlay here that needs the KEYBOARD, not just modality —
     // and it needs nothing special for it: the compositor hands the keyboard over
     // with the grab, at no layer-shell interactivity at all.
@@ -1410,7 +1446,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // the `.bar-left` rules; it is also what an island mode fades (setNeighbours
   // below), so the strip's glass stays up while its items go away.
   const left = new Gtk.Box({ css_classes: ["bar-left"], halign: Gtk.Align.START, hexpand: false, spacing: BAR_ITEM_GAP, margin_start: BAR_END_PAD, margin_end: BAR_END_PAD })
-  const sysMenuWidget = SystemMenuIcon()
+  const sysMenuWidget = SystemMenuIcon(connector, subs)
   const appTitle = AppTitle(geo().width, openCustomExpansion)
   const appTitleWidget = appTitle.widget
   // The system-menu capsule has no visibility setting on purpose: it owns the
@@ -1582,7 +1618,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   timeLabel.connect("realize", armClock)
   timeLabel.connect("unrealize", () => { if (clockTimer) { GLib.source_remove(clockTimer); clockTimer = 0 } })
   if (timeLabel.get_realized()) armClock()
-  regionConfig.connect("changed", updateClock)
+  subs.connect(regionConfig, "changed", updateClock)
   updateClock()
   // The Hijri date beside the Gregorian clock (Phase 1, I2): "· 2 Jumada
   // al-Akhirah 1448". Hidden until the first REAL read — a missing helper
@@ -1601,7 +1637,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
       if (hijriLabel.label !== next) hijriLabel.label = next
     }
   }
-  hijriService.connect("changed", updateHijri)
+  subs.connect(hijriService, "changed", updateHijri)
   hijriService.start()
   updateHijri()
   // No bell beside the date (owner, 2026-09-26): inside one group with the widgets it
@@ -1621,7 +1657,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // Unfolded items are the same as the others, placed by the same loop.
   // Built once and kept outside `orderedItems`, which rebuildBarWidgets empties.
   const overflowIcon = new Gtk.Image({ gicon: uiIcon("nd-pan-end"), pixel_size: BAR_ICON_SIZE, margin_start: BAR_ITEM_PAD, margin_end: BAR_ITEM_PAD, css_classes: ["nd-icon"] })
-  const overflowItem = barItem({ child: overflowIcon, ...barOpen(() => status.bar_overflow_open), onKey: () => status.toggleBarOverflow() })
+  const overflowItem = barItem({ child: overflowIcon, ...barOpen(() => status.bar_overflow_open && mine()), onKey: () => status.toggleBarOverflow() })
   overflowItem.set_visible(false)
   barTooltip(overflowItem, () => t(status.bar_overflow_open ? "bar.tooltip.overflow.hide" : "bar.tooltip.overflow.show"))
   {
@@ -1637,7 +1673,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // (a widget item is rebuilt instead): the tray's icons, which hold an app's menu and
   // subscriptions, and search.
   const tray = Tray(openCustomExpansion, () => scheduleBarLayoutSync())
-  const searchItem = barItem({ child: new Gtk.Image({ gicon: uiIcon("nd-system-search"), pixel_size: BAR_ICON_SIZE, margin_start: BAR_ITEM_PAD, margin_end: BAR_ITEM_PAD, css_classes: ["nd-icon"] }), onClick: () => status.togglePrism(), ...barOpen(() => status.prism_open) })
+  const searchItem = barItem({ child: new Gtk.Image({ gicon: uiIcon("nd-system-search"), pixel_size: BAR_ICON_SIZE, margin_start: BAR_ITEM_PAD, margin_end: BAR_ITEM_PAD, css_classes: ["nd-icon"] }), onClick: () => status.togglePrism(), ...barOpen(() => status.prism_open && mine()) })
   barTooltip(searchItem, () => t("bar.tooltip.search"))
 
   const buildWidgetItem = (id: string): Gtk.Widget | null => {
@@ -1664,7 +1700,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
               open?.()
           }
           : undefined
-      const item = barItem({ child: w.buildBarContent(), ...barOpen(() => status.bar_expanded_id === id), onKey: onRelease })
+      const item = barItem({ child: w.buildBarContent(), ...barOpen(() => status.bar_expanded_id === id && mine()), onKey: onRelease })
       if (onRelease) {
           // BUBBLE + released: child buttons claim on press → deny this gesture → released
           // never fires when a button is clicked; fires only for neutral-area taps.
@@ -1698,24 +1734,40 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   { const g = new Gtk.GestureClick(); g.connect("released", () => { status.bar_edit_mode = false }); doneItem.add_controller(g) }
   barTooltip(doneItem, () => t("bar.edit.hint"))
 
+  // The overflow and bar edit mode are panels too: unfolded/editing on the
+  // panel monitor only, folded/ordinary on every other bar (A12).
+  const overflowHere = () => status.bar_overflow_open && mine()
+  const editingHere = () => status.bar_edit_mode && mine()
   const widgetShown = (id: string) => {
       const mode = widgetConfig.barMode(id)
-      return mode !== "active" || status.bar_edit_mode || (registry.get(id)?.barActive?.() ?? true)
+      return mode !== "active" || editingHere() || (registry.get(id)?.barActive?.() ?? true)
   }
 
   const rebuildBarWidgets = () => {
-    if (status.bar_expanded_id) status.bar_expanded_id = ""
+    // A layout sync on another monitor must not close the expansion open
+    // here (A12); on this monitor it still does, as it always has.
+    if (status.bar_expanded_id && mine()) status.bar_expanded_id = ""
     capsuleRefs.clear()
+    // The tray icons and search are re-appended below (remove only); a
+    // widget item is rebuilt from scratch, so the old one is DISPOSED —
+    // remove() alone left its tooltip subscribed to Theme forever, ~2×items
+    // leaked per layout sync (A11).
+    const oldKeys = new Map(keyOfItem)
     keyOfItem.clear()
     // A widget's panel opened while its pill is hidden (IPC) hangs from the overflow
     // capsule — see positionExpansion.
     capsuleRefs.set(OVERFLOW_ID, overflowItem)
-    // remove(), not destroy: the tray icons and search are re-appended below.
     let child = orderedItems.get_first_child()
     while (child) {
         const n = child.get_next_sibling()
-        orderedItems.remove(child)
-        child.set_opacity(1)
+        const kind = parseBarKey(oldKeys.get(child) ?? "")?.kind
+        if (kind === "widget") {
+            if (barEditSelected() === child) setBarEditSelected(null)
+            disposeWidget(child)
+        } else {
+            orderedItems.remove(child)
+            child.set_opacity(1)
+        }
         child = n
     }
 
@@ -1746,22 +1798,22 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     // Hidden from the LEFT end: the order is the priority, so what the person put
     // nearest the clock is the last to go (by default the system widgets, the tray
     // and search). Unfolded, the island's half of the bar is available too.
-    const unfolded = status.bar_overflow_open
+    const unfolded = overflowHere()
     const folded = fitFolded ?? Infinity
     const fit = unfolded ? Math.max(folded, fitUnfolded ?? Infinity) : folded
     const visible = all.slice(all.length - Math.min(all.length, fit))
     const anyHidden = all.length > folded
-    overflowItem.set_visible(anyHidden && !status.bar_edit_mode)
-    doneItem.set_visible(status.bar_edit_mode)
+    overflowItem.set_visible(anyHidden && !editingHere())
+    doneItem.set_visible(editingHere())
     overflowIcon.gicon = uiIcon(unfolded ? "nd-pan-start" : "nd-pan-end")
     // Editing needs every item on screen: unfold when something does not fit.
-    if (status.bar_edit_mode && anyHidden && !unfolded)
-      GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { if (status.bar_edit_mode) status.bar_overflow_open = true; return GLib.SOURCE_REMOVE })
+    if (editingHere() && anyHidden && !unfolded)
+      GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { if (editingHere()) status.bar_overflow_open = true; return GLib.SOURCE_REMOVE })
     // Nothing left to unfold (an item removed, a wider monitor): fold. Deferred, as
     // folding rebuilds through this very function. Only on a MEASURED answer: the
     // measuring pass rebuilds with nothing cached, which reads as "everything fits".
-    if (unfolded && fitFolded !== null && !anyHidden && !status.bar_edit_mode)
-      GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { status.bar_overflow_open = false; return GLib.SOURCE_REMOVE })
+    if (unfolded && fitFolded !== null && !anyHidden && !editingHere())
+      GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { if (mine()) status.bar_overflow_open = false; return GLib.SOURCE_REMOVE })
 
     for (const key of visible) {
       const parsed = parseBarKey(key)
@@ -1775,8 +1827,8 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
       // toggle), so a press is a selection and a drag a move; an inactive "When active"
       // widget is shown dimmed — it is here only to be placed.
       const content = item.get_last_child()
-      content?.set_can_target(!status.bar_edit_mode)
-      const inactive = parsed?.kind === "widget" && status.bar_edit_mode
+      content?.set_can_target(!editingHere())
+      const inactive = parsed?.kind === "widget" && editingHere()
           && widgetConfig.barMode(parsed.id) === "active" && !(registry.get(parsed.id)?.barActive?.() ?? true)
       item.set_opacity(inactive ? 0.5 : 1)
       orderedItems.append(item)
@@ -1828,14 +1880,14 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
       selectedKey = w ? keyOfItem.get(w) ?? null : null
   }
   const reselect = () => {
-      if (!status.bar_edit_mode || !selectedKey) return
+      if (!editingHere() || !selectedKey) return
       for (const [w, k] of keyOfItem) if (k === selectedKey) { setBarEditSelected(w); return }
   }
 
   const editPress = new Gtk.GestureClick()
   editPress.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
   editPress.connect("pressed", (_g: any, _n: number, x: number, y: number) => {
-      if (!status.bar_edit_mode) return
+      if (!editingHere()) return
       selectItem(itemAt(x, y))
   })
   orderedItems.add_controller(editPress)
@@ -1844,7 +1896,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   const editDrag = new Gtk.DragSource({ actions: Gdk.DragAction.MOVE })
   editDrag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
   editDrag.connect("prepare", (_s: any, x: number, y: number) => {
-      if (!status.bar_edit_mode) return null
+      if (!editingHere()) return null
       const item = itemAt(x, y)
       const key = item ? keyOfItem.get(item) : undefined
       if (!item || !key) return null
@@ -1866,7 +1918,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
 
   const editDrop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
   editDrop.connect("drop", (_t: any, _v: any, x: number) => {
-      if (!status.bar_edit_mode || !draggingKey) return false
+      if (!editingHere() || !draggingKey) return false
       moveInBar(draggingKey, shownKeyAt(x))
       return true
   })
@@ -1876,7 +1928,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // selected item one place, Esc / Enter finish.
   const editKeys = new Gtk.EventControllerKey()
   editKeys.connect("key-pressed", (_c: any, keyval: number) => {
-      if (!status.bar_edit_mode) return false
+      if (!editingHere()) return false
       if (keyval === Gdk.KEY_Escape || keyval === Gdk.KEY_Return || keyval === Gdk.KEY_KP_Enter) {
           status.bar_edit_mode = false
           return true
@@ -1894,25 +1946,25 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   })
   win.add_controller(editKeys)
 
-  status.connect("notify::bar-edit-mode", () => {
-      if (!status.bar_edit_mode) {
+  subs.connect(status, "notify::bar-edit-mode", () => {
+      if (!status.bar_edit_mode && mine()) {
           selectedKey = null
           if (status.bar_overflow_open) status.bar_overflow_open = false
       }
       rebuildBarWidgets()
       syncOverlays()
   })
-  widgetConfig.connect("changed", () => {
+  subs.connect(widgetConfig, "changed", () => {
       scheduleBarLayoutSync()
   })
   // The order, a tray icon hidden or shown — from Settings, another process later (#571).
-  watchBarOrder(() => scheduleBarLayoutSync())
+  subs.add(watchBarOrder(() => scheduleBarLayoutSync()))
   // Hardware appearing/disappearing (BT dongle, wifi device…) re-runs the same path.
-  watchWidgetAvailability(() => {
+  subs.add(watchWidgetAvailability(() => {
       scheduleBarLayoutSync()
-  })
+  }))
   // A "When active" widget turning on or off (Wi-Fi radio, VPN, a capture).
-  for (const w of registry.all()) w.watchBarActive?.(() => scheduleBarLayoutSync())
+  for (const w of registry.all()) subs.add(w.watchBarActive?.(() => scheduleBarLayoutSync()))
   rebuildBarWidgets()
 
   right.append(doneItem)
@@ -1929,13 +1981,14 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   const ccIcon = statefulIcon("nd-control-center", { pixelSize: BAR_ICON_SIZE, cssClasses: ["nd-icon"] })
   ccIcon.widget.margin_start = BAR_ITEM_PAD
   ccIcon.widget.margin_end = BAR_ITEM_PAD
-  const syncCCIcon = () => ccIcon.setState(status.cc_open ? "open" : "closed")
-  status.connect("notify::cc-open", syncCCIcon)
+  const syncCCIcon = () => ccIcon.setState(status.cc_open && mine() ? "open" : "closed")
+  subs.connect(status, "notify::cc-open", syncCCIcon)
+  subs.connect(status, "notify::panel-monitor", syncCCIcon)
   syncCCIcon()
-  const ccItem = barItem({ child: ccIcon.widget, onClick: () => status.toggleCC(), ...barOpen(() => status.cc_open) })
+  const ccItem = barItem({ child: ccIcon.widget, onClick: () => status.toggleCC(), ...barOpen(() => status.cc_open && mine()) })
   barTooltip(ccItem, () => t("bar.tooltip.control-center"))
   right.append(ccItem)
-  const clockItem = barItem({ child: timeContent, onClick: () => status.toggleNC(), ...barOpen(() => status.nc_open) })
+  const clockItem = barItem({ child: timeContent, onClick: () => status.toggleNC(), ...barOpen(() => status.nc_open && mine()) })
   // The clock's tooltip is the whole date, year included, whatever date format the
   // clock itself shows; the Hijri date joins it when known, with its Arabic-month
   // twin and the calendar it comes from (Umm al-Qura, Phase 1 fix); the state
@@ -1985,7 +2038,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     // between the two items.
     const groupPad = 2 * BAR_GROUP_PAD + BAR_ITEM_GAP
     let appTitleBudget: number
-    if (status.bar_overflow_open) {
+    if (overflowHere()) {
       // No island in the middle: the title gets whatever the unfolded right group
       // leaves, up to the same gap the island would have kept.
       const rightW = right.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
@@ -1993,13 +2046,13 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     } else {
       appTitleBudget = Math.max(0, getAvailableFlankWidth() - sysMenuW - windowButtonsW - groupPad)
     }
-    const yielded = status.bar_overflow_open && appTitleBudget < TITLE_MIN_W
+    const yielded = overflowHere() && appTitleBudget < TITLE_MIN_W
     if (yielded !== titleYielded) { titleYielded = yielded; syncTitleVisible() }
     appTitle.setMaxWidth(appTitleBudget, immediate)
   }
 
-  compositor.connect("changed", () => syncLeftBudget())
-  compositor.connect("title-changed", () => syncLeftBudget())
+  subs.connect(compositor, "changed", () => syncLeftBudget())
+  subs.connect(compositor, "title-changed", () => syncLeftBudget())
   syncLeftBudget()
 
   // How many ordered items (widgets, tray icons, search) fit, counted from the clock
@@ -2059,7 +2112,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
       console.warn(`[Bar] ${iconWidths.length - fitUnfolded} bar widget(s) do not fit even with the overflow unfolded`)
 
     rebuildBarWidgets()
-    if (status.bar_overflow_open) syncLeftBudget(true)
+    if (overflowHere()) syncLeftBudget(true)
   }
 
   let barLayoutSyncTimeout = 0
@@ -2074,11 +2127,11 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     })
   }
 
-  onBarSettingsChanged((s) => {
+  subs.add(onBarSettingsChanged((s) => {
     showTitle = s.showAppTitle
     syncTitleVisible()
     scheduleBarLayoutSync()
-  })
+  }))
 
   const monitorHeight = gdkmonitor.get_geometry().height
 
@@ -2131,10 +2184,10 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   win.connect("realize", () => updateInputRegion())
   
   // Present invisible → measure → show, so the bar is never visible with a wrong layout.
-  GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => { win.present(); return GLib.SOURCE_REMOVE })
+  GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => { if (!destroyed) win.present(); return GLib.SOURCE_REMOVE })
 
   // Measure after first layout pass (bar realized but still invisible)
-  GLib.timeout_add(GLib.PRIORITY_DEFAULT, 220, () => { scheduleBarLayoutSync(0); return GLib.SOURCE_REMOVE })
+  GLib.timeout_add(GLib.PRIORITY_DEFAULT, 220, () => { if (!destroyed) scheduleBarLayoutSync(0); return GLib.SOURCE_REMOVE })
 
   // ── The monitor changed shape ──────────────────────────────────────────────
   //
@@ -2175,6 +2228,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // Show only after measurement+rebuild have had time to take effect
   // Skip if fullscreen is already detected by then (checkBarFullscreen runs in idle_add)
   GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+      if (destroyed) return GLib.SOURCE_REMOVE
       if (!barFullscreenMode) win.set_opacity(1)
       // First real declaration of the visible region. The realize-time stamp
       // already ran, but it rode a frame the bar spent invisible and measured a
@@ -2195,12 +2249,15 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
               Gtk4LayerShell.set_exclusive_zone(win, 0) // release top reservation
               // The app grid open over the window that just went fullscreen keeps
               // the surface on screen for itself (`liftForGrid`).
-              if (status.app_grid_open) liftForGrid(true)
+              if (status.app_grid_open && mine()) liftForGrid(true)
               else win.set_opacity(0)
               // An open island mode and an unfolded overflow go with the bar they
-              // live in.
-              status.island_mode = ""
-              status.bar_overflow_open = false
+              // live in — THIS bar: a fullscreen window here must not close a
+              // panel open on another monitor (A12).
+              if (mine()) {
+                  status.island_mode = ""
+                  status.bar_overflow_open = false
+              }
           } else if (!active) {
               liftForGrid(false)
               if (barOverlayActive) {
@@ -2233,7 +2290,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
       syncBarWindowButtons()
   }
 
-  compositor.connect("changed", checkBarFullscreen)
+  subs.connect(compositor, "changed", checkBarFullscreen)
   GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { checkBarFullscreen(); syncBarWindowButtons(); return GLib.SOURCE_REMOVE })
 
   // ── Bring the bar back in fullscreen: pointer to the top edge ──────────
@@ -2252,8 +2309,11 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // not undone by the next tick. The top edge is the FOCUSED monitor's top
   // (its y), not y = 0, so it works with a monitor stacked above another.
   let topEdgeArmed = true
-  GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
-      if (barFullscreenMode && !barOverlayActive) {
+  const topEdgePoll = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
+      // Only the focused monitor's bar answers the top edge (A12): every
+      // bar polling would toggle the overlay once per monitor.
+      if (barFullscreenMode && !barOverlayActive
+          && (compositor.focusedMonitor?.name ?? connector) === connector) {
           void compositor.cursorPosition().then((pos) => {
               if (!pos || !barFullscreenMode || barOverlayActive) return
               const topY = compositor.focusedMonitor?.y ?? 0
@@ -2286,10 +2346,10 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
               Gtk4LayerShell.set_layer(win, Gtk4LayerShell.Layer.TOP)
               if (barFullscreenMode) {
                   Gtk4LayerShell.set_exclusive_zone(win, 0)
-                  status.island_mode = ""
+                  if (mine()) status.island_mode = ""
                   // Back to hidden-for-fullscreen — the grid, if open, keeps the
                   // surface up for itself.
-                  if (status.app_grid_open) liftForGrid(true)
+                  if (status.app_grid_open && mine()) liftForGrid(true)
                   else win.set_opacity(0)
               } else {
                   Gtk4LayerShell.set_exclusive_zone(win, BAR_H) // restore top reservation
@@ -2312,8 +2372,8 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // `barModal` now holds for the overflow too (onBarGrabCleared / dismissOverlays).
   // The one thing that does NOT fold it is a panel of an unfolded widget — its
   // pill has to stay where the panel hangs from.
-  status.connect("notify::bar-overflow-open", () => {
-      const open = status.bar_overflow_open
+  subs.connect(status, "notify::bar-overflow-open", () => {
+      const open = overflowHere()
       rebuildBarWidgets()
       syncLeftBudget(open)
       syncOverlays()
@@ -2322,6 +2382,29 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
       } else {
           islandHost.reveal(true, () => updateInputRegion())
       }
+  })
+  // The panel moved to (or from) this monitor without any open state
+  // changing — a click on the other bar switching surfaces stamps the new
+  // target first, then the open notifies follow; this covers the stamp
+  // itself so visibility/grab/icon never lag a turn behind it.
+  subs.connect(status, "notify::panel-monitor", () => {
+      syncOverlays()
+      syncIslandModes()
+      rebuildBarWidgets()
+  })
+
+  // Unplug teardown (A12): the subscription bag drops itself on destroy;
+  // the timers, the focus grab and the region stamper's geometry watch are
+  // this window's own and go with it. One-shot construction timers check
+  // `destroyed` instead of being tracked.
+  win.connect("destroy", () => {
+      GLib.source_remove(topEdgePoll)
+      if (barLayoutSyncTimeout) GLib.source_remove(barLayoutSyncTimeout)
+      if (geometrySync) GLib.source_remove(geometrySync)
+      if (clockTimer) GLib.source_remove(clockTimer)
+      if (barGrabToken) { releaseFocusGrab(barGrabToken); barGrabToken = 0 }
+      visibleRegion.dispose()
+      tray.dispose()
   })
 
   ;(win as any).isBarOverlayActive = () => barOverlayActive

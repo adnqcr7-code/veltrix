@@ -117,7 +117,9 @@ export function createHyaloSettings(): CompositorSettings {
         },
 
         saveMonitors(monitors: ReadonlyMap<string, MonitorSetting>, vrr: number) {
-            const vrrCapable = new Set(hyalo.getOutputs().filter(o => o.vrr_supported).map(o => o.name))
+            const live = hyalo.getOutputs()
+            const vrrCapable = new Set(live.filter(o => o.vrr_supported).map(o => o.name))
+            const known = new Set(live.map(o => o.name))
             const outputs: Record<string, object> = {}
             for (const [name, m] of monitors) {
                 outputs[name] = {
@@ -125,7 +127,12 @@ export function createHyaloSettings(): CompositorSettings {
                     mode: m.mode ?? null,
                     scale: m.scale,
                     transform: TRANSFORM_NAMES[m.transform] ?? "normal",
-                    vrr: vrrCapable.has(name) ? hyaloVrr(vrr) : false,
+                    // An output Hyalo does not currently report (unplugged,
+                    // carried through a merge) keeps its preserved VRR:
+                    // writing false here clobbered it (A13). A known output
+                    // without VRR support still states false explicitly.
+                    // Position is likewise omitted — the patch preserves it.
+                    ...(known.has(name) ? { vrr: vrrCapable.has(name) ? hyaloVrr(vrr) : false } : {}),
                 }
             }
             patch("display", { outputs }, true)

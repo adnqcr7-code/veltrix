@@ -1,4 +1,5 @@
 import { runSettingsAction } from "../SettingsErrors"
+import { clearChildren } from "../../../common/dispose"
 import { widgetSettingsPage } from "../widgetSettings"
 import Gtk from "gi://Gtk?version=4.0"
 import { widgetCatalog, type WidgetCatalogEntry } from "../../../core/WidgetCatalog"
@@ -121,8 +122,7 @@ export default function WidgetsPage(nav: SettingsNav): Gtk.Widget {
         const next = JSON.stringify(all.map(w => [w.id, w.category, w.barOrder]))
         if (signature === next) return
         signature = next
-        let child = page.get_first_child()
-        while (child) { const following = child.get_next_sibling(); page.remove(child); child = following }
+        clearChildren(page)   // rebuilt per catalog change: dispose (A11)
         if (widgetCatalog().connected === false) {
             page.append(new Gtk.Label({ label: t("settings.page.load-error"), css_classes: ["settings-placeholder"] }))
             return
