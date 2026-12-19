@@ -133,10 +133,15 @@ export class ScaleRevealer extends Gtk.Widget implements GlassFormation {
     // updates its content without replaying the grow-in.
     setChild(next: Gtk.Widget) {
         if (next === this.child) return
-        this.child.unparent()
+        // The swapped-out child is discarded (banner replacement): dispose
+        // it, or its singleton subscriptions root it forever (A11). It is
+        // unparented first so run_dispose cannot take this revealer with it.
+        const old = this.child
+        old.unparent()
         this.child = next
         next.set_parent(this)
         this.queue_resize()
+        try { old.run_dispose() } catch { /* already disposed */ }
     }
 
     // Ease the measured height from `h0` (the predecessor's allocated height) to
@@ -620,9 +625,15 @@ export function attachGhostSwipeDismiss(target: Gtk.Widget, row: ScaleRevealer, 
 
     const dropGhost = () => {
         if (!ghost || !ghostLayer) return
-        ghostLayer.remove(ghost)
-        ghost.dismantle()
+        const g = ghost
         ghost = null
+        ghostLayer.remove(g)
+        g.dismantle()
+        // The ghost's snapshot picture goes with it (A11): dismantle only
+        // unparents the child, which then roots itself on any subscription.
+        const pic = g.child
+        try { pic?.run_dispose() } catch { /* already disposed */ }
+        try { g.run_dispose() } catch { /* already disposed */ }
     }
 
     // If the row vanishes mid-swipe (list rebuild on a new notification, panel
@@ -673,7 +684,11 @@ export function attachGhostSwipeDismiss(target: Gtk.Widget, row: ScaleRevealer, 
                 // cleanup handler above must not kill the fling mid-flight.
                 const g = ghost
                 ghost = null
-                g.swipeOut(dir * flingTo, () => { ghostLayer?.remove(g); g.dismantle() })
+                g.swipeOut(dir * flingTo, () => {
+                    ghostLayer?.remove(g); g.dismantle()
+                    try { g.child?.run_dispose() } catch { /* already disposed */ }
+                    try { g.run_dispose() } catch { /* already disposed */ }
+                })
             }
             row.collapseAway(opts.onDismiss)   // gap closes while the ghost flies
         },

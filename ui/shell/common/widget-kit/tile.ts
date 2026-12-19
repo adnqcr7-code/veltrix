@@ -29,6 +29,7 @@
 import Gtk from "gi://Gtk?version=4.0"
 import Gio from "gi://Gio"
 import { makeHSlider } from "../../../lib/veltrix-kit"
+import { bindWhileRealized } from "../../../lib/veltrix-kit/lifetime"
 import { ON_WHITE } from "../../../lib/veltrix-kit/platform/tokens"
 import { CCWidgetSpec, ContentBudget, WidgetSize } from "./contract"
 
@@ -62,10 +63,7 @@ export function makeIconTile(getIcon: () => Gio.FileIcon, subscribe?: SubscribeF
     })
     setIcon(icon, getIcon())
     box.append(icon)
-    if (subscribe) {
-        const dispose = subscribe(() => setIcon(icon, getIcon()))
-        box.connect("unrealize", dispose)
-    }
+    if (subscribe) bindWhileRealized(box, () => subscribe(() => setIcon(icon, getIcon())))
     return box
 }
 
@@ -90,10 +88,7 @@ export function makeRoundTile(
     setIcon(icon, getIcon())
     btn.set_child(icon)
     btn.connect("clicked", () => { onClick(); syncClasses() })
-    if (subscribe) {
-        const cleanup = subscribe(syncClasses)
-        btn.connect("unrealize", cleanup)
-    }
+    if (subscribe) bindWhileRealized(btn, () => { syncClasses(); return subscribe(syncClasses) })
     return btn
 }
 
@@ -253,10 +248,7 @@ export function makeCapsuleTile(
     budget?: ContentBudget,
 ): Gtk.Widget {
     const inner = makeCapsuleInner(getIcon, getTitle, getSubTitle, budget)
-    if (subscribe) {
-        const dispose = subscribe(inner.update)
-        inner.box.connect("unrealize", dispose)
-    }
+    if (subscribe) bindWhileRealized(inner.box, () => { inner.update(); return subscribe(inner.update) })
     return wrapCapsuleTile(inner.box)
 }
 
@@ -279,10 +271,7 @@ export function makeSplitCapsuleTile(
     inner.iconBox.append(iconBtn)
 
     iconBtn.connect("clicked", () => { onToggle(); inner.update() })
-    if (subscribe) {
-        const cleanup = subscribe(inner.update)
-        inner.box.connect("unrealize", cleanup)
-    }
+    if (subscribe) bindWhileRealized(inner.box, () => { inner.update(); return subscribe(inner.update) })
     return wrapCapsuleTile(inner.box)
 }
 
@@ -316,10 +305,7 @@ function makeButtonCapsuleTile(
     }
 
     btn.connect("clicked", () => { onClick(); update() })
-    if (subscribe) {
-        const cleanup = subscribe(update)
-        btn.connect("unrealize", cleanup)
-    }
+    if (subscribe) bindWhileRealized(btn, () => { update(); return subscribe(update) })
     update()
     return btn
 }

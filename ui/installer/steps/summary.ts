@@ -21,6 +21,8 @@ import { countryName } from "../../lib/locale-names"
 import { getAnswers, type ManualPartitionMount } from "../lib/answers"
 import { getLiveDefaults } from "../lib/plan"
 import { espMount } from "../lib/disk-config"
+import { manualProblems } from "../lib/manual-problems"
+import { isUefi } from "../lib/firmware"
 import { readBaseConfig, basePackages, type BaseConfig } from "../lib/base-config"
 import { getNvidiaDriverPackages } from "../lib/graphics"
 import { heading, prose, formatSize } from "./common"
@@ -70,6 +72,7 @@ export function eraseSentence(): string {
     const d = disk.disk
     return t("summaryEraseDiskPrefix")
       + `${d.model || d.name} · ${formatSize(d.size)} · ${d.path}`
+      + (d.serial ? ` · ${d.serial}` : "")
   }
   if (disk?.mode === "manual") {
     const formatted = disk.mounts.filter(m => m.format)
@@ -93,7 +96,7 @@ function pick(config: BaseConfig, path: string[]): unknown {
   return node
 }
 
-export function SummaryStep(): Step {
+export function SummaryStep(blockers: () => string[] = () => []): Step {
   // Read once, at construction: it is a file on the medium, and the page is
   // rebuilt on every language change.
   const base = readBaseConfig()
@@ -103,8 +106,16 @@ export function SummaryStep(): Step {
     title: () => t("summaryTitle"),
     nextLabel: () => t("installNow"),
     ready: () => {
+      // ⚠️ Every earlier step, re-asked NOW — not "disk and account are
+      // non-null", which is all this used to check. An answer given
+      // validly can be invalidated afterwards (back to Disk, untick
+      // Format on `/`), and the sidebar could then carry it here with
+      // Install lit. `blockers` is the window asking each earlier step's
+      // own ready() — the same instances the person answered, because a
+      // fresh WelcomeStep() would not know the network verdict.
       const answers = getAnswers()
-      return answers.disk !== null && answers.account !== null
+      return blockers().length === 0
+        && answers.disk !== null && answers.account !== null
     },
 
     /**
@@ -146,6 +157,13 @@ export function SummaryStep(): Step {
       eraseLabel.add_css_class("installer-erase")
       box.append(headLabel)
       box.append(eraseLabel)
+      // Why Install is dark, when it is — on THIS page, where the person
+      // is standing, not as a refusal after they press it. Names the
+      // unfinished steps and, for a manual layout, the exact problems
+      // the disk page would print.
+      const notReadyLabel = prose("", "installer-prose--warning")
+      notReadyLabel.visible = false
+      box.append(notReadyLabel)
 
       const chosen = VeltrixList(t("summaryChosen"))
       const decided = VeltrixList(t("summaryDecided"))
@@ -177,6 +195,16 @@ export function SummaryStep(): Step {
         // ── What is about to be destroyed ────────────────────────────────────
         eraseLabel.label = eraseSentence()
 
+        const blocked = blockers()
+        const problems = disk?.mode === "manual"
+          ? manualProblems(disk.mounts, isUefi()).map(p => p.message)
+          : []
+        notReadyLabel.visible = blocked.length > 0 || problems.length > 0
+        notReadyLabel.label = [
+          ...(blocked.length > 0 ? [t("summaryNotReady") + blocked.join(", ")] : []),
+          ...problems,
+        ].join("\n")
+
         // ── What the person answered ─────────────────────────────────────────
         if (disk) {
           chosen.listBox.append(VeltrixRow(
@@ -188,7 +216,11 @@ export function SummaryStep(): Step {
             const d = disk.disk
             chosen.listBox.append(VeltrixRow(
               t("summaryDisk"),
-              `${d.model || d.name} · ${formatSize(d.size)} · ${d.path}${d.rm ? ` · ${t("diskRemovable")}` : ""}`,
+              `${d.model || d.name} · ${formatSize(d.size)} · ${d.path}${d.rm ? ` · ${t("diskRemovable")}` : ""}`
+              + (d.serial ? `\n${d.serial}` : "")
+              + (d.existing && d.existing.length > 0
+                ? `\n${t("diskExistingContents")}${d.existing.join(" · ")}`
+                : ""),
             ))
             chosen.listBox.append(VeltrixRow(
               t("summaryEncryption"),

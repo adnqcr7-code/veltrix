@@ -10,7 +10,7 @@ set -u
 k=$(uname -r)
 pkg="linux-modules-extra-$k"
 if ! sudo modprobe vkms 2>/dev/null; then
-    sudo timeout 240 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update -qq || true
+    scripts/ci/apt.sh update || true
     if ! apt-cache show "$pkg" >/dev/null 2>&1; then
         echo "::error::this runner's kernel $k has no vkms, and the archive has no $pkg: the runner image, not the change — a re-run lands on another runner"
         exit 1

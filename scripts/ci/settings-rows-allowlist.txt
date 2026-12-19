@@ -5,7 +5,8 @@
 #   exempt-pages:<count>          # non-declarative pages in manifest (#341 P3)
 #
 # Every declarative setting row in Settings pages has now been migrated to settingRow() (S3b).
-# Only legitimate per-object switches and non-declarative exempt pages remain below.
+# Only legitimate per-object switches and non-declarative exempt pages remain below,
+# plus the one justified toggleRow exception at the bottom.
 
 # Non-declarative exempt pages (#341 P3) — can only shrink, never grow.
 exempt-pages:8 # network, bluetooth, display, audio, widgets, apps, users, about
@@ -16,4 +17,12 @@ Bluetooth.tsx:gtk-switch:1 # adapter power toggle
 Network.tsx:gtk-switch:2 # wifi adapter toggle, ethernet switch
 Users.tsx:gtk-switch:2 # user admin toggles (create dialog + user edit row)
 Widgets.tsx:gtk-switch:1 # per-widget placement toggle
+
+# Justified toggleRow exception (2026-12-19): About is an exempt info page and
+# this switch is backed by core/PackageUpdates' own defineSettings store, not a
+# registered ConfigEntry; flipping it also refreshes the package count, a side
+# effect settingRow() cannot carry. Migrating means registering the key in
+# config-entries.ts (exposing it on the agent config surface) + a manifest
+# entry — do that as a product decision, then delete this line.
+About.tsx:settings.about.packages.toggle # package-update counting toggle, see About.tsx
 

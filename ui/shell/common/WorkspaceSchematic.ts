@@ -6,6 +6,7 @@ import compositor, { bareAddr, type ClientGeometry } from "../core/CompositorSta
 import { captureWindow } from "../core/WindowCapture"
 import Wallpaper from "../core/WallpaperManager"
 import { makeCoverFit } from "./DrawingUtils"
+import { disposeWidget } from "./dispose"
 import { safeDisconnect } from "../core/signals"
 import { RADIUS } from "../../lib/veltrix-kit/platform/tokens"
 import { makeWindowThumbnail, type WindowThumbnail } from "./WindowThumbnail"
@@ -339,7 +340,7 @@ export function createSchematicMap(wsId: number, initialWidth: number, options: 
         winWidgets.forEach((_: any, addr: string) => {
             if (!activeAddresses.has(addr)) {
                 const w = winWidgets.get(addr)
-                if (w) iconFixed.remove(w.box)
+                if (w) disposeWidget(w.box)   // discarded tile: dispose (A11)
                 winWidgets.delete(addr)
                 captured.delete(addr)
             }

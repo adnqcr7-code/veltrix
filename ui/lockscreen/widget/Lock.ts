@@ -99,7 +99,17 @@ function buildWindow(onUnlock: () => void): Gtk.ApplicationWindow {
   // not expose — so holding it makes the final cut a change of what is ON the
   // wallpaper rather than a change of everything. See ui/lib/entrance.ts for what
   // to revisit if per-surface wallpapers ever ship.
-  exitTargets.push(clockWidget, lockCard, powerBar)
+  const targets = [clockWidget, lockCard, powerBar]
+  exitTargets.push(...targets)
+  // A monitor can leave while locked (hotplug), and its window is destroyed
+  // with it. Its fade targets must leave too, or the unlock exit animates
+  // widgets that no longer exist.
+  win.connect("destroy", () => {
+    for (const target of targets) {
+      const i = exitTargets.indexOf(target)
+      if (i !== -1) exitTargets.splice(i, 1)
+    }
+  })
 
   win.set_child(overlay)
   return win
@@ -112,12 +122,29 @@ export function Lock(lockInstance: any, monitor: Gdk.Monitor) {
   return win
 }
 
-// OVERLAY layer fallback
+/**
+ * OVERLAY layer fallback — one monitor's cover, or a thrown error.
+ *
+ * ⚠️ There is deliberately NO fullscreen fallback under this. The old code
+ * caught a layer-shell failure and called `win.fullscreen()`: a regular
+ * toplevel, on whichever monitor the compositor chose, with no keyboard
+ * grab — while the caller carried on as if that monitor were locked. In
+ * fallback mode this layer IS the lock (no session-lock primer behind
+ * it), so a cover that is not an anchored OVERLAY surface with exclusive
+ * keyboard is not a cover. Throwing lets the caller retry loudly and
+ * keep every monitor it CAN cover covered (app.ts); presenting a
+ * best-effort window would report success over an exposed session.
+ */
 export function LockOverlay(monitor: Gdk.Monitor) {
+  if (!Gtk4LayerShell.is_supported()) {
+    throw new Error("zwlr_layer_shell_v1 not supported by this compositor")
+  }
   const win = buildWindow(() => app.quit())
-
   try {
     Gtk4LayerShell.init_for_window(win)
+    if (!Gtk4LayerShell.is_layer_window(win)) {
+      throw new Error("window did not become a layer surface")
+    }
     Gtk4LayerShell.set_namespace(win, "veltrix-lock")
     Gtk4LayerShell.set_monitor(win, monitor)
     Gtk4LayerShell.set_layer(win, Gtk4LayerShell.Layer.OVERLAY)
@@ -126,11 +153,24 @@ export function LockOverlay(monitor: Gdk.Monitor) {
     Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.LEFT, true)
     Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.RIGHT, true)
     Gtk4LayerShell.set_exclusive_zone(win, -1)
+    // The keyboard grab the fallback can have: EXCLUSIVE on the OVERLAY
+    // layer is wlr-layer-shell's "this surface takes the keyboard", the
+    // closest the protocol gets to session-lock's forced focus. Verified
+    // by reading it back — a mode that did not stick is a failed cover,
+    // not a detail.
     Gtk4LayerShell.set_keyboard_mode(win, Gtk4LayerShell.KeyboardMode.EXCLUSIVE)
+    if (Gtk4LayerShell.get_keyboard_mode(win) !== Gtk4LayerShell.KeyboardMode.EXCLUSIVE) {
+      throw new Error("exclusive keyboard mode did not stick")
+    }
   } catch (e) {
-    console.error("[Lock] LayerShell failed:", e)
-    win.fullscreen()
+    try { win.destroy() } catch { /* never presented */ }
+    throw e
   }
+
+  // A close request is not an unlock. Only authentication ends this
+  // window (requestUnlock → app.quit); anything else asking — a
+  // compositor close, a stray keybind that reached it — is refused.
+  win.connect("close-request", () => true)
 
   win.present()
   return win

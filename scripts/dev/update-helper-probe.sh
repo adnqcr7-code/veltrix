@@ -8,13 +8,17 @@
 # a local fake GitHub. Nothing leaves the machine.
 #
 # Part B (root only, skipped otherwise): the helper CLI end to end as
-# root with a throwaway fixture user (useradd/userdel, trap-cleaned) —
-# no staged release, tampered tarball, genuine tarball without pins,
-# genuine tarball with wrong pins, genuine tarball with right pins but
-# no apps choice, and genuine tarball with everything present (which
-# must reach bootstrap and fail closed there: no pacman on this VM).
-# It creates /usr/share/veltrix/pins-pacman and /etc/veltrix/apps.json
-# for the test and restores whatever was there before (backup + trap).
+# root with the nobody user and a fixture home — no staged release,
+# tampered tarball, genuine tarball without pins, genuine tarball with
+# wrong pins, genuine tarball with right pins but no apps choice,
+# genuine tarball with everything present (which must reach bootstrap
+# and fail closed there: no pacman on this VM), kind/filename mismatch,
+# and a pre-planted status.json symlink. Pins/apps/root-staging/system
+# tree all point into the temp dir via the helper's test overrides
+# (ignored under pkexec): nothing touches real system paths, and no
+# throwaway user is created. The pins value is computed by extracting
+# install.sh's marked deps block and running it directly — independent
+# of the helper's own function, so a drift between them fails here (A3).
 # Exit 0 = all pass (or all non-skipped pass).
 #
 # Usage: ./scripts/dev/update-helper-probe.sh
@@ -24,16 +28,13 @@ HELPER="$REPO/bin/veltrix-update-helper"
 PY="$(command -v python3)"
 T="$(mktemp -d /tmp/veltrix-helper-probe.XXXXXX)"
 SERVER_PID=""
-FIXTURE_USER=""
-PINS_BACKUP=""
-PINS_EXISTED=0
-APPS_BACKUP=""
-APPS_EXISTED=0
 trap 'kill "$SERVER_PID" 2>/dev/null || true
-      [ -n "$FIXTURE_USER" ] && userdel -r "$FIXTURE_USER" 2>/dev/null || true
-      if [ "$PINS_EXISTED" = 1 ]; then mv -f "$PINS_BACKUP" /usr/share/veltrix/pins-pacman 2>/dev/null || true; else rm -f /usr/share/veltrix/pins-pacman; fi
-      if [ "$APPS_EXISTED" = 1 ]; then mv -f "$APPS_BACKUP" /etc/veltrix/apps.json 2>/dev/null || true; else rm -f /etc/veltrix/apps.json; fi
       rm -rf "$T"' EXIT
+# Test overrides (ignored under pkexec): temp pins/apps/staging/system.
+export VELTRIX_UPDATE_ROOT_STAGING="$T/root-staging"
+export VELTRIX_UPDATE_PINS_FILE="$T/pins-pacman"
+export VELTRIX_UPDATE_APPS_FILE="$T/apps.json"
+export VELTRIX_UPDATE_SYSTEM_TREE="$T/no-system-tree"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
@@ -41,7 +42,8 @@ pass() { echo "ok: $*"; }
 # ── Fixture tree (a minimal 1.1 release: real PKGBUILD + real bootstrap) ─────
 mkdir -p "$T/tree/veltrix-1.1/packaging/veltrix" "$T/files"
 printf '1.1\n' > "$T/tree/veltrix-1.1/VERSION"
-printf '#!/bin/bash\necho "INSTALL.SH RAN" >&2\nexit 99\n' > "$T/tree/veltrix-1.1/install.sh"
+# The REAL install.sh: the deps gate extracts its marked canonical block.
+cp "$REPO/install.sh" "$T/tree/veltrix-1.1/install.sh"
 chmod +x "$T/tree/veltrix-1.1/install.sh"
 cp "$REPO/bootstrap.sh" "$T/tree/veltrix-1.1/bootstrap.sh"
 cp "$REPO/packaging/veltrix/PKGBUILD" "$T/tree/veltrix-1.1/packaging/veltrix/PKGBUILD"
@@ -109,7 +111,7 @@ cat > "$T/helper_test.py" <<'PY'
 import json, os, shutil, sys, tarfile
 from importlib.machinery import SourceFileLoader
 H = SourceFileLoader("helper", sys.argv[1]).load_module()
-T, files, full_sha, full_size = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
+T, files, full_sha, full_size, REPO = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), sys.argv[6]
 fails = []
 def check(name, cond):
     print(("ok: " if cond else "FAIL: ") + name)
@@ -173,10 +175,11 @@ tree = os.path.join(T, "tree", "veltrix-1.1")
 sha = H.deps_sha_of_tree(tree)
 check("deps_sha_of_tree returns a sha256", bool(H.SHA256_RE.match(sha)))
 # check_deps: matching pins pass, wrong pins and missing pins go terminal.
-H.PINS_FILE = os.path.join(T, "pins")
+os.environ["VELTRIX_UPDATE_PINS_FILE"] = os.path.join(T, "pins")
+H.PINS_FILE = os.environ["VELTRIX_UPDATE_PINS_FILE"]
 with open(H.PINS_FILE, "w") as f:
     f.write(sha + "\n")
-H.SYSTEM_TREE = os.path.join(T, "no-such-tree")
+os.environ["VELTRIX_UPDATE_SYSTEM_TREE"] = os.path.join(T, "no-such-tree")
 caller2 = H.Caller.__new__(H.Caller)
 caller2.uid, caller2.name, caller2.home, caller2.gid = 1000, "fake", os.path.join(T, "home"), 1000
 try:
@@ -247,44 +250,188 @@ try:
 except H.HelperError:
     check("extract_staged refuses a wrong top dir", True)
 
+# A4: kind/filename/version must match exactly.
+expect_reject("rejects kind=full with a delta filename",
+              dict(good, filename="veltrix-1.1-delta-from-1.0.tar.gz"))
+expect_reject("rejects kind=delta with a full filename",
+              dict(good, kind="delta"))
+staged(dict(good, kind="delta",
+            filename="veltrix-1.1-delta-from-0.9.tar.gz"), good_bytes,
+       tarball_name="veltrix-1.1-delta-from-0.9.tar.gz")
+try:
+    H.read_staged_release(caller, current="1.0")
+    check("rejects delta-from a different installed version", False)
+except H.HelperError:
+    check("rejects delta-from a different installed version", True)
+
+# A3: deps sha equality, helper vs install.sh's own block run directly
+# on the REAL tree (independent extraction here in the probe).
+import subprocess
+block = []
+inside = False
+for line in open(os.path.join(REPO, "install.sh"), encoding="utf-8"):
+    if line.strip() == "# VELTRIX-DEPS-SHA-BEGIN":
+        inside = True
+    if inside:
+        block.append(line)
+    if line.strip() == "# VELTRIX-DEPS-SHA-END":
+        break
+proc = subprocess.run(["bash", "-c", "".join(block) + "\nprintf '%s' \"$DEPS_LIST_SHA\""],
+                      env=dict(os.environ, REPO_DIR=REPO),
+                      capture_output=True, text=True, timeout=60)
+check("install.sh deps block runs standalone", proc.returncode == 0)
+check("helper deps sha == install.sh deps sha on the real tree",
+      proc.stdout.strip() == H.deps_sha_of_tree(REPO))
+check("fixture tree deps sha == real tree deps sha",
+      H.deps_sha_of_tree(tree) == H.deps_sha_of_tree(REPO))
+
+# A1: pre-planted symlinks at status.json / apply.log / .release must
+# never be written through by root.
+victim = os.path.join(T, "victim.txt")
+with open(victim, "w") as f:
+    f.write("victim-original\n")
+os.makedirs(caller.update_dir, exist_ok=True)
+for name in ("status.json", "apply.log"):
+    path = os.path.join(caller.update_dir, name)
+    if os.path.lexists(path):
+        os.unlink(path)
+    os.symlink(victim, path)
+H.write_status(caller, "failed", reason="probe")
+check("status.json symlink replaced, victim untouched",
+      not os.path.islink(os.path.join(caller.update_dir, "status.json"))
+      and open(victim).read() == "victim-original\n")
+H.log_line(caller, "probe log line")
+check("apply.log symlink not written through",
+      open(victim).read() == "victim-original\n")
+os.makedirs(caller.config_dir, exist_ok=True)
+rel_link = os.path.join(caller.config_dir, ".release")
+if os.path.lexists(rel_link):
+    os.unlink(rel_link)
+os.symlink(victim, rel_link)
+H._atomic_write_user_file(caller, [".config", "veltrix"], ".release", b"1.1\n")
+check(".release symlink replaced, victim untouched",
+      not os.path.islink(rel_link)
+      and open(victim).read() == "victim-original\n")
+
+# A1: tarball members escaping the extract dir are refused.
+import io
+def make_tar(path, members):
+    with tarfile.open(path, "w:gz") as tf:
+        for name, data, link in members:
+            info = tarfile.TarInfo(name)
+            if link is not None:
+                info.type = tarfile.SYMTYPE
+                info.linkname = link
+                tf.addfile(info)
+            else:
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+base_members = [("veltrix-1.1/install.sh", b"#!/bin/bash\n", None),
+                ("veltrix-1.1/VERSION", b"1.1\n", None),
+                ("veltrix-1.1/bootstrap.sh", b"#!/bin/bash\n", None)]
+make_tar(os.path.join(T, "escape.tar.gz"),
+         base_members + [("veltrix-1.1/evil", None, "/etc/passwd")])
+staged(good, open(os.path.join(T, "escape.tar.gz"), "rb").read())
+try:
+    H.extract_staged(caller, dict(good, path=os.path.join(caller.staged_dir, "veltrix-1.1.tar.gz")), os.path.join(T, "extract-escape"))
+    check("extract refuses absolute symlink member", False)
+except H.HelperError:
+    check("extract refuses absolute symlink member", True)
+make_tar(os.path.join(T, "traversal.tar.gz"),
+         base_members + [("../evil.txt", b"x", None)])
+staged(good, open(os.path.join(T, "traversal.tar.gz"), "rb").read())
+try:
+    H.extract_staged(caller, dict(good, path=os.path.join(caller.staged_dir, "veltrix-1.1.tar.gz")), os.path.join(T, "extract-traversal"))
+    check("extract refuses .. traversal member", False)
+except H.HelperError:
+    check("extract refuses .. traversal member", True)
+
+# A1: root staging is 0700 and a symlinked base is refused.
+staging = H._ensure_root_staging()
+check("root staging apply dir is 0700",
+      (os.stat(staging).st_mode & 0o777) == 0o700)
+shutil.rmtree(staging, ignore_errors=True)
+link_base = os.path.join(T, "staging-link")
+os.symlink(T, link_base)
+os.environ["VELTRIX_UPDATE_ROOT_STAGING"] = link_base
+try:
+    H._ensure_root_staging()
+    check("symlinked root staging base refused", False)
+except H.HelperError:
+    check("symlinked root staging base refused", True)
+os.environ["VELTRIX_UPDATE_ROOT_STAGING"] = os.path.join(T, "root-staging")
+
+# Delta candidate construction in root staging (A1/A4): registered tree
+# copy is symlink-safe, delta applies, MANIFEST proves the result.
+reg = os.path.join(T, "regtree")
+os.makedirs(os.path.join(reg, "sub"), exist_ok=True)
+for rel, data in [("VERSION", "1.0\n"), ("install.sh", "#!/bin/bash\n"),
+                  ("bootstrap.sh", "#!/bin/bash\n"), ("keep.txt", "keep\n"),
+                  ("changed.txt", "old\n"), ("removed.txt", "gone\n"),
+                  ("sub/file.txt", "sub\n")]:
+    with open(os.path.join(reg, rel), "w") as f:
+        f.write(data)
+os.symlink("/etc/passwd", os.path.join(reg, "evil-link"))
+delta_top = os.path.join(T, "delta-extract", "veltrix-1.1")
+os.makedirs(delta_top, exist_ok=True)
+new_files = {"VERSION": "1.1\n", "install.sh": "#!/bin/bash\n",
+             "bootstrap.sh": "#!/bin/bash\n", "keep.txt": "keep\n",
+             "changed.txt": "new\n", "added.txt": "added\n",
+             "sub/file.txt": "sub\n"}
+for rel in ("VERSION", "changed.txt", "added.txt"):
+    with open(os.path.join(delta_top, rel), "w") as f:
+        f.write(new_files[rel])
+import hashlib as _hl
+with open(os.path.join(T, "delta-extract", "MANIFEST"), "w") as f:
+    for rel in sorted(new_files):
+        f.write("%s  %s\n" % (_hl.sha256(new_files[rel].encode()).hexdigest(), rel))
+with open(os.path.join(T, "delta-extract", "DELETED"), "w") as f:
+    f.write("removed.txt\n")
+cand = H._build_delta_candidate(reg, os.path.join(T, "delta-extract"),
+                                delta_top, os.path.join(T, "root-cand"))
+check("delta candidate has new content",
+      open(os.path.join(cand, "changed.txt")).read() == "new\n"
+      and open(os.path.join(cand, "VERSION")).read() == "1.1\n")
+check("delta candidate dropped DELETED + kept unchanged",
+      not os.path.exists(os.path.join(cand, "removed.txt"))
+      and open(os.path.join(cand, "keep.txt")).read() == "keep\n")
+check("delta candidate did not copy escaping symlink",
+      not os.path.lexists(os.path.join(cand, "evil-link")))
+# Tampered MANIFEST must fail candidate construction.
+with open(os.path.join(T, "delta-extract", "MANIFEST"), "a") as f:
+    f.write("%s  ghost.txt\n" % ("0" * 64))
+try:
+    H._build_delta_candidate(reg, os.path.join(T, "delta-extract"),
+                             delta_top, os.path.join(T, "root-cand2"))
+    check("tampered delta MANIFEST refused in candidate", False)
+except H.HelperError:
+    check("tampered delta MANIFEST refused in candidate", True)
+
 print("helper in-process: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)
 PY
-"$PY" "$T/helper_test.py" "$HELPER" "$T" "$T/files" "$FULL_SHA" "$FULL_SIZE" || fail "in-process validation failed"
+"$PY" "$T/helper_test.py" "$HELPER" "$T" "$T/files" "$FULL_SHA" "$FULL_SIZE" "$REPO" || fail "in-process validation failed"
 pass "Part A: validation, staged-release, deps, GitHub verification, layout"
 
 # ── Part B: CLI end to end (root only) ────────────────────────────────────────
 if [ "$(id -u)" != 0 ]; then
-    echo "SKIP: Part B needs root (fixture user + system pins file)"
+    echo "SKIP: Part B needs root (helper CLI + runuser as nobody)"
     echo "update-helper-probe: ALL PASS (Part B skipped, not root)"
     exit 0
 fi
-command -v useradd >/dev/null 2>&1 || { echo "SKIP: Part B needs useradd"; echo "update-helper-probe: ALL PASS (Part B skipped, no useradd)"; exit 0; }
+command -v runuser >/dev/null 2>&1 || { echo "SKIP: Part B needs runuser"; echo "update-helper-probe: ALL PASS (Part B skipped, no runuser)"; exit 0; }
+chmod 755 "$T"  # nobody must traverse the fixture dir
 
-# Back up the system files the probe will touch, then restore them in the trap.
-if [ -f /usr/share/veltrix/pins-pacman ]; then
-    PINS_BACKUP="$T/pins.bak"; PINS_EXISTED=1
-    cp /usr/share/veltrix/pins-pacman "$PINS_BACKUP"
-    rm -f /usr/share/veltrix/pins-pacman
-fi
-if [ -f /etc/veltrix/apps.json ]; then
-    APPS_BACKUP="$T/apps.bak"; APPS_EXISTED=1
-    cp /etc/veltrix/apps.json "$APPS_BACKUP"
-    rm -f /etc/veltrix/apps.json
-fi
-
-FIXTURE_USER="veltrix-probe-$$"
-useradd -m -d "$T/userhome" -s /bin/bash "$FIXTURE_USER" || fail "useradd failed"
-FIXTURE_UID="$(id -u "$FIXTURE_USER")"
 UHOME="$T/userhome"
-mkdir -p "$UHOME/.config/veltrix" "$UHOME/.local/share/veltrix-update/staged"
+REG="$UHOME/Downloads/veltrix-install/veltrix-1.0"
+mkdir -p "$UHOME/.config/veltrix" "$UHOME/.local/share/veltrix-update/staged" "$REG"
 printf '1.0\n' > "$UHOME/.config/veltrix/.release"
-mkdir -p "$T/regtree"
-printf '1.0\n' > "$T/regtree/VERSION"
-printf '#!/bin/bash\nexit 0\n' > "$T/regtree/install.sh"
-printf '%s\n' "$T/regtree" > "$UHOME/.config/veltrix/.dev"
-chown -R "$FIXTURE_USER:$FIXTURE_USER" "$UHOME" "$T/regtree"
-export VELTRIX_UPDATE_TEST_UID="$FIXTURE_UID"
+printf '1.0\n' > "$REG/VERSION"
+printf '#!/bin/bash\nexit 0\n' > "$REG/install.sh"
+printf '%s\n' "$REG" > "$UHOME/.config/veltrix/.dev"
+chown -R nobody:nogroup "$UHOME"
+export VELTRIX_UPDATE_TEST_UID="$(id -u nobody)"
+export VELTRIX_UPDATE_TEST_HOME="$UHOME"
 
 run_helper() { "$PY" "$HELPER" apply 2>"$T/helper.err"; echo "$?" > "$T/helper.rc"; cat "$T/helper.err"; }
 helper_status() { "$PY" -c "import json; print(json.load(open('$UHOME/.local/share/veltrix-update/status.json'))['state'])" 2>/dev/null || echo "no-status"; }
@@ -295,9 +442,16 @@ stage_good() {
 {"version": "1.1", "kind": "full", "filename": "veltrix-1.1.tar.gz", "sha256": "$FULL_SHA", "size": $FULL_SIZE, "downloaded_at": "2026-11-15T00:00:00Z"}
 JSON
     chmod 644 "$UHOME/.local/share/veltrix-update/staged/veltrix-1.1.tar.gz" "$UHOME/.local/share/veltrix-update/staged/release.json"
-    chown -R "$FIXTURE_USER:$FIXTURE_USER" "$UHOME/.local/share/veltrix-update"
+    chown -R nobody:nogroup "$UHOME/.local/share/veltrix-update"
 }
 clear_staged() { rm -f "$UHOME/.local/share/veltrix-update/staged/"*; }
+
+# Pins via install.sh's own marked block, run directly (A3 independence).
+pins_via_install_sh() {
+    REPO_DIR="$T/tree/veltrix-1.1" bash -c '
+        source <(sed -n "/VELTRIX-DEPS-SHA-BEGIN/,/VELTRIX-DEPS-SHA-END/p" "$1")
+        printf "%s" "$DEPS_LIST_SHA"' _ "$REPO/install.sh"
+}
 
 # ── B1. No staged release → exit 1 ────────────────────────────────────────────
 clear_staged
@@ -308,8 +462,6 @@ pass "B1: no staged release → exit 1"
 
 # ── B2. Tampered tarball → exit 1, hash mismatch, nothing touched ─────────────
 stage_good
-# Flip one byte in the middle of the tarball, keeping the size identical,
-# so the refusal comes from the SHA-256 check, not the size check.
 "$PY" - "$UHOME/.local/share/veltrix-update/staged/veltrix-1.1.tar.gz" <<'PY'
 import sys
 p = sys.argv[1]
@@ -327,10 +479,9 @@ echo "$OUT" | grep -q "MISMATCH" || fail "B2 wrong reason: $OUT"
 pass "B2: tampered tarball → exit 1, SHA-256 mismatch, nothing touched"
 
 # ── B3. Genuine tarball, no pins file → exit 2 (needs-interactive) ────────────
-# (apps.json present, so the pins gate is the one that fires.)
 stage_good
-mkdir -p /etc/veltrix
-printf '{}\n' > /etc/veltrix/apps.json
+printf '{}\n' > "$VELTRIX_UPDATE_APPS_FILE"
+rm -f "$VELTRIX_UPDATE_PINS_FILE"
 OUT="$(run_helper)"; RC="$(cat "$T/helper.rc")"
 [ "$RC" = 2 ] || fail "B3 expected exit 2, got $RC: $OUT"
 echo "$OUT" | grep -q "pins" || fail "B3 wrong reason: $OUT"
@@ -338,46 +489,63 @@ echo "$OUT" | grep -q "pins" || fail "B3 wrong reason: $OUT"
 pass "B3: genuine tarball, no pins file → exit 2 needs-interactive"
 
 # ── B4. Wrong pins → exit 2 ───────────────────────────────────────────────────
-mkdir -p /usr/share/veltrix
-printf '%s\n' "$(printf '0%.0s' {1..64})" > /usr/share/veltrix/pins-pacman
+printf '%s\n' "$(printf '0%.0s' {1..64})" > "$VELTRIX_UPDATE_PINS_FILE"
 OUT="$(run_helper)"; RC="$(cat "$T/helper.rc")"
 [ "$RC" = 2 ] || fail "B4 expected exit 2, got $RC: $OUT"
 echo "$OUT" | grep -q "system packages" || fail "B4 wrong reason: $OUT"
 pass "B4: wrong pins → exit 2 needs-interactive"
 
-# ── B5. Right pins, no apps choice → exit 2 ───────────────────────────────────
-# The pins value must be what the helper itself computes from the staged
-# tree's PKGBUILD — ask the helper's own function, so a drift between the
-# two would fail here instead of passing silently.
-DEPS_SHA="$("$PY" - "$HELPER" "$T/tree/veltrix-1.1" <<'PY'
-import sys
-from importlib.machinery import SourceFileLoader
-H = SourceFileLoader("helper", sys.argv[1]).load_module()
-print(H.deps_sha_of_tree(sys.argv[2]))
-PY
-)"
-[ -n "$DEPS_SHA" ] || fail "B5 could not compute the deps sha"
-printf '%s\n' "$DEPS_SHA" > /usr/share/veltrix/pins-pacman
-rm -f /etc/veltrix/apps.json  # B5 isolates the apps gate: pins pass, choice missing
+# ── B5. Right pins (via install.sh), no apps choice → exit 2 ─────────────────
+DEPS_SHA="$(pins_via_install_sh)"
+[ -n "$DEPS_SHA" ] || fail "B5 could not compute the deps sha via install.sh"
+printf '%s\n' "$DEPS_SHA" > "$VELTRIX_UPDATE_PINS_FILE"
+rm -f "$VELTRIX_UPDATE_APPS_FILE"
 OUT="$(run_helper)"; RC="$(cat "$T/helper.rc")"
 [ "$RC" = 2 ] || fail "B5 expected exit 2, got $RC: $OUT"
 echo "$OUT" | grep -q "apps choice" || fail "B5 wrong reason: $OUT"
-pass "B5: right pins, no apps choice → exit 2 needs-interactive"
+pass "B5: right pins (install.sh method), no apps choice → exit 2"
 
 # ── B6. Everything present → reaches bootstrap, fails closed (no pacman) ──────
-mkdir -p /etc/veltrix
-printf '{}\n' > /etc/veltrix/apps.json
+printf '{}\n' > "$VELTRIX_UPDATE_APPS_FILE"
 OUT="$(run_helper)"; RC="$(cat "$T/helper.rc")"
 [ "$RC" = 1 ] || fail "B6 expected exit 1, got $RC: $OUT"
 echo "$OUT" | grep -q "bootstrap" || fail "B6 wrong reason: $OUT"
 [ "$(helper_status)" = "failed" ] || fail "B6 status is not failed: $(helper_status)"
 [ "$(cat "$UHOME/.config/veltrix/.release")" = "1.0" ] || fail "B6 touched .release"
-pass "B6: everything present → reaches bootstrap, fails closed (no pacman here)"
+[ "$(cat "$REG/VERSION")" = "1.0" ] || fail "B6 touched the registered tree"
+# Root staging cleaned up after the failed apply.
+[ -z "$(ls -A "$VELTRIX_UPDATE_ROOT_STAGING" 2>/dev/null)" ] || fail "B6 left root staging behind"
+pass "B6: everything present → reaches bootstrap, fails closed, staging cleaned"
 
 # ── B7. Direct run without PKEXEC_UID and without the test override → exit 1 ──
-unset VELTRIX_UPDATE_TEST_UID
+unset VELTRIX_UPDATE_TEST_UID VELTRIX_UPDATE_TEST_HOME
 if "$PY" "$HELPER" apply >/dev/null 2>"$T/no-uid.err"; then fail "B7 succeeded without a caller"; fi
 grep -q "PKEXEC_UID" "$T/no-uid.err" || fail "B7 wrong reason: $(cat "$T/no-uid.err")"
 pass "B7: no PKEXEC_UID and no test override → refuses"
+export VELTRIX_UPDATE_TEST_UID="$(id -u nobody)"
+export VELTRIX_UPDATE_TEST_HOME="$UHOME"
+
+# ── B8. Kind/filename mismatch → exit 1 before anything else ─────────────────
+cp "$T/files/veltrix-1.1.tar.gz" "$UHOME/.local/share/veltrix-update/staged/veltrix-1.1-delta-from-1.0.tar.gz"
+cat > "$UHOME/.local/share/veltrix-update/staged/release.json" <<JSON
+{"version": "1.1", "kind": "full", "filename": "veltrix-1.1-delta-from-1.0.tar.gz", "sha256": "$FULL_SHA", "size": $FULL_SIZE}
+JSON
+chown -R nobody:nogroup "$UHOME/.local/share/veltrix-update"
+OUT="$(run_helper)"; RC="$(cat "$T/helper.rc")"
+[ "$RC" = 1 ] || fail "B8 expected exit 1, got $RC: $OUT"
+echo "$OUT" | grep -q "kind=full" || fail "B8 wrong reason: $OUT"
+[ "$(cat "$REG/VERSION")" = "1.0" ] || fail "B8 touched the registered tree"
+pass "B8: kind=full with delta filename → refused, tree untouched"
+
+# ── B9. Pre-planted status.json symlink → victim untouched ───────────────────
+printf 'victim-original\n' > "$T/victim.txt"
+rm -f "$UHOME/.local/share/veltrix-update/status.json"
+ln -s "$T/victim.txt" "$UHOME/.local/share/veltrix-update/status.json"
+clear_staged
+OUT="$(run_helper)"; RC="$(cat "$T/helper.rc")"
+[ "$RC" = 1 ] || fail "B9 expected exit 1, got $RC: $OUT"
+[ "$(cat "$T/victim.txt")" = "victim-original" ] || fail "B9 wrote through the status.json symlink"
+[ ! -L "$UHOME/.local/share/veltrix-update/status.json" ] || fail "B9 left the symlink in place"
+pass "B9: status.json symlink replaced, victim untouched"
 
 echo "update-helper-probe: ALL PASS"

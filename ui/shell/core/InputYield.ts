@@ -76,8 +76,11 @@ class InputYieldClass extends GObject.Object {
     /** Register a "do I hold the keyboard right now?" predicate. Called before the
      *  surfaces are told to let go, so it must report the state they are IN, not the
      *  one they are about to take. */
-    public registerHolder(held: () => boolean) {
+    public registerHolder(held: () => boolean): () => void {
         this._holders.add(held)
+        // The unregister matters since hotplug (A12): a disposed bar/dock's
+        // predicate would otherwise be asked forever, rooting its closure.
+        return () => { this._holders.delete(held) }
     }
 
     /** Step aside. Resolves once the compositor has actually applied the release —

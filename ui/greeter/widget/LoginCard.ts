@@ -1,4 +1,5 @@
 import Gtk from "gi://Gtk?version=4.0"
+import Gdk from "gi://Gdk?version=4.0"
 import app from "../../lib/veltrix-kit/platform/host"
 import { getSessions } from "../lib/sessions"
 import { getUsers, type User } from "../../lib/users"
@@ -30,8 +31,58 @@ export default function LoginCard(): Gtk.Widget {
     t,
     primary: { label: t("login"), spinner: true },
     margins: { username: 12, entry: 28, button: 10 },
-    onSubmit: () => { void doLogin() },
+    onSubmit: () => { submit() },
   })
+
+  // ── The rest of the conversation ────────────────────────────────────────
+  // PAM may say more than "Password:" — faillock's notice before the
+  // prompt, "password expired" and a new-password pair after it, an OTP.
+  // Those words and questions land here, under the error capsule and above
+  // the session selector: a wrapped label for what PAM said or asks, a
+  // plain (echoing) entry for a VISIBLE prompt — the password field is a
+  // Gtk.PasswordEntry and cannot echo, and a one-time code the person
+  // cannot read back is a typo they cannot catch — and a way out. A later
+  // SECRET prompt reuses the password field itself. Hidden until PAM
+  // actually speaks, so the ordinary login is unchanged.
+  // Every widget here carries an existing greeter class (commandment 11):
+  // the label is .greeter-error's neutral-on-glass, the entry and button
+  // are the card's own field and primary, on the same painted capsules.
+  const pamLabel = new Gtk.Label({
+    label: "",
+    wrap: true,
+    halign: Gtk.Align.CENTER,
+    width_request: 280,
+    css_classes: ["greeter-error"],
+  })
+  const pamLabelCapsule = withGlassCapsule(pamLabel)
+  pamLabelCapsule.halign = Gtk.Align.CENTER
+  const visibleEntry = new Gtk.Entry({
+    halign: Gtk.Align.CENTER,
+    width_request: 280,
+    css_classes: ["greeter-password"],
+  })
+  const visibleEntryCapsule = withGlassCapsule(visibleEntry, "subtle", true)
+  visibleEntryCapsule.halign = Gtk.Align.CENTER
+  visibleEntryCapsule.visible = false
+  const cancelButton = new Gtk.Button({
+    label: t("cancel"),
+    halign: Gtk.Align.CENTER,
+    css_classes: ["greeter-login-btn"],
+  })
+  const cancelCapsule = withGlassCapsule(cancelButton, "subtle", false)
+  cancelCapsule.halign = Gtk.Align.CENTER
+  cancelCapsule.visible = false
+  const promptBox = new Gtk.Box({
+    orientation: Gtk.Orientation.VERTICAL,
+    spacing: 10,
+    halign: Gtk.Align.CENTER,
+    margin_top: 14,
+    visible: false,
+  })
+  promptBox.append(pamLabelCapsule)
+  promptBox.append(visibleEntryCapsule)
+  promptBox.append(cancelCapsule)
+  card.append(promptBox)
 
   // Session selector — `VeltrixDropDown` (kit): the native widget, so the popover
   // is still a real Wayland popup that auto-positions, but the list inside it is
@@ -76,32 +127,120 @@ export default function LoginCard(): Gtk.Widget {
     card.setUser(u)
     card.resetPassword()
     card.clearError()
+    promptBox.visible = false
     card.passwordEntry.grab_focus()
   }
 
+  // ── Mid-conversation prompts ────────────────────────────────────────────
+  // One outstanding question at a time — greetd's protocol is lock-step, so
+  // a second prompt cannot arrive before this one is answered.
+  let pendingPrompt: {
+    kind: "visible" | "secret"
+    resolve: (answer: string | null) => void
+  } | null = null
+
+  const settlePrompt = (answer: string | null) => {
+    const pending = pendingPrompt
+    if (!pending) return
+    pendingPrompt = null
+    cancelCapsule.visible = false
+    visibleEntryCapsule.visible = false
+    visibleEntry.set_text("")
+    card.resetPassword()
+    // Back to waiting on greetd. `isAuthenticating` never dropped, so a
+    // second submit cannot start a second login over this one.
+    setLoading(true)
+    pending.resolve(answer)
+  }
+
+  const askPrompt = (kind: "visible" | "secret", message: string): Promise<string | null> =>
+    new Promise(resolve => {
+      pendingPrompt = { kind, resolve }
+      pamLabel.label = message
+      promptBox.visible = true
+      visibleEntryCapsule.visible = kind === "visible"
+      cancelCapsule.visible = true
+      visibleEntry.set_text("")
+      card.resetPassword()
+      // The field and the primary button are the answer's controls; the
+      // session selector is not — the session was chosen when this login
+      // started. setLoading(false) would re-enable it, so order matters.
+      card.setLoading(false)
+      sessionDrp.sensitive = false
+      card.setPrimaryLabel(t("continue"))
+      if (kind === "visible") visibleEntry.grab_focus()
+      else card.passwordEntry.grab_focus()
+    })
+
+  /** PAM talking, not asking: faillock's notice, an expiry warning. It
+   *  stays on screen through the prompt that follows it — and through a
+   *  failure, where it is usually the reason ("account locked…") the
+   *  generic capsule cannot say. */
+  const showPamMessage = (_kind: "info" | "error", message: string) => {
+    pamLabel.label = message
+    promptBox.visible = true
+  }
+
+  const submit = () => {
+    if (pendingPrompt) {
+      settlePrompt(
+        pendingPrompt.kind === "visible"
+          ? visibleEntry.get_text()
+          : card.passwordEntry.get_text(),
+      )
+      return
+    }
+    void doLogin()
+  }
+  visibleEntry.connect("activate", submit)
+  cancelButton.connect("clicked", () => settlePrompt(null))
+  const escapeKeys = new Gtk.EventControllerKey()
+  escapeKeys.connect("key-pressed", (_c: any, keyval: number) => {
+    if (pendingPrompt && keyval === Gdk.KEY_Escape) {
+      settlePrompt(null)
+      return true
+    }
+    return false
+  })
+  card.widget.add_controller(escapeKeys)
+
   const doLogin = async () => {
     if (isAuthenticating) return
+    // An empty field still attempts: a passwordless account succeeds from
+    // create_session without any prompt, and an account that does want a
+    // password simply asks — the secret prompt then lands back on this
+    // field through askPrompt. Refusing here made passwordless login
+    // unreachable and fingerprint-first stacks unstartable.
     const password = card.passwordEntry.get_text()
-    if (!password) { card.passwordEntry.grab_focus(); return }
 
     const session = sessions[sessionIdx]
     if (!session) { card.showError(t("noSession")); return }
 
     setLoading(true)
     card.clearError()
+    promptBox.visible = false
 
     try {
       // greetdLogin (lib/greetd.ts) speaks greetd directly — the AstalGreet call it
       // replaced swallowed auth errors and made a wrong password quit the greeter
       // (TTY flash, no feedback). Only reaches quit() on a real session start.
-      await greetdLogin(activeUser.username, password, session.exec)
+      await greetdLogin(activeUser.username, password, session.exec, {
+        onMessage: showPamMessage,
+        prompt: askPrompt,
+      })
       savePrefs({ lastUser: activeUser.username })
       app.quit()
     } catch (e: any) {
-      const msg = String(e?.message ?? e)
-      console.error("[Greeter] login error:", msg)
-      const isAuth = e instanceof AuthError && e.isAuthFailure
-      card.showError(isAuth ? t("wrongPassword") : t("loginError"))
+      const cancelled = e instanceof AuthError && e.cancelled
+      if (!cancelled) {
+        const msg = String(e?.message ?? e)
+        console.error("[Greeter] login error:", msg)
+        const isAuth = e instanceof AuthError && e.isAuthFailure
+        card.showError(isAuth ? t("wrongPassword") : t("loginError"))
+      } else {
+        card.clearError()
+        promptBox.visible = false
+      }
       // Re-enable BEFORE grabbing focus: grab_focus() on a still-insensitive
       // entry silently fails ("GtkText did not receive a focus-out event"
       // warning) and left the field unfocused after every failed attempt —
@@ -153,7 +292,9 @@ export default function LoginCard(): Gtk.Widget {
 
   onLocaleChange(() => {
     card.passwordEntry.placeholder_text = t("password")
-    if (!isAuthenticating) card.setPrimaryLabel(t("login"))
+    cancelButton.label = t("cancel")
+    if (pendingPrompt) card.setPrimaryLabel(t("continue"))
+    else if (!isAuthenticating) card.setPrimaryLabel(t("login"))
   })
 
   return card.widget

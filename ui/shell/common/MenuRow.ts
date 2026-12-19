@@ -1,6 +1,7 @@
 import Gtk from "gi://Gtk?version=4.0"
 import Gio from "gi://Gio"
 import { uiIcon } from "../core/Icons"
+import { clearChildren } from "./dispose"
 
 // Shared menu-row builders for flat veltrix menus (.veltrix-menu-row lists in a
 // SquircleContainer, never Gtk.Popover — see project_veltrix_ui). Used by the
@@ -130,8 +131,7 @@ export function menuDisclosure(opts: { label: string; build: () => Gtk.Widget[] 
     head.connect("clicked", () => {
         const open = !revealer.reveal_child
         if (open) {
-            let c = body.get_first_child()
-            while (c) { const n = c.get_next_sibling(); body.remove(c); c = n }
+            clearChildren(body)   // rows rebuilt per opening: dispose (A11)
             for (const row of opts.build()) body.append(row)
         }
         chevron.gicon = uiIcon(open ? "nd-pan-down" : "nd-pan-end")

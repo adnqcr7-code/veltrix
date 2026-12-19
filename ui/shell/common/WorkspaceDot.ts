@@ -1,5 +1,7 @@
 import Gtk from "gi://Gtk?version=4.0"
 import compositor from "../core/CompositorState"
+import { bindWhileRealized } from "../../lib/veltrix-kit/lifetime"
+import { safeDisconnect } from "../core/signals"
 
 // Canonical workspace count (bar capsule dots, overview cards, morph ghosts).
 export const WS_COUNT = 5
@@ -9,8 +11,9 @@ export const WS_COUNT = 5
 // headers and the MorphRevealer's traveling ghosts — all three MUST render
 // identically (same `.workspace-dot` CSS classes), because the capsule→island
 // morph swaps between them at its endpoints and any visual difference reads
-// as a pop. Long-lived widgets only: the "changed" subscription is never
-// disconnected (same lifetime model as the bar capsule's original dots).
+// as a pop. The "changed" subscription is bound to the realized lifetime
+// (A11): morph ghosts are built per morph and discarded, and a bare connect
+// rooted every one of them.
 /** The ACTIVE dot's form, frozen and stateless — the workspaces' glyph in the
  *  island's indicator row. It says "you are on a workspace", not WHICH one: one
  *  pill cannot carry five, and the row's job is only to point back at a surface
@@ -30,7 +33,10 @@ export function makeWorkspaceDot(i: number): Gtk.Widget {
         const occupied = compositor.occupiedWorkspaces.has(i)
         dot.set_css_classes(["workspace-dot", active ? "active" : occupied ? "occupied" : "empty"])
     }
-    compositor.connect("changed", update)
-    update()
+    bindWhileRealized(dot, () => {
+        update()
+        const id = compositor.connect("changed", update)
+        return () => safeDisconnect(compositor, id)
+    })
     return dot
 }

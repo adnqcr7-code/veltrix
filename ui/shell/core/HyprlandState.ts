@@ -2,6 +2,7 @@ import GObject from "gi://GObject"
 import GLib from "gi://GLib"
 import { execAsync, exec } from "../../lib/process"
 import { safeDisconnect } from "./signals"
+import { assertScreenshotPath } from "./screenshot-path"
 import * as Hypr from "./hypr-ipc"
 import type { HyprClient, HyprWorkspace, HyprMonitor } from "./hypr-ipc"
 import {
@@ -1025,6 +1026,7 @@ export class HyprlandStateClass extends GObject.Object implements Compositor {
 
     /** A PNG of one monitor (the focused one when unnamed), with grim. */
     async screenshot(path: string, monitor?: string): Promise<void> {
+        assertScreenshotPath(path)   // A14: confined to ~/Pictures/Screenshots, whoever called
         const mon = monitor ?? this.focusedMonitor?.name
         await execAsync(mon ? ["grim", "-o", mon, path] : ["grim", path])
     }

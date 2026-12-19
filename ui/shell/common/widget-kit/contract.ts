@@ -126,8 +126,10 @@ export interface AtomicWidget {
     // when the hardware does.
     isAvailable?: () => boolean
     // Optional companion: invoke cb whenever availability may have changed (e.g.
-    // BT adapter plugged/removed). Subscriptions are shell-lifetime — no dispose.
-    watchAvailable?: (cb: () => void) => void
+    // BT adapter plugged/removed). Returns its disposer: the bar that asked is
+    // per-monitor and dies on unplug (A12), so the subscription must be
+    // droppable or it roots the dead bar.
+    watchAvailable?: (cb: () => void) => (() => void) | void
     // On/off state for CC tiles: while true the tile is ON — a 1×1 turns white, a
     // larger tile's icon circle does, the icon in the accent (owner, 2026-10-12; the
     // whole island filled with the accent before) — see BaseIsland. Omit for widgets

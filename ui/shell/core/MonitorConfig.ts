@@ -1,7 +1,8 @@
 import { isSettingsProcess, settingsShellRequest } from "./SettingsProcess"
 import GLib from "gi://GLib"
 import GObject from "gi://GObject"
-import compositor, { settings, type MonitorSetting } from "./CompositorState"
+import compositor, { settings, onHyalo, type MonitorSetting } from "./CompositorState"
+import { parseMonitorFile, mergeMonitorSettings, validMonitorPosition } from "./monitor-file"
 
 /**
  * The Display page's state: per monitor scale, rotation and mode, and the VRR choice — on
@@ -35,6 +36,12 @@ class MonitorConfig extends GObject.Object {
     // no Display page and never calls init) still preserves mirrors in its saves.
     private _mirror = new Map<string, string>()
     private _mirrorLoaded = false
+    // Outputs live at the last init, and outputs this process has changed:
+    // _save overlays only those on a FRESH read of the persisted file, so an
+    // unplugged display's entry survives (A13) and a hand-deleted entry is
+    // not resurrected from stale state.
+    private _live = new Set<string>()
+    private _touched = new Set<string>()
 
     /** Read the mirror choices back from the persisted file, once. The generated
      *  lines are ours (`hl.monitor({ output = "X", ..., mirror = "Y" })`), so a
@@ -43,14 +50,22 @@ class MonitorConfig extends GObject.Object {
     private _loadPersistedMirror() {
         if (this._mirrorLoaded) return
         this._mirrorLoaded = true
+        for (const [name, cfg] of this.persistedMonitors())
+            if (cfg.mirror) this._mirror.set(name, cfg.mirror)
+    }
+
+    /** The persisted monitor map, read FRESH (another process may have saved
+     *  since init). Hyprland only: on Hyalo the merge-patch backend preserves
+     *  unmentioned outputs itself, and feeding it this file's entries would
+     *  overwrite Hyalo's own preserved values with stale ones. */
+    persistedMonitors(): Map<string, MonitorSetting> {
+        if (onHyalo()) return new Map()
         try {
             const path = GLib.build_filenamev([GLib.get_home_dir(), ".config", "veltrix", "veltrix-monitor.lua"])
             const [ok, bytes] = GLib.file_get_contents(path)
-            if (!ok) return
-            const text = new TextDecoder().decode(bytes)
-            for (const m of text.matchAll(/hl\.monitor\(\{\s*output\s*=\s*"([^"]+)"[^}]*?mirror\s*=\s*"([^"]+)"/g))
-                this._mirror.set(m[1], m[2])
-        } catch (e) { /* unreadable: treat as no mirrors */ }
+            if (!ok) return new Map()
+            return parseMonitorFile(new TextDecoder().decode(bytes)).entries
+        } catch (e) { return new Map() /* unreadable: no persisted entries */ }
     }
 
     getMirror(name: string) { this._loadPersistedMirror(); return this._mirror.get(name) }
@@ -71,15 +86,28 @@ class MonitorConfig extends GObject.Object {
         compositor.connect("config-reloaded", () => { this._vrr = settings.readVrr(this._vrr) })
     }
 
-    /** Call once with the monitor list (core/Displays.ts). */
-    init(monitors: Array<{ name: string; scale?: number; transform?: number; vrr?: number }>) {
+    /** Call once with the monitor list (core/Displays.ts). State starts from
+     *  the PERSISTED map — an unplugged display keeps its mode/scale/
+     *  transform/mirror/position (A13) — with live values overlaid. */
+    init(monitors: Array<{ name: string; scale?: number; transform?: number; vrr?: number; x?: number; y?: number }>) {
         this._loadPersistedMirror()
         this.state.clear()
+        this._live = new Set(monitors.map(m => m.name))
+        for (const [name, cfg] of this.persistedMonitors()) this.state.set(name, cfg)
         for (const mon of monitors) {
+            const persisted = this.state.get(mon.name)
             const cfg: MonitorSetting = {
                 scale: Math.round((mon.scale ?? 1.0) * 100) / 100,
                 transform: mon.transform ?? 0,
             }
+            // The persisted mode is the user's choice; the live list does not
+            // carry it as a choice, so dropping it here reset it to preferred.
+            if (persisted?.mode) cfg.mode = persisted.mode
+            // Position: the persisted spelling verbatim (auto-left stays
+            // relative), else where the monitor actually sits now — never a
+            // forced "auto" that rearranges the layout on apply (A13).
+            if (validMonitorPosition(persisted?.position)) cfg.position = persisted.position
+            else if (mon.x !== undefined && mon.y !== undefined) cfg.position = `${mon.x}x${mon.y}`
             const mirror = this._mirror.get(mon.name)
             if (mirror) cfg.mirror = mirror
             this.state.set(mon.name, cfg)
@@ -106,7 +134,7 @@ class MonitorConfig extends GObject.Object {
         }
         const cfg = this.state.get(name) ?? { scale: 1.0, transform: 0 }
         cfg.scale = scale
-        this.state.set(name, cfg)
+        this.state.set(name, cfg); this._touched.add(name)
         this._apply(name, cfg)
         this._save()
     }
@@ -114,7 +142,7 @@ class MonitorConfig extends GObject.Object {
     setTransform(name: string, transform: number) {
         const cfg = this.state.get(name) ?? { scale: 1.0, transform: 0 }
         cfg.transform = transform
-        this.state.set(name, cfg)
+        this.state.set(name, cfg); this._touched.add(name)
         this._apply(name, cfg)
         this._save()
     }
@@ -130,7 +158,7 @@ class MonitorConfig extends GObject.Object {
         }
         const cfg = this.state.get(name) ?? { scale: 1.0, transform: 0 }
         cfg.mode = mode
-        this.state.set(name, cfg)
+        this.state.set(name, cfg); this._touched.add(name)
         this._apply(name, cfg)
     }
 
@@ -144,7 +172,7 @@ class MonitorConfig extends GObject.Object {
         }
         const cfg = this.state.get(name) ?? { scale: 1.0, transform: 0 }
         cfg.transform = transform
-        this.state.set(name, cfg)
+        this.state.set(name, cfg); this._touched.add(name)
         this._apply(name, cfg)
     }
 
@@ -190,13 +218,19 @@ class MonitorConfig extends GObject.Object {
         const cfg = this.state.get(name) ?? { scale: 1.0, transform: 0 }
         if (source) { cfg.mirror = source; this._mirror.set(name, source) }
         else { delete cfg.mirror; this._mirror.delete(name) }
-        this.state.set(name, cfg)
+        this.state.set(name, cfg); this._touched.add(name)
         this._apply(name, cfg)
         this._save()
     }
 
     private _save() {
-        settings.saveMonitors(this.state, this._vrr)
+        // Merge into the persisted map as it stands NOW (A13): unplugged
+        // displays and entries another process saved survive; only live or
+        // touched outputs overlay, so a hand-deleted entry stays deleted.
+        const overlay = new Map<string, MonitorSetting>()
+        for (const [name, cfg] of this.state)
+            if (this._live.has(name) || this._touched.has(name)) overlay.set(name, cfg)
+        settings.saveMonitors(mergeMonitorSettings(this.persistedMonitors(), overlay), this._vrr)
     }
 }
 

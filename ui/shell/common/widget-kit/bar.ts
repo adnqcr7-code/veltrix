@@ -11,6 +11,7 @@
 import Gtk from "gi://Gtk?version=4.0"
 import GLib from "gi://GLib"
 import Gio from "gi://Gio"
+import { bindWhileRealized } from "../../../lib/veltrix-kit/lifetime"
 
 function setIcon(img: Gtk.Image, icon: Gio.FileIcon | string) {
     if (typeof icon === "string") img.icon_name = icon
@@ -168,10 +169,9 @@ export function makeBarIcon(opts: {
     image.add_controller(gesture)
     keyActions.set(image, act)
 
-    if (subscribe) {
-        const cleanup = subscribe(syncState)
-        image.connect("unrealize", cleanup)
-    }
+    // Bound to realized (A11): a one-shot unrealize cleanup left a
+    // re-parented icon (overflow move) subscribed to nothing, forever.
+    if (subscribe) bindWhileRealized(image, () => { syncState(); return subscribe(syncState) })
 
     syncState()
     return image

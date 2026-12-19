@@ -18,7 +18,10 @@
  *
  * This test extracts the live implementations from all four files, asserts that
  * their tokenizing and matching logic agree, and runs a battery of name pairs
- * against each copy.
+ * against each copy. It also keeps the protected-identity block (A9: Veltrix's
+ * own shell/Settings are never a computer-use target) identical in all four
+ * helpers — a helper missing it could type/click into Settings and flip the
+ * consent toggles that gate the layer.
  */
 
 import { readFileSync } from "node:fs"
@@ -244,6 +247,50 @@ for (const impl of extracted) {
         if (!b.block || b === base) continue
         if (b.block !== base.block) error(`aiSetting in ${b.file} differs from ${base.file}`)
         else pass(`aiSetting in ${b.file} matches ${base.file}`)
+    }
+}
+
+// 6. The protected-identity block (A9) must exist, byte-identical, in every
+// helper — including veltrix-type, whose synthetic keyboard could otherwise
+// Space/Enter a focused Settings window's consent toggles.
+{
+    const blocks = BIN_FILES.map(file => {
+        const src = readFileSync(file, "utf8")
+        const start = src.indexOf("// ── protected identities")
+        const endMark = "ask the user to change a consent toggle themselves\""
+        const end = start === -1 ? -1 : src.indexOf("\n\n", src.indexOf(endMark, start))
+        return { file, block: start === -1 || end === -1 ? null : src.slice(start, end) }
+    })
+    for (const { file, block } of blocks) {
+        if (!block) error(`${file}: no protected-identity block — Veltrix shell/Settings must be refused there`)
+    }
+    const base = blocks.find(b => b.block)
+    for (const b of blocks) {
+        if (!b.block || b === base) continue
+        if (b.block !== base.block) error(`protected-identity block in ${b.file} differs from ${base.file}`)
+        else pass(`protected-identity block in ${b.file} matches ${base.file}`)
+    }
+}
+
+// 7. The agent passthrough allowlist + consent classes + screenshot-path
+// confinement (A10/A14) must exist, byte-identical, in veltrix-mcp and
+// veltrix-agent — the two agent clients must not disagree about which
+// shell actions an agent may reach or what consent each one needs.
+{
+    const blocks = ["bin/veltrix-mcp", "bin/veltrix-agent"].map(file => {
+        const src = readFileSync(file, "utf8")
+        const start = src.indexOf("// ── Agent passthrough allowlist")
+        const fn = start === -1 ? -1 : src.indexOf("function passthroughCheck", start)
+        const end = fn === -1 ? -1 : src.indexOf("\n}\n", fn)
+        return { file, block: start === -1 || end === -1 ? null : src.slice(start, end + 3) }
+    })
+    for (const { file, block } of blocks) {
+        if (!block) error(`${file}: no passthrough allowlist block — run_action must be default-deny there`)
+    }
+    if (blocks[0].block && blocks[1].block) {
+        if (blocks[0].block !== blocks[1].block)
+            error(`passthrough allowlist block in ${blocks[1].file} differs from ${blocks[0].file}`)
+        else pass(`passthrough allowlist block in ${blocks[1].file} matches ${blocks[0].file}`)
     }
 }
 

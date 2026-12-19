@@ -363,6 +363,33 @@ for (const c of SUDO_USER_CASES) {
   }
 }
 
+// ─── Wi-Fi regulatory domain from the chosen country (2026-12-19) ───────────
+// A valid two-letter code appends the modprobe drop-in command; anything
+// else — no country, a malformed code — appends nothing, so no unvalidated
+// string ever reaches a shell command in the chroot.
+function testPlanRegdomain(code: string | null): string[] {
+  const fakeBase: BaseConfigResult = { path: "/dev/null", config: { custom_commands: [] } }
+  const fakeAnswers: Answers = {
+    country: code === null ? null : { code, name: "Testland" },
+    language: null, keyboard: null, timezone: null, disk: null,
+    account: { fullName: "Test User", username: "jane", hostname: "test-host", password: "x" },
+  } as Answers
+  return assemblePlan(fakeAnswers, fakeBase).config.custom_commands as string[]
+}
+print("")
+{
+  const ca = testPlanRegdomain("CA")
+  print(`   CA → ${ca.length} command(s)`)
+  if (!ca.some(c => c.includes("ieee80211_regdom=CA") && c.includes("veltrix-regdomain.conf")))
+    fail("regdomain CA", `expected a regdom=CA command, got ${JSON.stringify(ca)}`)
+  for (const bad of [null, "ca", "CAN", "C1", "CA; rm -rf /"]) {
+    const cmds = testPlanRegdomain(bad)
+    print(`   ${String(bad)} → ${cmds.length} command(s)`)
+    if (cmds.some(c => c.includes("ieee80211_regdom")))
+      fail(`regdomain refuses ${String(bad)}`, `command leaked: ${JSON.stringify(cmds)}`)
+  }
+}
+
 // ─── The output wrap itself (tech-debt #101) ─────────────────────────────────
 //
 // archinstall discards a successful custom command's output, so the wrap is the

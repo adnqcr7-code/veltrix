@@ -47,7 +47,15 @@
 # still doing its job: a package named `veltrix` and a package replacing `veltrix`
 # in the same repository is a resolution somebody's `-Syu` has to guess at.
 pkgname=(veltrix veltrix-kit veltrix-installer veltrix-hyalo)
-pkgver=1.0
+# pkgver MUST equal the repo-root VERSION file, which is the single source
+# of truth for the release version; CI enforces the match (and CHANGELOG.md's
+# newest released heading) in scripts/ci/version-consistency-check.mjs, run
+# by the pkgbuild job. 2.2 is the newest published GitHub release — VERSION
+# and pkgver read 1.0 until 2026-12-19, which made source= below fetch the
+# v1.0 archive. No epoch: 2.2 is newer than every pkgver ever shipped, so
+# pacman needs no epoch to see the upgrade; add epoch=1 only if the version
+# scheme ever resets to a lower number than a shipped pkgver.
+pkgver=2.3
 pkgrel=1
 # The kit's API version (tech-debt #108) — NOT the release's. It must equal
 # ui/lib/veltrix-kit/package.json's "version": package_veltrix-kit() refuses to
@@ -97,6 +105,18 @@ depends=(
   # dialogs (password, enterprise, hidden network) surfaces/network/WifiSecretsDialog.ts
   # builds — without it the shell's NetworkManager secret agent has nothing to show.
   networkmanager libnma-gtk4 bluez bluez-libs bluez-utils bluez-obex upower accountsservice
+  # Radio firmware + the regulatory database, declared rather than inherited:
+  # installer systems got linux-firmware from archinstall's base pacstrap, so
+  # a bare `pacman -S veltrix` could land with no Wi-Fi firmware at all and a
+  # radio that never appears. The meta package covers every vendor split
+  # (intel/realtek/atheros/broadcom/mediatek); wireless-regdb is what lets
+  # cfg80211 leave the world domain once the installer writes the country
+  # (ui/installer/lib/plan.ts). Broadcom wl/b43 machines still need their
+  # out-of-tree driver — doctor says so, the package cannot guess it.
+  linux-firmware wireless-regdb
+  # `iw` is what veltrix-doctor's Wi-Fi section reads power-save/link/regdomain
+  # with; nothing else pulls it in, so without this the section is all n/a.
+  iw
   # (no `cups`: nothing in the desktop talks to it — printing is system policy
   # and lives in veltrix-system, which also enables cups.socket)
   # `libwireplumber` is the same shape as `upower` above: it owns
@@ -400,7 +420,8 @@ package_veltrix() {
   backup=(etc/xdg-desktop-portal/hyprland-portals.conf
           etc/xdg-desktop-portal/veltrix-portals.conf
           etc/xdg/xdg-desktop-portal-wlr/Veltrix
-          etc/pam.d/veltrix-lock)
+          etc/pam.d/veltrix-lock
+          etc/NetworkManager/conf.d/10-veltrix.conf)
   # Installed by bin/veltrix-language when the system language needs it (#703),
   # not by pacman for everybody — see the input-method note in depends.
   optdepends=('fcitx5-chinese-addons: typing Chinese (installed with Chinese as the system language)')
@@ -588,6 +609,10 @@ package_veltrix() {
   # Only OPP asks our agent before receiving EACH file; FTP/PCSuite bypass it.
   install -Dm644 config/bluetooth/obex-opp-only.conf \
     "$pkgdir/usr/lib/systemd/user/obex.service.d/50-veltrix-opp-only.conf"
+  # NetworkManager defaults: Wi-Fi power-save off, stable-ssid MAC, IPv6
+  # privacy. 10- so anonymity mode's 90- drop-in still wins while Tor is on.
+  install -Dm644 config/NetworkManager/10-veltrix.conf \
+    "$pkgdir/etc/NetworkManager/conf.d/10-veltrix.conf"
   install -Dm755 session/target/release/veltrix-sessiond "$pkgdir/usr/bin/veltrix-sessiond"
   install -Dm755 toolkit/target/release/veltrix-display-selector "$pkgdir/usr/bin/veltrix-display-selector"
   install -Dm644 config/wireplumber/veltrix-audio.lua "$pkgdir/usr/share/wireplumber/scripts/veltrix/audio.lua"

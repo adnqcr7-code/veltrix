@@ -23,6 +23,21 @@ export interface BlockDevice {
    * lib/disk-config.ts.
    */
   logicalSectorSize: number
+  /**
+   * The drive's serial number, when lsblk reports one. Two identical
+   * drives differ only here, and "the 1 TB Samsung" is not an identity
+   * when the next click erases one of them. Optional: a VM disk and
+   * some USB bridges report none, and absence must not block anything.
+   */
+  serial?: string | null
+  /**
+   * What is already on the disk, one short line per partition
+   * ("Windows · NTFS · 237 GiB") — see lib/existing-contents.ts. Shown
+   * where the disk is chosen and again on the summary, because the
+   * difference between the empty drive and the Windows drive is the
+   * whole decision in erase mode.
+   */
+  existing?: string[]
 }
 
 export interface DiskEncryptionAnswer {

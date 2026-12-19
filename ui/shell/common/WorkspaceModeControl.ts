@@ -2,6 +2,8 @@ import Gtk from "gi://Gtk?version=4.0"
 import { uiIcon } from "../core/Icons"
 import { t } from "../core/i18n"
 import workspaceModes, { type WorkspaceMode } from "../core/WorkspaceModes"
+import { bindWhileRealized } from "../../lib/veltrix-kit/lifetime"
+import { safeDisconnect } from "../core/signals"
 
 /**
  * The workspace mode (#513): its vocabulary, and the overview's badge.
@@ -30,8 +32,8 @@ export const modeLabel = (mode: WorkspaceMode) =>
  * badge silently switches workspace instead of switching mode — a button inside a
  * button is not a hierarchy GTK4 resolves for you.
  *
- * Long-lived widget: the "changed" subscription is never disconnected, the same
- * lifetime model as the workspace dots it sits next to (`WorkspaceDot.ts`).
+ * The "changed" subscription is bound to the realized lifetime (A11), the
+ * same model as the workspace dots it sits next to (`WorkspaceDot.ts`).
  */
 export function makeWorkspaceModeBadge(wsId: number): Gtk.Widget {
     const image = new Gtk.Image({ pixel_size: 12, css_classes: ["nd-icon"] })
@@ -59,7 +61,10 @@ export function makeWorkspaceModeBadge(wsId: number): Gtk.Widget {
     })
     badge.add_controller(click)
 
-    workspaceModes.connect("changed", update)
-    update()
+    bindWhileRealized(badge, () => {
+        update()
+        const id = workspaceModes.connect("changed", update)
+        return () => safeDisconnect(workspaceModes, id)
+    })
     return badge
 }

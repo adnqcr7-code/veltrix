@@ -65,6 +65,15 @@ else
 fi
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
+# The tree the markers (.dev/.source) and the hyprland.lua symlink point at.
+# Normally REPO_DIR itself. The background updater's root helper runs this
+# script from a root-owned verified copy (never from the user-writable
+# registered tree — A1) and sets VELTRIX_INSTALL_REGISTER_TREE to the
+# user-visible tree bootstrap just placed, so the session still runs from
+# there while no root-executed code comes from it. Internal: a manual
+# caller setting it only changes where their own markers point.
+REGISTER_TREE="${VELTRIX_INSTALL_REGISTER_TREE:-$REPO_DIR}"
+case "$REGISTER_TREE" in /*) ;; *) echo "  [ERR] VELTRIX_INSTALL_REGISTER_TREE must be an absolute path" >&2; exit 1 ;; esac
 # When run via `sudo bash install.sh`, $HOME is /root. Use SUDO_USER's home instead.
 REAL_USER="${SUDO_USER:-$USER}"
 REAL_HOME="$(getent passwd "$REAL_USER" | cut -d: -f6)"
@@ -142,7 +151,7 @@ are ordinary pacman:
     # and fill in the fingerprint; the curl already pins HTTPS (--proto=https) and the
     # key MUST be verified against the fingerprint published in the release notes
     # (independent channel) before --lsign-key runs.
-    # curl --proto=https -O https://adnqcr7-code.github.io/veltrix-repo/veltrix.gpg
+    # curl --proto '=https' -O https://adnqcr7-code.github.io/veltrix-repo/veltrix.gpg
     # sudo pacman-key --add veltrix.gpg
     # sudo pacman-key --lsign-key <FINGERPRINT — published with the first release>
 
@@ -188,35 +197,210 @@ fix_tree_perms() {
     sudo find "$1" -type d -exec chmod 755 {} +
 }
 
+# ── Atomic tree replacement + install backup (A4, 2026-12-19) ────────────────
+# sync_tree used to rsync --delete straight into the live destination: a
+# kill/power loss mid-sync left a mixed tree the session points at. It now
+# builds the replacement in a sibling staging dir, normalises modes there,
+# then swaps by rename (dest -> dest.veltrix-old-$$, staging -> dest) and
+# only then deletes the old tree. A kill between the two renames leaves
+# dest missing with dest.veltrix-old-* beside it; the next sync_tree (or
+# recover_incomplete_install) renames it back before doing anything else,
+# so the old tree is always the one that boots. The §4 backup below is the
+# second line: backup failure ABORTS before anything destructive, old
+# backups are pruned only after a fully successful install, and an
+# .incomplete marker in the backup lets the next run restore the previous
+# /usr/share trees before proceeding.
+# Test seam: VELTRIX_BACKUP_ROOT overrides /var/tmp (probes only; a shipped
+# install leaves it unset).
+VELTRIX_BACKUP_ROOT="${VELTRIX_BACKUP_ROOT:-/var/tmp}"
+
+# write_marker_file <path> <value> — atomic, never follows a symlink at
+# <path> (temp file in the same dir + rename replaces the link itself).
+# install.sh runs as root under the update helper, and ~/.config is
+# user-writable: a pre-planted .dev symlink must not become a root write
+# through it (A1).
+write_marker_file() {
+    local _path="$1" _value="$2" _dir _tmp
+    _dir="$(dirname "$_path")"
+    mkdir -p "$_dir" || return 1
+    [ ! -L "$_dir" ] || { echo "  [ERR] refusing marker write through symlinked dir $_dir" >&2; return 1; }
+    _tmp="$(mktemp "$_dir/.marker.XXXXXX")" || return 1
+    printf '%s\n' "$_value" > "$_tmp" || { rm -f "$_tmp"; return 1; }
+    chmod 644 "$_tmp" || { rm -f "$_tmp"; return 1; }
+    mv -f "$_tmp" "$_path" || { rm -f "$_tmp"; return 1; }
+}
+
+# _swap_tree_into_place <staging> <dest> — the rename swap shared by
+# sync_tree. Caller built+verified <staging> as a sibling of <dest>.
+_swap_tree_into_place() {
+    local _stage="$1" _dest="$2" _old="${2}.veltrix-old-$$"
+    sudo rm -rf "$_old"
+    if [ -e "$_dest" ] || [ -L "$_dest" ]; then
+        sudo mv "$_dest" "$_old" || return 1
+    fi
+    if ! sudo mv "$_stage" "$_dest"; then
+        # Roll back: the old tree goes back to the live path.
+        [ -e "$_old" ] && sudo mv "$_old" "$_dest" || true
+        return 1
+    fi
+    sudo rm -rf "$_old"
+}
+
+# _recover_swapped_tree <dest> — if a previous swap died between renames,
+# dest is missing and a .veltrix-old-* sibling holds the old tree: put it
+# back. Leftover staging siblings are dropped. Symlink siblings are never
+# followed or deleted here (they are not ours to trust).
+_recover_swapped_tree() {
+    local _dest="$1" _sib
+    if [ ! -e "$_dest" ] && [ ! -L "$_dest" ]; then
+        for _sib in "${_dest}".veltrix-old-*; do
+            [ -d "$_sib" ] && [ ! -L "$_sib" ] || continue
+            echo "  Recovering interrupted tree swap: $_sib -> $_dest"
+            sudo mv "$_sib" "$_dest" || return 1
+            break
+        done
+    fi
+    for _sib in "${_dest}".veltrix-new-* "${_dest}".veltrix-old-*; do
+        [ -d "$_sib" ] && [ ! -L "$_sib" ] || continue
+        sudo rm -rf "$_sib" || true
+    done
+}
+
 # sync_tree <src> <dest> [extra rsync args...] — replace a whole installed
 # tree with the repo's copy, but only COPY the files whose content changed
 # (rsync --checksum), instead of rm -rf + cp -r which re-copies every file
 # on every update. --delete removes files the repo dropped (an update
-# REPLACES, never accumulates). Modes are normalised by fix_tree_perms
-# afterwards, exactly as the cp -r path did. (2026-11-14, fast updates:
-# Adnan felt the update "reinstalling files that I have" — the re-copy
-# of every tree was part of it.)
-#
+# REPLACES, never accumulates) — in the STAGING tree, never the live one.
+# Modes are normalised by fix_tree_perms on the staging tree before the
+# swap, exactly as the cp -r path did. (2026-11-14, fast updates; A4
+# atomic swap 2026-12-19.)
 # Runs under sudo (the destination is root-owned, like every other §4
 # copy) with --chown=root:root so the installed files stay root-owned,
-# as `sudo cp` left them. --no-times: the mtime of a file rsync does NOT
-# transfer is left alone, and a file it DOES transfer is changed by
-# content — preserving the source mtime buys nothing here and fails
-# (exit 23) when the tree holds a file owned by someone else.
-# Falls back to the old rm -rf + cp -r when rsync is unavailable or the
-# sync fails, so a missing rsync never breaks an install.
+# as `sudo cp` left them. --no-times: see the fast-update note above.
+# Falls back to cp -r into staging when rsync is unavailable or the sync
+# fails, so a missing rsync never breaks an install — the swap is the
+# same either way, and a failed staging build leaves dest untouched.
 sync_tree() {
     local src="$1" dest="$2"; shift 2
-    sudo mkdir -p "$dest"
+    local parent stage
+    parent="$(dirname "$dest")"
+    stage="${dest}.veltrix-new-$$"
+    sudo mkdir -p "$parent" || return 1
+    _recover_swapped_tree "$dest" || return 1
+    sudo rm -rf "$stage"
+    sudo mkdir -p "$stage" || return 1
     if command -v rsync >/dev/null 2>&1 \
-        && sudo rsync -a --checksum --delete --no-times --chown=root:root "$@" "$src/" "$dest/"; then
+        && sudo rsync -a --checksum --delete --no-times --chown=root:root "$@" "$src/" "$stage/"; then
         :
     else
         echo "  [WARN] rsync sync of $src failed or rsync is missing — falling back to a full copy." >&2
-        sudo rm -rf "$dest"
-        sudo cp -r "$src" "$dest"
+        sudo rm -rf "$stage"
+        # cp -r src stage would nest when stage exists; copy contents.
+        sudo mkdir -p "$stage" || return 1
+        sudo cp -a "$src/." "$stage/" || { sudo rm -rf "$stage"; return 1; }
+        # Honour --exclude args on the fallback path for the one caller
+        # that passes one (defaults/wallpaper): drop excluded top entries.
+        local _a _prev=""
+        for _a in "$@"; do
+            if [ "$_prev" = "--exclude" ]; then
+                case "$_a" in */) sudo rm -rf "$stage/${_a%/}" ;; esac
+            fi
+            _prev="$_a"
+        done
     fi
-    fix_tree_perms "$dest"
+    fix_tree_perms "$stage" || { sudo rm -rf "$stage"; return 1; }
+    _swap_tree_into_place "$stage" "$dest"
+}
+
+# make_install_backup — snapshot /usr/share/veltrix{,-kit} before §4's
+# destructive work. Sets _backup_dir/_backup_made. Returns nonzero (and
+# the caller aborts) when a tree exists but cannot be backed up: proceeding
+# without a way back is how a failed copy becomes a broken desktop (A4).
+# The .incomplete marker is written BEFORE the caller touches anything
+# and removed only at the very end of a successful install.
+make_install_backup() {
+    # Optional tree args exist for the probe (temp trees); the install
+    # itself always backs up the two system trees.
+    local -a _trees=("$@")
+    [ "${#_trees[@]}" -gt 0 ] || _trees=(/usr/share/veltrix /usr/share/veltrix-kit)
+    _backup_dir=""
+    _backup_made=no
+    local _tree _any=no
+    for _tree in "${_trees[@]}"; do
+        [ -e "$_tree" ] && _any=yes
+    done
+    [ "$_any" = yes ] || return 0
+    _backup_dir="$(sudo mktemp -d "$VELTRIX_BACKUP_ROOT/veltrix-backup-$(date +%Y%m%d-%H%M%S)-XXXXXX")" || return 1
+    sudo chmod 700 "$_backup_dir" || { sudo rm -rf "$_backup_dir"; return 1; }
+    for _tree in "${_trees[@]}"; do
+        if [ -e "$_tree" ]; then
+            if [ -L "$_tree" ]; then
+                echo "  [ERR] $_tree is a symlink — refusing to back up through it" >&2
+                sudo rm -rf "$_backup_dir"; return 1
+            fi
+            sudo cp -a "$_tree" "$_backup_dir/" || { sudo rm -rf "$_backup_dir"; return 1; }
+        fi
+    done
+    printf 'incomplete\n' | sudo tee "$_backup_dir/.incomplete" >/dev/null \
+        || { sudo rm -rf "$_backup_dir"; return 1; }
+    _backup_made=yes
+    echo "  Backup of the previous install → $_backup_dir"
+}
+
+# prune_old_backups — keep the two newest backups, delete the rest.
+# Called ONLY after a fully successful install (A4): pruning before
+# success could delete the last good backup while the new install is
+# still able to fail. Only root-owned real dirs with our exact name
+# shape are touched; symlinks are left alone.
+prune_old_backups() {
+    local _list _old _n=0
+    _list="$(sudo ls -dt "$VELTRIX_BACKUP_ROOT"/veltrix-backup-* 2>/dev/null || true)"
+    [ -n "$_list" ] || return 0
+    while IFS= read -r _old; do
+        [ -n "$_old" ] || continue
+        case "$(basename "$_old")" in veltrix-backup-*) ;; *) continue ;; esac
+        # Only real dirs count toward the two kept; a planted symlink
+        # must not push a real backup out of the keep set.
+        [ -d "$_old" ] && [ ! -L "$_old" ] || continue
+        _n=$((_n + 1))
+        [ "$_n" -le 2 ] && continue
+        if true; then
+            sudo rm -rf "$_old" && echo "  Pruned old backup: $_old" \
+                || echo "  [WARN] could not prune old backup $_old" >&2
+        fi
+    done <<EOF
+$_list
+EOF
+}
+
+# recover_incomplete_install — a previous install died mid-§4 (kill/power
+# loss): its backup still carries .incomplete. Restore the snapshotted
+# trees to /usr/share (staging+swap, same as sync_tree) so the old desktop
+# is whole again, then let this install proceed from that known state.
+# Best-effort per tree but loud: a restore failure aborts rather than
+# layering a new install over a half-replaced one.
+recover_incomplete_install() {
+    # Optional dest-root arg for the probe; installs restore to /usr/share.
+    local _dest_root="${1:-/usr/share}"
+    local _b _tree _name
+    for _b in $(sudo ls -dt "$VELTRIX_BACKUP_ROOT"/veltrix-backup-* 2>/dev/null || true); do
+        [ -d "$_b" ] && [ ! -L "$_b" ] || continue
+        [ -f "$_b/.incomplete" ] || continue
+        echo "  [WARN] a previous install did not finish (backup $_b) — restoring the previous desktop trees first."
+        for _name in veltrix veltrix-kit; do
+            _tree="$_dest_root/$_name"
+            if [ -d "$_b/$_name" ] && [ ! -L "$_b/$_name" ]; then
+                local _stage="${_tree}.veltrix-new-$$"
+                sudo rm -rf "$_stage"
+                sudo mkdir -p "$_stage" || return 1
+                sudo cp -a "$_b/$_name/." "$_stage/" || { sudo rm -rf "$_stage"; return 1; }
+                _swap_tree_into_place "$_stage" "$_tree" || return 1
+                echo "  Restored $_tree from $_b"
+            fi
+        done
+        sudo rm -f "$_b/.incomplete" || true
+        break
+    done
 }
 
 # Create the build cache with the USER owning it — ANCESTORS INCLUDED. Under sudo
@@ -419,15 +603,32 @@ SYNC_PACMAN="yes"
 # line ending in `)` ("…native C/TS)"), so a looser end pattern stops the range
 # there, sources an unterminated `depends=(` and yields an EMPTY array. Caught
 # only because of the sanity check below; nothing else would have said a word.
+# VELTRIX-DEPS-SHA-BEGIN
+# THE canonical deps computation (A3, 2026-12-19). This marked block is the
+# ONE implementation: install.sh runs it here, and bin/veltrix-update-helper
+# extracts exactly this block from the verified tree's install.sh and runs
+# it with REPO_DIR set — there is no second copy to drift. (The helper's old
+# textual tokenizer counted comment words and the literal
+# "${_hyalo_makedepends[@]}" as packages, so its sha never matched the pins
+# file and every background apply went needs-interactive.)
+# Canonical form: depends + makedepends, version constraints stripped,
+# sorted (LC_ALL=C) and de-duplicated, plus the two dev-only build tools,
+# space-joined; DEPS_LIST_SHA is the sha256 of that string. Sorting means
+# reordering the PKGBUILD arrays does not churn the pins.
+# _hyalo_makedepends is defined EMPTY here on purpose: makedepends splices
+# it in for makepkg, but a dev install never compiles Hyalo (see the
+# PKGBUILD note), so its expansion must resolve to nothing — deterministically,
+# not by accident of an unset variable.
 _pkgbuild_array() {
     local name="$1" pkgbuild="$REPO_DIR/packaging/veltrix/PKGBUILD"
+    local _hyalo_makedepends=()
     source <(sed -n "/^$name=(/,/^)/p" "$pkgbuild") 2>/dev/null || return 1
     local -n _arr="$name" 2>/dev/null || return 1
     printf '%s\n' "${_arr[@]}"
 }
 PACMAN_DEPS="$(
-    { _pkgbuild_array depends; _pkgbuild_array makedepends; } \
-        | sed 's/[<>=].*//' | grep -v '^$' | tr '\n' ' '
+    { _pkgbuild_array depends; _pkgbuild_array makedepends; printf '%s\n' base-devel glib2-devel; } \
+        | sed 's/[<>=].*//' | grep -v '^$' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//'
 )"
 # The ONLY names not derived, and both are build tools rather than dependencies:
 # the package's build() runs under makepkg, which supplies `base-devel` on its
@@ -435,18 +636,26 @@ PACMAN_DEPS="$(
 # `glib2-devel` carries the .pc files `pkg-config --cflags glib-2.0` needs; Arch
 # split them out of `glib2`. Anything added here is a claim that the DEV path
 # needs it and the package does not — if that is not true, it belongs in the
-# PKGBUILD instead.
-PACMAN_DEPS="$PACMAN_DEPS base-devel glib2-devel"
-
+# PKGBUILD instead. (They are folded into the canonical list above.)
 # Fail loudly rather than install a truncated list: a `depends=()` that stops
 # sourcing (an unquoted `>` did exactly that in v0.6.0) would otherwise silently
-# reduce this to the two build tools above.
+# reduce this to the two build tools above. Also refuse any token that is not
+# a plausible package name — an unresolved expansion must never reach pacman
+# or the pins hash as a fake package.
 if [ "$(printf '%s' "$PACMAN_DEPS" | wc -w)" -lt 40 ]; then
     echo "install.sh: could not read the dependency arrays from packaging/veltrix/PKGBUILD" >&2
     echo "            (got: $PACMAN_DEPS)" >&2
     exit 1
 fi
+for _dep in $PACMAN_DEPS; do
+    case "$_dep" in
+        *[!a-z0-9@._+-]*)
+            echo "install.sh: dependency token '$_dep' is not a package name — PKGBUILD arrays did not parse cleanly" >&2
+            exit 1 ;;
+    esac
+done
 DEPS_LIST_SHA="$(printf '%s' "$PACMAN_DEPS" | sha256sum | awk '{print $1}')"
+# VELTRIX-DEPS-SHA-END
 OLD_VERSION="$(cat /usr/share/veltrix/VERSION 2>/dev/null || echo "?")"
 # `--update-apply` is the second half of `--update`, and both only ever run against
 # a dev install now — the stable channel that used to reach this script is gone
@@ -1178,31 +1387,18 @@ echo "  [OK] Lockscreen bundle: $REPO_DIR/ui/lockscreen/build/veltrix-lock"
 echo "[4/5] Installing system files..."
 
 # ── Timestamped backup before anything destructive ─────────────────────────
-# §4 removes the veltrix packages and then rm -rf's /usr/share/veltrix subtrees
-# wholesale. If the copy below fails halfway, the previous working desktop is
-# gone with nothing to roll back to. Snapshot both trees first (bundles + assets
-# only, no user data) under /var/tmp, timestamped; the path is printed so a bad
-# install can be undone with one `cp -a`.
-_backup_dir="/var/tmp/veltrix-backup-$(date +%Y%m%d-%H%M%S)"
-_backup_made=no
-for _tree in /usr/share/veltrix /usr/share/veltrix-kit; do
-    if [ -e "$_tree" ]; then
-        sudo mkdir -p "$_backup_dir" && sudo cp -a "$_tree" "$_backup_dir/" && _backup_made=yes
-    fi
-done
-[ "$_backup_made" = yes ] && echo "  Backup of the previous install → $_backup_dir"
-
-# ── Prune older backups: one snapshot per install, not one per update ───────
-# Every install snapshots both trees (~tens of MB), and nothing ever removed
-# them — each update left another full copy in /var/tmp forever, so updating
-# duplicated the whole desktop on disk once per version. An update must leave
-# exactly one live install plus a way back, not a growing pile: keep the two
-# newest backups (the one just made, plus the previous one, so a bad update
-# can still be undone across one more) and delete the rest. Best-effort on
-# purpose: a prune failure must not fail an otherwise good install.
-for _old_backup in $(sudo ls -dt /var/tmp/veltrix-backup-* 2>/dev/null | tail -n +3 || true); do
-    sudo rm -rf "$_old_backup" && echo "  Pruned old backup: $_old_backup" || echo "  [WARN] could not prune old backup $_old_backup" >&2
-done
+# §4 removes the veltrix packages and then replaces /usr/share/veltrix
+# subtrees wholesale. Snapshot both trees first (bundles + assets only, no
+# user data); the path is printed so a bad install can be undone with one
+# `cp -a`. A4: a backup FAILURE aborts here, before anything destructive —
+# it used to be swallowed (`&& _backup_made=yes` with no else), so the
+# install proceeded with no way back. Pruning old backups happens only
+# after a fully successful install (end of this script), never here:
+# pruning first could delete the last good backup while this install can
+# still fail. An interrupted previous install is recovered first, so the
+# snapshot below is of a whole desktop, not a half-replaced one.
+recover_incomplete_install || { echo "  [ERR] could not recover the previous interrupted install — aborting before touching anything." >&2; exit 1; }
+make_install_backup || { echo "  [ERR] backup of the previous install failed — aborting before touching anything. Free space in $VELTRIX_BACKUP_ROOT and re-run." >&2; exit 1; }
 
 # ── Dev installs copy source files straight into /usr ────────────────────────
 # If the desktop PACKAGE is installed, pacman owns those paths and the next
@@ -1237,7 +1433,7 @@ sudo install -Dm644 "$REPO_DIR/VERSION" /usr/share/veltrix/VERSION
 # Hyprland config (dev: symlink hyprland.lua to the repo so edits apply live;
 # system installs get a real copy from the package instead)
 sudo mkdir -p /usr/share/veltrix/config/hypr
-sudo ln -sf "$REPO_DIR/config/hypr/hyprland.lua" /usr/share/veltrix/config/hypr/hyprland.lua
+sudo ln -sf "$REGISTER_TREE/config/hypr/hyprland.lua" /usr/share/veltrix/config/hypr/hyprland.lua
 sudo install -Dm644 "$REPO_DIR/config/hypr/hypridle.conf" /usr/share/veltrix/config/hypr/hypridle.conf
 
 # Setup payloads consumed by veltrix-setup (greetd templates, per-user seeds) —
@@ -1699,6 +1895,22 @@ fi
 # Only OPP asks our agent before receiving EACH file; FTP/PCSuite bypass it.
 sudo install -Dm644 "$REPO_DIR/config/bluetooth/obex-opp-only.conf" \
     /usr/lib/systemd/user/obex.service.d/50-veltrix-opp-only.conf
+# NetworkManager defaults (Wi-Fi power-save off, stable-ssid MAC, IPv6
+# privacy) — shared file (config/NetworkManager/), also shipped by the
+# pacman package. 10- so anonymity mode's 90- drop-in still wins while Tor
+# mode is on; NM reads conf.d at start, so this lands on the next boot or
+# NM restart, never by bouncing a live connection mid-update. A file the
+# user edited is KEPT (the pam pattern above; the package's backup= only
+# protects the pacman path) — the shipped version lands beside it as .new.
+if [ ! -f /etc/NetworkManager/conf.d/10-veltrix.conf ]; then
+    sudo install -Dm644 "$REPO_DIR/config/NetworkManager/10-veltrix.conf" \
+        /etc/NetworkManager/conf.d/10-veltrix.conf
+elif ! cmp -s "$REPO_DIR/config/NetworkManager/10-veltrix.conf" /etc/NetworkManager/conf.d/10-veltrix.conf; then
+    sudo install -Dm644 "$REPO_DIR/config/NetworkManager/10-veltrix.conf" \
+        /etc/NetworkManager/conf.d/10-veltrix.conf.new
+    echo "  [WARN] /etc/NetworkManager/conf.d/10-veltrix.conf differs from the shipped version and was KEPT."
+    echo "         The new one is at 10-veltrix.conf.new — diff them if Wi-Fi misbehaves."
+fi
 
 # Wayland session entry (shared file: config/wayland-sessions/, also shipped by
 # the veltrix pacman package — keep ONE source, don't reintroduce a heredoc here)
@@ -1871,9 +2083,9 @@ chown "$REAL_USER:" "${REAL_HOME}/.config" "$CONFIG_DIR"
 # Dev mode marker. An update never changes the install's mode: --update-apply
 # leaves the marker exactly as it found it.
 if [ "$MODE" = "dev" ]; then
-    echo "$REPO_DIR" > "$CONFIG_DIR/.dev"
+    write_marker_file "$CONFIG_DIR/.dev" "$REGISTER_TREE" || { echo "  [ERR] could not write $CONFIG_DIR/.dev" >&2; exit 1; }
     chown "$REAL_USER:" "$CONFIG_DIR/.dev"
-    echo "  [Dev] veltrix-ui will run from: $REPO_DIR"
+    echo "  [Dev] veltrix-ui will run from: $REGISTER_TREE"
     # A branch-based install is not a release install: clear the release
     # marker (if any) so the update check compares the tree's VERSION,
     # never a stale release number.
@@ -1886,7 +2098,7 @@ fi
 # updating, and rewriting the marker mid-update could only ever change it to the
 # value it already has, or to a wrong one.
 if [ "$MODE" = "dev" ]; then
-    echo "$REPO_DIR" > "$SOURCE_FILE"
+    write_marker_file "$SOURCE_FILE" "$REGISTER_TREE" || { echo "  [ERR] could not write $SOURCE_FILE" >&2; exit 1; }
     chown "$REAL_USER:" "$SOURCE_FILE"
 fi
 
@@ -1898,6 +2110,15 @@ fi
 # the installed copy. (The old --dev-repo flag is gone: hypridle.conf is user
 # state written by Settings → Power, never a symlink into the repo.)
 bash /usr/bin/veltrix-setup
+
+# The install fully succeeded: the backup is no longer an interrupted
+# install's lifeline, and NOW old backups may be pruned (A4 — never
+# before success). Best-effort: a prune failure must not fail a good
+# install.
+if [ "${_backup_made:-no}" = yes ] && [ -n "${_backup_dir:-}" ]; then
+    sudo rm -f "$_backup_dir/.incomplete" || true
+fi
+prune_old_backups || true
 
 echo ""
 if [ "$MODE" = "update-apply" ]; then
@@ -1923,7 +2144,7 @@ else
         echo "  [WARN] These extra apps did NOT install: ${APPS_FAILED[*]}"
         echo "         Recorded in $APPS_CHOICE_FILE — retry them by hand (see the README, 'Removing the extra apps')."
     fi
-    echo "  veltrix-ui will run from source at $REPO_DIR"
+    echo "  veltrix-ui will run from source at $REGISTER_TREE"
     echo "  Select 'Veltrix' at the login screen; update later with: veltrix-update"
     echo ""
     # Leaving dev mode is no longer "run this script the other way" — this script

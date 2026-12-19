@@ -9,7 +9,8 @@ import GLib from "gi://GLib"
 import { exec } from "../../lib/process"
 import { readBaseConfig, type BaseConfigResult, type BaseConfig } from "./base-config"
 import { wrapCommandForLog } from "./command-log"
-import { entireDiskConfig, manualDiskConfig } from "./disk-config"
+import { entireDiskConfig, entireDiskFits, manualDiskConfig } from "./disk-config"
+import { manualProblems } from "./manual-problems"
 import { getNvidiaDriverPackages } from "./graphics"
 import type { Answers } from "./answers"
 
@@ -148,6 +149,33 @@ export function assemblePlan(
   if (!answers.account) {
     throw new Error("Cannot assemble plan: user account is not configured")
   }
+  // Defense in depth, and the LAST word rather than the first: every
+  // refusal below is also made on the page that asked (disk/summary for
+  // the layout), because a refusal that only lives here arrives after
+  // the person confirmed erasing a disk. This re-ask exists so no
+  // navigation path — sidebar, a future step, a caller that skips the
+  // flow — can hand archinstall a plan the pages would have refused
+  // (bug report 2026-12-19, A7). The firmware refusals (legacy BIOS,
+  // Secure Boot enforcing) deliberately do NOT live here: they are
+  // properties of the machine the code runs on, re-asked by the welcome
+  // and disk steps' ready() and by the summary through them — putting
+  // them in the plan made it unanswerable on any non-UEFI machine,
+  // including the probes that check the layout rules.
+  if (answers.disk?.mode === "entire_disk" && !entireDiskFits(answers.disk.disk)) {
+    throw new Error("Cannot assemble plan: the selected disk is too small")
+  }
+  if (answers.disk?.mode === "manual") {
+    // `true`, not isUefi(): this installer only ever produces a UEFI
+    // system, so a layout without an ESP is invalid wherever it is
+    // assembled — the machine's firmware is the welcome page's refusal,
+    // not a reason to accept the layout here.
+    const problems = manualProblems(answers.disk.mounts, true)
+    if (problems.length > 0) {
+      throw new Error(
+        "Cannot assemble plan: invalid manual layout — "
+        + problems.map(p => p.message).join(" "))
+    }
+  }
 
   const live = getLiveDefaults()
   const account = answers.account
@@ -216,6 +244,23 @@ export function assemblePlan(
   if (answers.interface?.mode === "ipad") {
     customCommands.push(wrapCommandForLog(
       `runuser -u ${username} -- dbus-run-session gsettings set org.veltrix.interface ipad-mode true`,
+    ))
+  }
+
+  // ── Wi-Fi regulatory domain: the country the person already chose ────────
+  // Without it cfg80211 stays on the world domain, which limits 5 GHz
+  // channels and transmit power below what the hardware and the local rules
+  // allow (Wi-Fi audit, 2026-12-19). A modprobe drop-in, not a kernel
+  // parameter: no bootloader entry is edited, so nothing here can make the
+  // machine unbootable, and deleting the file undoes it. The code is
+  // validated to two capital letters before it reaches a shell command —
+  // it comes from our own region table, and it stays that way. Failure must
+  // never fail the install (the iPad rule above): worst case the radio
+  // keeps world-domain limits, exactly as before this existed.
+  const countryCode = answers.country?.code ?? ""
+  if (/^[A-Z]{2}$/.test(countryCode)) {
+    customCommands.push(wrapCommandForLog(
+      `mkdir -p /etc/modprobe.d && printf 'options cfg80211 ieee80211_regdom=${countryCode}\\n' > /etc/modprobe.d/veltrix-regdomain.conf || true`,
     ))
   }
 

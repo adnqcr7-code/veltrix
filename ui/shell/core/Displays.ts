@@ -23,6 +23,10 @@ export interface DisplayMonitor {
     transform: number
     /** "WxH@Hz", Hz with decimals — what `hyprctl monitors` lists. */
     availableModes: string[]
+    /** Logical position (what a layout arranges); carried so a settings
+     *  apply/save never resets the user's arrangement to auto (A13). */
+    x: number
+    y: number
     vrrSupported: boolean
     /** Hyalo only: VRR on for this output. Hyprland's is the global `misc:vrr`. */
     vrrEnabled: boolean
@@ -41,6 +45,8 @@ function fromHyalo(o: hyalo.HyaloOutput): DisplayMonitor {
         height: m?.height ?? 0,
         refreshRate: (m?.refresh ?? 0) / 1000,
         scale: o.scale,
+        x: o.position?.[0] ?? 0,
+        y: o.position?.[1] ?? 0,
         transform: Math.max(0, TRANSFORM_NAMES.indexOf(o.transform)),
         availableModes: o.modes.map(md => `${md.width}x${md.height}@${(md.refresh / 1000).toFixed(2)}Hz`),
         vrrSupported: o.vrr_supported,
@@ -92,6 +98,8 @@ class DisplaysClass extends GObject.Object {
             height: m.height ?? 0,
             refreshRate: m.refreshRate ?? 0,
             scale: m.scale ?? 1,
+            x: m.x ?? 0,
+            y: m.y ?? 0,
             transform: m.transform ?? 0,
             availableModes: m.availableModes ?? [],
             // Hyprland's VRR is one global option (`misc:vrr`), not per monitor.

@@ -169,40 +169,56 @@ export function Flow(steps: Step[]): FlowResult {
 
   show(0)
 
+  /**
+   * May the flow stand on step `target`, coming from where it is?
+   *
+   * Backwards is always allowed — going back to FIX an answer is the
+   * point of the sidebar. Forwards re-asks every earlier step's
+   * `ready()`, every time, however far the flow has been before:
+   * `maxReached` used to waive the check, so completing a valid manual
+   * layout, going back to untick Format on `/`, and clicking Summary in
+   * the sidebar carried exactly the layout `manualProblems` exists to
+   * refuse all the way to archinstall (bug report 2026-12-19, A7). An
+   * answer can be invalidated after it was given; having once been
+   * ready is not being ready.
+   */
+  function canStandOn(target: number): boolean {
+    if (target <= index) return true
+    for (let j = 0; j < target; j++) {
+      if (steps[j].ready && !steps[j].ready!()) return false
+    }
+    return true
+  }
+
   return {
     widget: stack,
     current: () => steps[index],
     currentIndex: () => index,
     canBack: () => index > 0 && steps[index]?.busy?.() !== true && steps[index]?.id !== "run",
     back() { if (index > 0 && steps[index]?.id !== "run") show(index - 1) },
-    next() { if (index < steps.length - 1 && steps[index]?.id !== "run") show(index + 1) },
+    next() {
+      // The same re-ask, for the footer button: leaving a step forward
+      // requires it AND everything before it to still be ready, so the
+      // summary's Install cannot be reached over an invalidated answer
+      // even if some other path put the flow on the summary.
+      if (index < steps.length - 1 && steps[index]?.id !== "run" && canStandOn(index + 1)) {
+        show(index + 1)
+      }
+    },
     goTo(id: string): boolean {
       if (steps[index]?.id === "run" || steps[index]?.busy?.() === true) return false
       const target = steps.findIndex(s => s.id === id)
       if (target === -1 || target === steps.length - 1) return false
-      if (target <= maxReached) {
-        show(target)
-        return true
-      }
-      let canAdvance = true
-      for (let j = 0; j < target; j++) {
-        if (steps[j].ready && !steps[j].ready!()) {
-          canAdvance = false
-          break
-        }
-      }
-      if (canAdvance) {
-        show(target)
-        return true
-      }
-      return false
+      if (!canStandOn(target)) return false
+      show(target)
+      return true
     },
     goToIndex(i: number): boolean {
-      if (i >= 0 && i < steps.length) {
-        show(i)
-        return true
-      }
-      return false
+      if (i < 0 || i >= steps.length) return false
+      if (steps[index]?.id === "run" || steps[index]?.busy?.() === true) return false
+      if (!canStandOn(i)) return false
+      show(i)
+      return true
     },
     maxReachedIndex: () => maxReached,
     onChange(cb) { listeners.push(cb) },

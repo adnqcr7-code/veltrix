@@ -5,6 +5,8 @@ import { chromeIsDarkFor, glassAlphaFor, glassTintFor, type GlassRole } from "./
 import { RADIUS, GLASS_TINT, GLASS_SPECULAR, GLASS_STATE_MIX } from "../../lib/veltrix-kit/platform/tokens"
 import { cairoDraw } from "../../lib/veltrix-kit/platform/cairo-draw"
 import { compositorPaintsGlass, trackGlass } from "../../lib/veltrix-kit/platform/material"
+import { bindWhileRealized } from "../../lib/veltrix-kit/lifetime"
+import { safeDisconnect } from "../core/signals"
 
 export enum Shape {
     SQUIRCLE,
@@ -192,7 +194,16 @@ export default function SquircleContainer({
     const techInset = Math.max(inset ?? 0, shadowSpread)
 
     if (useShellOpacity || chrome) {
-        Theme.connect("changed", () => { if (da.get_mapped()) da.queue_draw() })
+        // Bound to the realized lifetime (A11): a bare Theme.connect roots
+        // every capsule ever built — bar items are rebuilt per layout sync —
+        // and its destroy cleanup therefore never fires. Re-armed on every
+        // realize, with a redraw so a theme change while unrealized (a
+        // cached Settings page, a re-parented tray icon) still lands.
+        bindWhileRealized(da, () => {
+            da.queue_draw()
+            const id = Theme.connect("changed", () => { if (da.get_mapped()) da.queue_draw() })
+            return () => safeDisconnect(Theme, id)
+        })
     }
 
     // A pane of the shell's glass (not a control on one, not a near-opaque card): its
@@ -360,14 +371,17 @@ export default function SquircleContainer({
 
     if (keyboardStop) grid.focusable = true
 
-    if (watchActive) {
-        const cleanup = watchActive(() => { if (da.get_mapped()) da.queue_draw() })
-        grid.connect("unrealize", cleanup)
-    }
-    if (watchOpen) {
-        const cleanup = watchOpen(() => { if (da.get_mapped()) da.queue_draw() })
-        grid.connect("unrealize", cleanup)
-    }
+    // bindWhileRealized, not a one-shot unrealize cleanup: a re-parented
+    // capsule (tray icon, cached page) must re-arm, or it comes back frozen
+    // in whatever active/open state it left in (A11).
+    if (watchActive) bindWhileRealized(grid, () => {
+        da.queue_draw()
+        return watchActive(() => { if (da.get_mapped()) da.queue_draw() })
+    })
+    if (watchOpen) bindWhileRealized(grid, () => {
+        da.queue_draw()
+        return watchOpen(() => { if (da.get_mapped()) da.queue_draw() })
+    })
 
     if (isGlass) {
         trackGlass(da, () => {

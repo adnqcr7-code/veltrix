@@ -86,6 +86,7 @@ import { setWidgetCatalog } from "./core/WidgetCatalog"
 import { widgetCatalogSource, startWidgetCatalogNotifications } from "./core/WidgetCatalogSource"
 import { widgetCatalogRequest, CATALOG_SIGNAL } from "./core/WidgetCatalogWire"
 import { startShellGlass, shellGlassState, chromeIsDarkFor } from "./common/ShellGlass"
+import { reserveScreenshotPath, discardScreenshotPlaceholder } from "./core/screenshot-path"
 
 // ── The kit's appearance seam ────────────────────────────────────────────────
 // `veltrix-kit/slider.ts` paints in Cairo, and Cairo cannot read a CSS token: it
@@ -738,15 +739,22 @@ const IPC_COMMANDS: Record<string, IpcCommand> = {
     },
   },
   screenshot: {
-    desc: "Capture the focused monitor to a PNG and return its path (`screenshot [path]`) — agent visual verification; gated by Settings → AI",
+    desc: "Capture the focused monitor to a PNG and return its path (`screenshot [name.png]`) — agent visual verification; gated by Settings → AI. The file always lands in ~/Pictures/Screenshots: pass a plain .png name (or nothing, for a timestamped one); paths outside that directory, existing files and symlinks are refused, never overwritten.",
     run: async args => {
       if (!agentConfig.allowScreenshot)
         return "screenshots are disabled — enable them in Settings → AI"
-      const path = args[0] || `/tmp/veltrix-shot-${Date.now()}.png`
+      // A14: the consent is to SEE the screen, not to write any file the
+      // user can write. The agent's path is confined to the screenshots
+      // directory and reserved empty before grim/Hyalo is asked — see
+      // core/screenshot-path.ts. A refusal is the error returned.
+      let path: string
+      try { path = reserveScreenshotPath(args[0]) }
+      catch (e: any) { return `screenshot failed: ${e?.message ?? e}` }
       try {
         await compositor.screenshot(path)
         return path
       } catch (e) {
+        discardScreenshotPlaceholder(path)
         console.error("[IPC] screenshot failed:", e)
         return `screenshot failed: ${e}`
       }
@@ -862,6 +870,8 @@ const IPC_COMMANDS: Record<string, IpcCommand> = {
             // panel — and close it (`setIsland closed`) instead of clicking where
             // the user cannot see. null = the island is painting nothing there.
             islandBounds: islandRect(),
+            // Which monitor the open panel belongs to (A12); "" = unknown.
+            panelMonitor: status.panel_monitor,
             // Read off the compositor, not Status: the Settings window is a normal
             // client, and once it lives in its own process (#571) nothing it does can
             // reach the shell's Status. A hidden Settings window is unmapped, so it is
@@ -1171,7 +1181,81 @@ app.start({
     }
 
     const nativeDockPreview = readNativeDockPreview()
+
+    // ── Which monitor a panel belongs to (A12) ─────────────────────────────
+    // Status stamps `panel_monitor` when a panel opens (core/Status.ts);
+    // this is the resolver it asks. A panel: the monitor under the pointer
+    // when the pointer is over one of OUR surfaces — that is the click that
+    // opened it, and with follow-mouse off the focused monitor may be the
+    // other screen — else the focused monitor, the convention the dock
+    // walk and screenshot already use. A banner: the focused monitor
+    // first, where the user is working; the pointer only as a fallback.
+    // "" (unknown) leaves every bar answering, the single-monitor answer.
+    const pointerMonitor = (): string => {
+      try {
+        const display = Gdk.Display.get_default()
+        const [surface] = display?.get_default_seat()?.get_pointer()
+          ?.get_surface_at_position() ?? []
+        if (!display || !surface) return ""
+        let ours = false
+        windows.forEach(w => {
+          if ((w as any).get_surface?.() === surface) ours = true
+        })
+        if (!ours) return ""
+        return display.get_monitor_at_surface(surface)?.get_connector() ?? ""
+      } catch { return "" }
+    }
+    status.panelMonitorResolver = purpose => {
+      const focused = compositor.focusedMonitor?.name ?? ""
+      return purpose === "banner"
+        ? (focused || pointerMonitor())
+        : (pointerMonitor() || focused)
+    }
+
+    // One UI bundle per monitor, so hotplug can build for a monitor that
+    // arrives and tear down the one that leaves (A12: before this, the
+    // monitors were enumerated once at login; an unplugged monitor's bar
+    // and dock stayed in `windows` forever, shadowing islandRect and
+    // answering panel opens on a screen that no longer exists).
+    const uiByMonitor = new Map<Gdk.Monitor, () => void>()
+
     const createUI = (monitor: Gdk.Monitor, idx: number) => {
+      if (uiByMonitor.has(monitor)) return
+      let disposed = false
+      let rebuildTimer: number | null = null
+      let offDockSettings: (() => void) | null = null
+      let geometryId = 0
+      // Registered before building, so a throw mid-build still leaves a
+      // teardown that removes whatever did get built.
+      uiByMonitor.set(monitor, () => {
+        if (disposed) return
+        disposed = true
+        if (rebuildTimer) { GLib.source_remove(rebuildTimer); rebuildTimer = null }
+        offDockSettings?.()
+        if (geometryId) { try { monitor.disconnect(geometryId) } catch { /* gone */ } }
+        // A panel open on the monitor that just left closes with it: its
+        // bar is about to be disposed, grab and all, and leaving the state
+        // open would strand it on a screen that is not there. Panels on
+        // other monitors are untouched.
+        const connector = monitor.get_connector() ?? ""
+        if (connector && status.panel_monitor === connector) {
+          status.closeOverlays()
+          status.island_mode = ""
+          status.bar_expanded_id = ""
+          status.bar_overflow_open = false
+          status.bar_edit_mode = false
+          status.panel_monitor = ""
+        }
+        const mine: any[] = []
+        windows.forEach(w => { if ((w as any).gdkmonitor === monitor) mine.push(w) })
+        for (const w of mine) {
+          windows.delete(w)
+          try { w.close() } catch { /* already closed */ }
+          // close() alone leaks the window and everything subscribed under
+          // it — the dock rebuild below measured this (2026-09-29).
+          try { w.run_dispose() } catch { /* already disposed */ }
+        }
+      })
       try {
         // The dock stays clickable through the bar's grab while the app grid is
         // open (the grid lives on the bar's surface, #708 point 3). Resolved LAZILY:
@@ -1190,6 +1274,7 @@ app.start({
         // the next enter into the bar or the dock is what can run it. See
         // common/CursorRefresh.ts. The dock is rebuilt on position/auto-hide
         // changes, so the rebuilt window gets its own controller below.
+        ;(barWin as any).gdkmonitor = monitor
         bindCursorRepaintOnEnter(barWin as any)
         // The Hyalo preview can run the native dock instead (org.veltrix.dock native-preview,
         // read at login by start-shell, which starts it): then this shell draws none.
@@ -1203,9 +1288,8 @@ app.start({
         windows.add(pointerWin as any);
 
         // Dock rebuild on settings or pinned list change
-        let rebuildTimer: number | null = null
         const scheduleDockRebuild = () => {
-          if (nativeDockPreview) return
+          if (nativeDockPreview || disposed) return
           if (rebuildTimer) GLib.source_remove(rebuildTimer)
           rebuildTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
             rebuildTimer = null
@@ -1246,7 +1330,7 @@ app.start({
         // in-place by Dock.tsx's internal onDockSettingsChanged listener.
         let _prevPos = dockSettings.position
         let _prevAutoHide = dockSettings.autoHide
-        onDockSettingsChanged((s) => {
+        offDockSettings = onDockSettingsChanged((s) => {
           if (s.position !== _prevPos || s.autoHide !== _prevAutoHide) {
             _prevPos = s.position
             _prevAutoHide = s.autoHide
@@ -1259,7 +1343,7 @@ app.start({
         // them stale and the dock's centering + input-region math breaks ("goes
         // crazy"). The monitor's logical geometry changes on any scale/mode change,
         // so rebuild with fresh geometry. (Debounced by scheduleDockRebuild.)
-        try { monitor.connect("notify::geometry", scheduleDockRebuild) }
+        try { geometryId = monitor.connect("notify::geometry", scheduleDockRebuild) }
         catch (e) { console.error("[UI] monitor geometry watch failed:", e) }
 
       } catch (e) { console.error(`[UI] Error:`, e) }
@@ -1269,10 +1353,29 @@ app.start({
       const display = Gdk.Display.get_default()
       if (display) {
         const monitors: any = display.get_monitors()
-        const n = monitors.get_n_items()
-        for (let i = 0; i < n; i++) {
-          createUI(monitors.get_item(i) as any, i)
+        const syncMonitors = () => {
+          const live = new Set<Gdk.Monitor>()
+          const n = monitors.get_n_items()
+          for (let i = 0; i < n; i++) {
+            const mon = monitors.get_item(i) as Gdk.Monitor
+            live.add(mon)
+            createUI(mon, i)
+          }
+          // Whatever we built for a monitor the display no longer lists
+          // is torn down now, not left in `windows` to shadow the live
+          // bars (islandRect) or answer the next panel open.
+          for (const [mon, dispose] of [...uiByMonitor]) {
+            if (!live.has(mon)) {
+              uiByMonitor.delete(mon)
+              try { dispose() } catch (e) { console.error("[UI] monitor teardown failed:", e) }
+            }
+          }
         }
+        syncMonitors()
+        // Hotplug: a monitor plugged in after login gets its bar/dock/
+        // pointer; one unplugged loses them (A12). The list model is the
+        // display's own, so this fires for both compositors alike.
+        monitors.connect("items-changed", syncMonitors)
       }
     } catch (e) { console.error(`[UI] Error:`, e) }
 
@@ -1283,12 +1386,21 @@ app.start({
     startShellGlass()
     // Same idiom for the island's covered rect (see islandRect's declaration).
     islandRect = () => {
-      let r: Rect | null = null
+      // The panel monitor's bar first (A12): with a bar per monitor, the
+      // first occupied rect in set order may be another screen's island.
+      let fallback: Rect | null = null
+      let chosen: Rect | null = null
       windows.forEach(w => {
-        if (r || w.name !== "veltrix-bar") return
-        try { r = (w as any).occupiedRect?.() ?? null } catch (e) { console.error(e) }
+        if (chosen || w.name !== "veltrix-bar") return
+        try {
+          const r = (w as any).occupiedRect?.() ?? null
+          if (!r) return
+          fallback ??= r
+          if (!status.panel_monitor || (r as any).monitor === status.panel_monitor)
+            chosen = r
+        } catch (e) { console.error(e) }
       })
-      return r
+      return chosen ?? fallback
     }
     // Settings is a separate application; a crash cannot take down shell surfaces.
     // These are invoked fire-and-forget (dock, app grid, system menu, iPad mode,

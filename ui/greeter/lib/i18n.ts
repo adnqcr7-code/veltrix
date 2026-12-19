@@ -2,7 +2,7 @@ import GLib from "gi://GLib"
 import { applyLocaleDirection } from "../../lib/rtl"
 import { refreshDateFormat } from "../../lib/date-names"
 
-// Mini-catalog: 11 keys × 13 languages. Deliberately duplicated per bundle
+// Mini-catalog: 13 keys × 13 languages. Deliberately duplicated per bundle
 // (greeter and lockscreen each ship their own i18n.ts — see the skill's
 // tech-debt notes). Power/password terminology mirrors the shell catalogs
 // (bar.system-menu.*, settings.users.password) so the same word never renders
@@ -20,6 +20,8 @@ const strings = {
     suspend:       "Sleep",
     restart:       "Restart",
     shutdown:      "Shut down",
+    continue:      "Continue",
+    cancel:        "Cancel",
   },
   es: {
     password:      "Contraseña",
@@ -33,6 +35,8 @@ const strings = {
     suspend:       "Suspender",
     restart:       "Reiniciar",
     shutdown:      "Apagar",
+    continue:      "Continuar",
+    cancel:        "Cancelar",
   },
   fr: {
     password:      "Mot de passe",
@@ -46,6 +50,8 @@ const strings = {
     suspend:       "Veille",
     restart:       "Redémarrer",
     shutdown:      "Éteindre",
+    continue:      "Continuer",
+    cancel:        "Annuler",
   },
   de: {
     password:      "Passwort",
@@ -59,6 +65,8 @@ const strings = {
     suspend:       "Ruhezustand",
     restart:       "Neu starten",
     shutdown:      "Herunterfahren",
+    continue:      "Weiter",
+    cancel:        "Abbrechen",
   },
   it: {
     password:      "Password",
@@ -72,6 +80,8 @@ const strings = {
     suspend:       "Sospendi",
     restart:       "Riavvia",
     shutdown:      "Arresta",
+    continue:      "Continua",
+    cancel:        "Annulla",
   },
   "pt-BR": {
     password:      "Senha",
@@ -85,6 +95,8 @@ const strings = {
     suspend:       "Suspender",
     restart:       "Reiniciar",
     shutdown:      "Desligar",
+    continue:      "Continuar",
+    cancel:        "Cancelar",
   },
   "pt-PT": {
     password:      "Palavra-passe",
@@ -98,6 +110,8 @@ const strings = {
     suspend:       "Suspender",
     restart:       "Reiniciar",
     shutdown:      "Desligar",
+    continue:      "Continuar",
+    cancel:        "Cancelar",
   },
   pl: {
     password:      "Hasło",
@@ -111,6 +125,8 @@ const strings = {
     suspend:       "Uśpij",
     restart:       "Uruchom ponownie",
     shutdown:      "Wyłącz",
+    continue:      "Dalej",
+    cancel:        "Anuluj",
   },
   nl: {
     password:      "Wachtwoord",
@@ -124,6 +140,8 @@ const strings = {
     suspend:       "Slaapstand",
     restart:       "Opnieuw opstarten",
     shutdown:      "Uitschakelen",
+    continue:      "Doorgaan",
+    cancel:        "Annuleren",
   },
   ru: {
     password:      "Пароль",
@@ -137,6 +155,8 @@ const strings = {
     suspend:       "Спящий режим",
     restart:       "Перезагрузить",
     shutdown:      "Выключить",
+    continue:      "Продолжить",
+    cancel:        "Отмена",
   },
   "zh-CN": {
     password:      "密码",
@@ -150,6 +170,8 @@ const strings = {
     suspend:       "睡眠",
     restart:       "重新启动",
     shutdown:      "关机",
+    continue:      "继续",
+    cancel:        "取消",
   },
   ja: {
     password:      "パスワード",
@@ -163,6 +185,8 @@ const strings = {
     suspend:       "スリープ",
     restart:       "再起動",
     shutdown:      "シャットダウン",
+    continue:      "続ける",
+    cancel:        "キャンセル",
   },
   ar: {
     password:      "كلمة المرور",
@@ -176,6 +200,8 @@ const strings = {
     suspend:       "سكون",
     restart:       "إعادة التشغيل",
     shutdown:      "إيقاف التشغيل",
+    continue:      "متابعة",
+    cancel:        "إلغاء",
   },
 } as const
 

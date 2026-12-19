@@ -65,7 +65,13 @@ export function InstallerWindow(): Gtk.Window {
     DiskStep(),
     AccountStep(),
     SystemStep(),
-    SummaryStep(),
+    // The summary re-asks every earlier step's ready() — the same
+    // instances, via this closure over `steps` (called long after the
+    // array exists, never during its construction).
+    SummaryStep(() => steps
+      .slice(0, steps.findIndex(s => s.id === "summary"))
+      .filter(s => s.ready && !s.ready())
+      .map(s => typeof s.title === "function" ? s.title() : s.title)),
     RunStep(),
   ]
   const flow = Flow(steps)

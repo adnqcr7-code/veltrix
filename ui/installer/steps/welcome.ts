@@ -207,6 +207,13 @@ export function WelcomeStep(): Step {
       && getAnswers().language !== null
       && netOk
       && isUefi()
+      // Secure Boot enforcing blocks exactly like legacy BIOS, and for
+      // the same reason: the install would finish and then not boot.
+      // It used to warn and let Continue through (#493's call), which
+      // asked somebody to erase a disk for a system their firmware
+      // would refuse to start. "unknown" still passes — absence of the
+      // efivar is not evidence of enforcement (lib/firmware.ts).
+      && secureBootState() !== "enforcing"
       && !blocksInstall(archinstallVerdict()),
 
     onEnter() {

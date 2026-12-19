@@ -16,6 +16,7 @@
 import GObject from "gi://GObject"
 import GLib from "gi://GLib"
 import * as hyalo from "./hyalo-ipc"
+import { assertScreenshotPath } from "./screenshot-path"
 import {
     bareAddr, FULLSCREEN, type ClientGeometry, type Compositor, type CompositorCaps,
     type CompositorMonitor, type CompositorWindow, type CompositorWorkspace,
@@ -452,6 +453,7 @@ export class HyaloStateClass extends GObject.Object implements Compositor {
     }
 
     async screenshot(path: string, monitor?: string): Promise<void> {
+        assertScreenshotPath(path)   // A14: confined to ~/Pictures/Screenshots, whoever called
         const output = monitor ?? this.focusedMonitor?.name
         const reply = hyalo.request({ request: "screenshot", path, ...(output ? { output } : {}) })
         if (!reply) throw new Error("Hyalo could not be reached")

@@ -1,4 +1,5 @@
 import Gtk from "gi://Gtk?version=4.0"
+import { bindWhileRealized } from "../../../lib/veltrix-kit/lifetime"
 
 // The PANEL vocabulary — the room a widget draws in, once the bar or the Control
 // Centre has opened one for it: a width tier, and the three rows every panel was
@@ -69,16 +70,13 @@ export function panelSwitch(get: () => boolean, set: (on: boolean) => void, subs
         if (!syncing) set(state)
         return false
     })
-    if (subscribe) {
-        const dispose = subscribe(() => {
-            const on = get()
-            if (sw.active === on) return
-            syncing = true
-            sw.active = on
-            syncing = false
-        })
-        sw.connect("unrealize", dispose)
-    }
+    if (subscribe) bindWhileRealized(sw, () => subscribe(() => {
+        const on = get()
+        if (sw.active === on) return
+        syncing = true
+        sw.active = on
+        syncing = false
+    }))
     return sw
 }
 

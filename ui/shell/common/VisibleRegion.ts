@@ -241,6 +241,10 @@ export interface RegionStamper {
      *  for everything else the surface solved from those numbers (panel height
      *  budgets, an overflow count, a label's max width). */
     onGeometryChanged(cb: (geo: RegionBox) => void): void
+    /** Drop the monitor-geometry watch and the subscribers. A bar built for
+     *  a monitor that is then unplugged (hotplug, A12) must not stay rooted
+     *  by the monitor object it watched. */
+    dispose(): void
 }
 
 export function createRegionStamper(opts: {
@@ -310,8 +314,9 @@ export function createRegionStamper(opts: {
         opts.onStamped?.()
     }
 
+    let geometryId = 0
     try {
-        opts.monitor.connect("notify::geometry", () => {
+        geometryId = opts.monitor.connect("notify::geometry", () => {
             geo = read()
             // Subscribers FIRST: they re-derive the layout numbers, and the stamp
             // that follows should describe the surface as it will be, not as it was.
@@ -329,5 +334,12 @@ export function createRegionStamper(opts: {
         box: boxOf,
         stamp,
         onGeometryChanged: (cb) => { subs.push(cb) },
+        dispose: () => {
+            subs.length = 0
+            if (geometryId) {
+                try { opts.monitor.disconnect(geometryId) } catch { /* monitor gone */ }
+                geometryId = 0
+            }
+        },
     }
 }

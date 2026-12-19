@@ -169,7 +169,14 @@ class AnonymityTest(unittest.TestCase):
         text = proc.stdout
         self.assertIn("table inet veltrix-anon", text)
         self.assertIn("policy drop;", text)
-        self.assertIn("redirect to :9040", text)
+        self.assertIn("meta l4proto tcp redirect to :9040", text)
+        # TransPort accept pinned to loopback (A8): an unpinned
+        # `tcp dport 9040 accept` would let any app reach any host on
+        # port 9040 directly, and a NAT `dport != 9040` exclusion would
+        # leave that traffic un-redirected. Neither shape may appear.
+        self.assertIn("ip daddr 127.0.0.1 tcp dport 9040 accept", text)
+        self.assertNotIn("dport != 9040", text)
+        self.assertNotIn("dport !=", text)
         self.assertIn("redirect to :5353", text)
         self.assertIn("meta skuid %d" % TOR_UID, text)
         self.assertIn("meta nfproto ipv6 drop", text)
@@ -181,7 +188,7 @@ class AnonymityTest(unittest.TestCase):
                 self.assertRegex(
                     line,
                     r"(oifname \"lo\"|iifname \"lo\"|ct state established,related"
-                    r"|meta skuid \d+|tcp dport 9040"
+                    r"|meta skuid \d+|ip daddr 127\.0\.0\.1 tcp dport 9040"
                     r"|udp dport 5353 ip daddr 127\.0\.0\.1"
                     r"|udp dport 67 ip daddr 255\.255\.255\.255"
                     r"|udp sport 67 udp dport 68)\s+accept",
@@ -196,14 +203,39 @@ class AnonymityTest(unittest.TestCase):
         loader.exec_module(mod)
         good = mod.generate_ruleset(TOR_UID)
         self.assertEqual(mod.validate_ruleset(good), [])
+
+        def tamper(old, new, count=1):
+            # A fixture that no longer matches the generated ruleset
+            # tampers with nothing and would pass vacuously — fail here
+            # instead, so fixture drift is caught the day it happens.
+            broken = good.replace(old, new, count)
+            self.assertNotEqual(broken, good,
+                                "tamper fixture no longer matches: %r" % old)
+            return broken
+
         # Missing the drop: the kill-switch is gone.
-        broken = good.replace("policy drop;", "policy accept;", 1)
+        broken = tamper("policy drop;", "policy accept;")
         self.assertTrue(mod.validate_ruleset(broken))
         # Missing the TCP redirect: traffic bypasses Tor.
-        broken = good.replace("tcp dport != 9040 redirect to :9040\n", "")
+        broken = tamper("meta l4proto tcp redirect to :9040\n", "")
         self.assertTrue(mod.validate_ruleset(broken))
+        # Unpinned TransPort accept (the A8 hole): any host on port
+        # 9040 reachable directly, no Tor involved.
+        broken = tamper("ip daddr 127.0.0.1 tcp dport 9040 accept",
+                        "tcp dport 9040 accept")
+        problems = mod.validate_ruleset(broken)
+        self.assertTrue(any("clearnet" in p for p in problems), problems)
+        # NAT exclusion (the other half of A8): port 9040 exempted
+        # from the redirect, in both spellings nft accepts.
+        for exclusion in ("tcp dport != 9040 redirect to :9040",
+                          "tcp dport != { 9040 } redirect to :9040"):
+            broken = tamper("meta l4proto tcp redirect to :9040", exclusion)
+            problems = mod.validate_ruleset(broken)
+            self.assertTrue(
+                any("must not exclude port 9040" in p for p in problems),
+                problems)
         # A clearnet allow smuggled in.
-        broken = good.replace(
+        broken = tamper(
             'meta skuid %d accept' % TOR_UID,
             'meta skuid %d accept\n        ip daddr 0.0.0.0/0 accept' % TOR_UID)
         problems = mod.validate_ruleset(broken)

@@ -37,9 +37,10 @@ import { ENTIRE_DISK_MIN_BYTES, entireDiskFits, espMount } from "../lib/disk-con
 import { ESP_MOUNTS, manualProblems, type ManualProblem } from "../lib/manual-problems"
 import { freeSpaceGaps } from "../lib/free-space"
 import { excludeLiveMedium, liveMediumDisk } from "../lib/live-medium"
-import { isUefi } from "../lib/firmware"
+import { isUefi, secureBootState } from "../lib/firmware"
 import { findBitlockerDevices, bitlockerWarnings } from "../lib/bitlocker"
 import { heading, prose, formatSize } from "./common"
+import { existingContents } from "../lib/existing-contents"
 import { VeltrixPartitionBar, type PartitionBarSlice, type PartitionBarResult } from "../widget/PartitionBar"
 
 interface RawBlockDevice {
@@ -47,6 +48,7 @@ interface RawBlockDevice {
   path: string
   size: number
   model?: string | null
+  serial?: string | null
   fstype?: string | null
   label?: string | null
   partlabel?: string | null
@@ -61,7 +63,12 @@ interface RawBlockDevice {
 
 function listDisks(): BlockDevice[] {
   try {
-    const raw = exec(["lsblk", "-J", "-b", "-d", "-o", "NAME,PATH,SIZE,MODEL,TYPE,RM,LOG-SEC"])
+    // No `-d`: the children are the point. A target disk is identified
+    // by its serial and by what is already on it (lib/existing-contents.ts),
+    // not by model/size/path alone — on a dual-disk machine those three
+    // are exactly what the empty drive and the Windows drive share.
+    const raw = exec(["lsblk", "-J", "-b", "-o",
+      "NAME,PATH,SIZE,MODEL,SERIAL,TYPE,RM,LOG-SEC,FSTYPE,LABEL,PARTLABEL"])
     const parsed = JSON.parse(raw)
     const devices: RawBlockDevice[] = parsed.blockdevices ?? []
     // ⚠️ And the disk we are RUNNING FROM is not a target (lib/live-medium.ts).
@@ -84,6 +91,15 @@ function listDisks(): BlockDevice[] {
         // arithmetic done in the wrong unit — so the default sits here, once, next
         // to the thing that can be missing, instead of in the caller.
         logicalSectorSize: Number(d["log-sec"]) || 512,
+        serial: d.serial ? String(d.serial).trim() || null : null,
+        existing: existingContents((d.children ?? [])
+          .filter(c => c.type === "part")
+          .map(c => ({
+            size: typeof c.size === "number" ? c.size : Number(c.size) || 0,
+            fstype: c.fstype || null,
+            label: c.label || null,
+            partlabel: c.partlabel || null,
+          }))),
       })), live)
   } catch (e) {
     console.error("[Installer] Failed to list disks with lsblk:", e)
@@ -256,6 +272,10 @@ export function DiskStep(): Step {
       //
       // The user is TOLD on the welcome page, not here — see `steps/welcome.ts`.
       if (!isUefi()) return false
+      // Same refusal, same reason, for Secure Boot enforcing: said on
+      // the welcome page, enforced there and re-asked here, because this
+      // is the page that emits the layout.
+      if (secureBootState() === "enforcing") return false
       const a = getAnswers().disk
       if (!a) return false
       if (a.mode === "entire_disk") {
@@ -405,6 +425,7 @@ export function DiskStep(): Step {
       })
 
       entireBox.append(prose(t("diskWarning"), "installer-prose--warning"))
+      entireBox.append(prose(t("diskSelectTarget")))
       // Said here rather than only on the summary: it is the one thing this page
       // decides on the person's behalf, and the page that decides it is where a
       // decision should be disclosed.
@@ -439,12 +460,21 @@ export function DiskStep(): Step {
         diskListBox.append(VeltrixEmptyRow(t("diskNoDisks")))
       } else {
         // A disk the layout cannot fit on is listed — the person should see the
-        // drive they expected, and why it is not on offer — but it is never the
-        // default and never selectable. Before, the first disk was preselected
-        // whatever its size and the refusal came from the run page, after the
-        // summary had been confirmed.
+        // drive they expected, and why it is not on offer — but it is never
+        // selectable. And NO disk is preselected: erase mode used to pick
+        // the first fitting disk itself, which on a dual-disk machine is
+        // the Windows disk as often as the empty one, and Continue was lit
+        // before the person had chosen anything. `selectedDisk` now only
+        // ever holds a disk the person picked (restored from their own
+        // earlier answer when this page rebuilds); until they pick, the
+        // answer is null and Continue stays dark.
+        if (selectedDisk && !disks.some(d => d.path === selectedDisk!.path)) selectedDisk = null
         if (selectedDisk && !entireDiskFits(selectedDisk)) selectedDisk = null
-        if (!selectedDisk) selectedDisk = disks.find(d => entireDiskFits(d)) ?? null
+        // Refresh the restored choice's identity from this listing, so the
+        // summary names the serial/contents as they are now.
+        if (selectedDisk) {
+          selectedDisk = disks.find(d => d.path === selectedDisk!.path) ?? null
+        }
 
         const selectThisDisk = (disk: BlockDevice) => {
           if (selectedDisk && selectedDisk.path !== disk.path) {
@@ -464,7 +494,11 @@ export function DiskStep(): Step {
           const title = disk.model || disk.name
           const fits = entireDiskFits(disk)
           const subtitle = `${formatSize(disk.size)} · ${disk.path}${disk.rm ? ` · ${t("diskRemovable")}` : ""}`
+            + (disk.serial ? ` · ${disk.serial}` : "")
             + (fits ? "" : ` · ${t("diskTooSmall").replace("%s", formatSize(ENTIRE_DISK_MIN_BYTES))}`)
+            + (disk.existing && disk.existing.length > 0
+              ? `\n${t("diskExistingContents")}${disk.existing.join(" · ")}`
+              : "")
 
           const row = VeltrixRow(title, subtitle, check)
           if (!fits) {

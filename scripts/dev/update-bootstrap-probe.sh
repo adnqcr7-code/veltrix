@@ -148,4 +148,166 @@ run_bootstrap --delta "$DELTA" "$DELTA_SHA" --local-file "$DELTA" "$DELTA_SHA" \
 grep -q "needs a registered extracted tree" "$T/boot.err" || fail "delta-without-tree run failed for the wrong reason: $(cat "$T/boot.err")"
 pass "delta with no registered tree fails"
 
+
+# ── Adversarial / atomicity cases (A4) ───────────────────────────────────────
+setup_registered() {
+    rm -rf "$T/home/Downloads" "$T/home/.config"
+    mkdir -p "$T/home/Downloads/veltrix-install" "$T/home/.config/veltrix"
+    cp -a "$T/old/veltrix-1.0" "$T/home/Downloads/veltrix-install/veltrix-1.0"
+    printf '%s\n' "$T/home/Downloads/veltrix-install/veltrix-1.0" > "$T/home/.config/veltrix/.dev"
+    chown -R nobody:nogroup "$T/home"
+    REG="$T/home/Downloads/veltrix-install/veltrix-1.0"
+}
+
+# ── 8. Delta tarball presented as full is refused ─────────────────────────────
+setup_registered
+run_bootstrap --local-file "$DELTA" "$DELTA_SHA" --no-install
+[ "$(cat "$T/boot.rc")" != 0 ] || fail "delta-as-full succeeded"
+grep -q "is a delta tarball" "$T/boot.err" || fail "delta-as-full wrong reason: $(cat "$T/boot.err")"
+[ "$(cat "$REG/changed.txt")" = "old content" ] || fail "delta-as-full touched the tree"
+pass "delta-as-full refused, tree untouched"
+
+# ── 9. --full-name mismatch refused ───────────────────────────────────────────
+run_bootstrap --delta "$DELTA" "$DELTA_SHA" --local-file "$DELTA" "$DELTA_SHA" \
+    --full-name veltrix-9.9.tar.gz --no-install
+[ "$(cat "$T/boot.rc")" != 0 ] || fail "full-name mismatch succeeded"
+grep -q "does not match" "$T/boot.err" || fail "full-name mismatch wrong reason: $(cat "$T/boot.err")"
+pass "delta full-name mismatch refused"
+
+# ── 10. Delta-from wrong base version refused ─────────────────────────────────
+printf '0.9\n' > "$REG/VERSION"; chown nobody:nogroup "$REG/VERSION"
+run_bootstrap --delta "$DELTA" "$DELTA_SHA" --local-file "$DELTA" "$DELTA_SHA" \
+    --full-name veltrix-1.1.tar.gz --no-install
+[ "$(cat "$T/boot.rc")" != 0 ] || fail "delta-from mismatch succeeded"
+grep -q "wrong base" "$T/boot.err" || fail "delta-from mismatch wrong reason: $(cat "$T/boot.err")"
+[ "$(cat "$REG/changed.txt")" = "old content" ] || fail "delta-from mismatch touched the tree"
+pass "delta-from wrong base refused, tree untouched"
+setup_registered
+
+# ── 11. MANIFEST/DELETED traversal refused, victim untouched ──────────────────
+mkdir -p "$T/evil/veltrix-1.1"
+printf 'new content\n' > "$T/evil/veltrix-1.1/changed.txt"
+printf '1.1\n' > "$T/evil/veltrix-1.1/VERSION"
+printf '#!/bin/bash\nexit 99\n' > "$T/evil/veltrix-1.1/install.sh"; chmod +x "$T/evil/veltrix-1.1/install.sh"
+{ sha256sum "$T/evil/veltrix-1.1/changed.txt" | awk '{print $1"  changed.txt"}'
+  sha256sum "$T/evil/veltrix-1.1/VERSION" | awk '{print $1"  VERSION"}'
+  sha256sum "$T/evil/veltrix-1.1/install.sh" | awk '{print $1"  install.sh"}'
+  printf '%064d  ../evil.txt\n' 0
+} > "$T/evil/MANIFEST"
+printf '../../victim.txt\n' > "$T/evil/DELETED"
+printf 'victim-original\n' > "$T/victim.txt"
+(cd "$T/evil" && tar -czf "$T/files/veltrix-1.1-delta-from-1.0.tar.gz" MANIFEST DELETED veltrix-1.1)
+EVIL_SHA="$(sha256sum "$T/files/veltrix-1.1-delta-from-1.0.tar.gz" | awk '{print $1}')"
+chmod 644 "$T/files/veltrix-1.1-delta-from-1.0.tar.gz"
+run_bootstrap --delta "$T/files/veltrix-1.1-delta-from-1.0.tar.gz" "$EVIL_SHA" \
+    --local-file "$T/files/veltrix-1.1-delta-from-1.0.tar.gz" "$EVIL_SHA" \
+    --full-name veltrix-1.1.tar.gz --no-install
+[ "$(cat "$T/boot.rc")" != 0 ] || fail "traversal delta succeeded"
+[ "$(cat "$T/victim.txt")" = "victim-original" ] || fail "traversal delta deleted/wrote the victim"
+[ "$(cat "$REG/changed.txt")" = "old content" ] || fail "traversal delta touched the live tree"
+pass "MANIFEST/DELETED traversal refused, victim + tree untouched"
+
+# ── 12. Candidate verification failure leaves the live tree untouched ─────────
+# Tamper the genuine delta MANIFEST hash for an unchanged file: the
+# candidate must fail verification and the live tree stay at 1.0.
+mkdir -p "$T/tamper"
+tar -xzf "$DELTA" -C "$T/tamper"
+sed -i 's/^[0-9a-f]\{64\}  VERSION/0000000000000000000000000000000000000000000000000000000000000000  VERSION/' "$T/tamper/MANIFEST"
+(cd "$T/tamper" && tar -czf "$T/files/tampered-delta.tar.gz" MANIFEST DELETED veltrix-1.1)
+cp "$T/files/tampered-delta.tar.gz" "$T/files/veltrix-1.1-delta-from-1.0.tar.gz"
+TAMPER_SHA="$(sha256sum "$T/files/veltrix-1.1-delta-from-1.0.tar.gz" | awk '{print $1}')"
+chmod 644 "$T/files/veltrix-1.1-delta-from-1.0.tar.gz"
+run_bootstrap --delta "$T/files/veltrix-1.1-delta-from-1.0.tar.gz" "$TAMPER_SHA" \
+    --local-file "$T/files/veltrix-1.1-delta-from-1.0.tar.gz" "$TAMPER_SHA" \
+    --full-name veltrix-1.1.tar.gz --no-install
+[ "$(cat "$T/boot.rc")" != 0 ] || fail "tampered-manifest delta succeeded"
+[ "$(cat "$REG/VERSION")" = "1.0" ] && [ "$(cat "$REG/changed.txt")" = "old content" ] \
+    || fail "candidate failure mutated the live tree"
+pass "candidate verification failure leaves live tree untouched"
+
+# ── 13. Interrupted swap recovery (kill mid-apply) ────────────────────────────
+# State A: died between target->old and candidate->target.
+setup_registered
+PARENT="$T/home/Downloads/veltrix-install"
+mv "$REG" "$PARENT/.veltrix-old-999"
+mkdir -p "$PARENT/.veltrix-candidate-999"; printf 'junk\n' > "$PARENT/.veltrix-candidate-999/VERSION"
+printf '{"target":"veltrix-1.0","old":".veltrix-old-999","candidate":".veltrix-candidate-999","phase":"prepared"}\n' \
+    > "$PARENT/.veltrix-swap.json"
+chown -R nobody:nogroup "$T/home"
+run_bootstrap --delta "$DELTA" "$DELTA_SHA" --local-file "$DELTA" "$DELTA_SHA" \
+    --full-name veltrix-1.1.tar.gz --no-install
+[ "$(cat "$T/boot.rc")" = 0 ] || fail "recovery A + delta exited $(cat "$T/boot.rc"): $(cat "$T/boot.err")"
+[ "$(cat "$REG/VERSION")" = "1.1" ] && [ "$(cat "$REG/changed.txt")" = "new content" ] \
+    || fail "recovery A did not restore-then-apply"
+[ ! -e "$PARENT/.veltrix-swap.json" ] || fail "recovery A left the marker"
+pass "interrupted swap (prepared) recovered, delta then applied"
+# State B: candidate placed but never committed (install never confirmed).
+setup_registered
+mv "$REG" "$PARENT/.veltrix-old-999"
+mkdir -p "$REG"; printf '9.9\n' > "$REG/VERSION"; printf '#!/bin/bash\nexit 0\n' > "$REG/install.sh"
+printf '{"target":"veltrix-1.0","old":".veltrix-old-999","candidate":".veltrix-candidate-999","phase":"placed"}\n' \
+    > "$PARENT/.veltrix-swap.json"
+chown -R nobody:nogroup "$T/home"
+run_bootstrap --delta "$DELTA" "$DELTA_SHA" --local-file "$DELTA" "$DELTA_SHA" \
+    --full-name veltrix-1.1.tar.gz --no-install
+[ "$(cat "$T/boot.rc")" = 0 ] || fail "recovery B + delta exited $(cat "$T/boot.rc"): $(cat "$T/boot.err")"
+[ "$(cat "$REG/VERSION")" = "1.1" ] || fail "recovery B did not roll back then apply"
+pass "uncommitted placed swap rolled back, delta then applied"
+
+# ── 14. Full update: atomic swap, cache preserved, orphans gone ───────────────
+setup_registered
+mkdir -p "$REG/target" "$REG/ui/shell/node_modules"
+printf 'cache-bytes\n' > "$REG/target/cache.bin"
+printf 'orphan\n' > "$REG/orphan.txt"
+chown -R nobody:nogroup "$T/home"
+run_bootstrap --local-file "$T/files/veltrix-1.1.tar.gz" "$FULL_SHA" --no-install
+[ "$(cat "$T/boot.rc")" = 0 ] || fail "full update exited $(cat "$T/boot.rc"): $(cat "$T/boot.err")"
+[ "$(cat "$REG/VERSION")" = "1.1" ] && [ "$(cat "$REG/changed.txt")" = "new content" ] \
+    || fail "full update did not land"
+[ ! -e "$REG/removed.txt" ] && [ ! -e "$REG/orphan.txt" ] || fail "full update left removed/orphan files"
+[ "$(cat "$REG/target/cache.bin")" = "cache-bytes" ] || fail "full update lost the build cache"
+[ ! -e "$PARENT/.veltrix-swap.json" ] || fail "full update left the swap marker"
+ls -d "$PARENT"/.veltrix-old-* >/dev/null 2>&1 && fail "full update left the old tree behind" || true
+pass "full update swaps atomically, cache preserved, orphans gone"
+
+# ── 15. Tarball symlink escape refused ────────────────────────────────────────
+mkdir -p "$T/esc/veltrix-1.1"
+printf '1.1\n' > "$T/esc/veltrix-1.1/VERSION"
+printf '#!/bin/bash\nexit 99\n' > "$T/esc/veltrix-1.1/install.sh"; chmod +x "$T/esc/veltrix-1.1/install.sh"
+ln -s /etc/passwd "$T/esc/veltrix-1.1/evil"
+(cd "$T/esc" && tar -czf "$T/files/escape-full.tar.gz" veltrix-1.1)
+cp "$T/files/escape-full.tar.gz" "$T/files/veltrix-1.1.tar.gz"
+ESC_SHA="$(sha256sum "$T/files/veltrix-1.1.tar.gz" | awk '{print $1}')"
+chmod 644 "$T/files/veltrix-1.1.tar.gz"
+setup_registered
+run_bootstrap --local-file "$T/files/veltrix-1.1.tar.gz" "$ESC_SHA" --no-install
+[ "$(cat "$T/boot.rc")" != 0 ] || fail "symlink-escape tarball succeeded"
+[ "$(cat "$REG/VERSION")" = "1.0" ] || fail "symlink-escape touched the live tree"
+pass "tarball symlink escape refused, tree untouched"
+
+
+# ── 16. install.sh failure rolls the tree back ────────────────────────────────
+# Rebuild the genuine full tarball (case 15 overwrote it) and run the
+# whole bootstrap (no --no-install) with pacman/sudo shims that succeed;
+# the fixture install.sh exits 99, so the swap must roll back to 1.0.
+(cd "$T/new" && tar -czf "$T/files/veltrix-1.1.tar.gz" veltrix-1.1)
+FULL_SHA="$(sha256sum "$T/files/veltrix-1.1.tar.gz" | awk '{print $1}')"
+chmod 644 "$T/files/veltrix-1.1.tar.gz"
+mkdir -p "$T/bin2"
+for tool in pacman sudo; do printf '#!/bin/bash\nexit 0\n' > "$T/bin2/$tool"; done
+printf '#!/bin/bash\necho "SHIM CALLED: curl" >&2\nexit 99\n' > "$T/bin2/curl"
+chmod +x "$T/bin2/"*
+chown -R nobody:nogroup "$T/bin2"
+setup_registered
+rc=0
+(cd "$T/home" && runuser -u nobody -- env HOME="$T/home" PATH="$T/bin2:/usr/bin:/bin" \
+    bash "$T/bootstrap.sh" --local-file "$T/files/veltrix-1.1.tar.gz" "$FULL_SHA") \
+    >"$T/boot.out" 2>"$T/boot.err" || rc=$?
+[ "$rc" != 0 ] || fail "install-failure bootstrap succeeded"
+grep -q "previous tree restored" "$T/boot.err" || fail "no rollback message: $(cat "$T/boot.err")"
+[ "$(cat "$REG/VERSION")" = "1.0" ] && [ "$(cat "$REG/changed.txt")" = "old content" ] \
+    || fail "install failure did not roll back the tree"
+[ ! -e "$PARENT/.veltrix-swap.json" ] || fail "rollback left the swap marker"
+pass "install.sh failure rolls back to the previous tree"
+
 echo "update-bootstrap-probe: ALL PASS"
