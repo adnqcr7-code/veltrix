@@ -222,10 +222,13 @@ def make_stub_ipc(bind: Path):
         "#!/bin/sh\n"
         "case \"$1\" in\n"
         # agentNewConversation is served here on purpose: the shell really does
-        # publish it, and the daemon's job is to drop it. A stub that omitted it
-        # would make the denylist assertion pass without the denylist.
+        # publish it, and the daemon's job is to drop it (it is not in the A10
+        # passthrough allowlist). A stub that omitted it would make the
+        # allowlist assertion pass without the allowlist. Keys are the shell's
+        # CANONICAL names — aliases ride in the `aliases` field, never as keys
+        # (ui/shell/app.ts listActions), so toggleCC is the key here too.
         "  listActions) printf '%s' "
-        "'{\"toggleControlCenter\":{\"desc\":\"Toggle the control center\"},"
+        "'{\"toggleCC\":{\"desc\":\"Toggle the control center\",\"aliases\":[\"toggleControlCenter\"]},"
         "\"launchApp\":{\"desc\":\"Launch an app\"},"
         "\"agentNewConversation\":{\"desc\":\"End the conversation and begin an empty one\"},\"widgetCatalog\":{\"desc\":\"Settings catalogue control plane\"}}' ;;\n"
         "  describeConfig) printf '%s' "
@@ -390,16 +393,19 @@ def probe_catalog_mcp(grant: bool):
         env = dict(os.environ, XDG_CONFIG_HOME=str(tmp), XDG_STATE_HOME=str(tmp / "state"),
                    GSETTINGS_BACKEND="keyfile", GSETTINGS_SCHEMA_DIR=str(SCHEMA_DIR),
                    PATH=f"{bind}:{os.environ.get('PATH', '')}")
+        # (name, args, canonical): the A10 passthrough refusal names the
+        # CANONICAL action (`widgetCatalog()` canonicalises to widgetCatalog).
+        specs = [
+            ("widgetCatalog", ["list"], "widgetCatalog"),
+            ("widgetCatalog", ["bar", "optional", "true"], "widgetCatalog"),
+            ("widgetCatalog()", ["cc", "optional", "true"], "widgetCatalog"),
+            ("settingsMonitor", ["mode", "DP-1", "1280x720@60"], "settingsMonitor"),
+            ("settingsWallpaper", ["set", "/tmp/wallpaper.png", "fade"], "settingsWallpaper"),
+        ]
         calls = [
             {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {
                 "name": "run_action", "arguments": {"name": name, "args": args}}}
-            for i, (name, args) in enumerate([
-                ("widgetCatalog", ["list"]),
-                ("widgetCatalog", ["bar", "optional", "true"]),
-                ("widgetCatalog()", ["cc", "optional", "true"]),
-                ("settingsMonitor", ["mode", "DP-1", "1280x720@60"]),
-                ("settingsWallpaper", ["set", "/tmp/wallpaper.png", "fade"]),
-            ], 1)
+            for i, (name, args, _canonical) in enumerate(specs, 1)
         ]
         run = subprocess.run(["gjs", "-m", str(REPO / "bin" / "veltrix-mcp")],
                              input="".join(json.dumps(c) + "\n" for c in calls),
@@ -414,7 +420,13 @@ def probe_catalog_mcp(grant: bool):
                 error = result.get("isError", False)
                 text = "".join(c.get("text", "") for c in result.get("content", []))
                 blocked = i > 0 and not grant
-                if error != blocked or ("config writes are disabled" if blocked else "fixture catalogue") not in text:
+                # A10: a config-write action without consent is refused by
+                # passthroughCheck with this exact wording (bin/veltrix-mcp,
+                # identical in veltrix-agent) — canonical name + consent label.
+                expected = (f"refused: {specs[i][2]} needs consent "
+                            "(Allow Agents to Change Settings) — enable it in Settings → AI"
+                            if blocked else "fixture catalogue")
+                if error != blocked or expected not in text:
                     problems.append(f"unexpected MCP result for call {i + 1}: {reply}")
         return problems
 
@@ -542,7 +554,8 @@ def main():
         # an eval; the Assistant must not be able to call it, because a reset
         # mid-turn strands the tool_call whose tool_result the next request has to
         # carry — and because starting over is not a move inside a turn.
-        # HIDDEN_ACTIONS is what enforces that, and it enforces it TWICE: the name
+        # The A10 passthrough allowlist (plus AGENT_NOT_OFFERED for the Settings
+        # control plane) is what enforces that, and it enforces it TWICE: the name
         # never enters run_action's index, and run_action resolves only through the
         # map built with the same filter. Both halves are asserted, because either
         # one alone is a false sense of safety — an unlisted-but-callable action is
@@ -563,14 +576,18 @@ def main():
                 if any(name in index for name in hidden_names):
                     problems.append("the hidden action is advertised in run_action's index")
                 # Guards the assertion above against passing on an EMPTY index (a
-                # listActions failure, which the daemon survives by design).
-                if "toggle_control_center" not in index:
-                    problems.append("a visible action is missing from the index — the stub or the index broke")
+                # listActions failure, which the daemon survives by design). The
+                # index offers the CANONICAL name in wire (snake_case) form —
+                # toggleCC as toggle_cc — never the toggleControlCenter alias.
+                if "toggle_cc" not in index or "launch_app" not in index:
+                    problems.append("a visible canonical action is missing from the index — the stub or the index broke")
+                if "toggle_control_center" in index or "toggleControlCenter" in index:
+                    problems.append("the toggleControlCenter alias is advertised in run_action's index")
             results = [e for e in events if e.get("t") == "toolresult"]
             if not results:
                 problems.append("the daemon never dispatched the call — nothing was resolved either way")
             elif any(r.get("ok") for r in results):
-                problems.append("a hidden action RESOLVED and ran — the denylist is advisory, not enforcing")
+                problems.append("a hidden action RESOLVED and ran — the allowlist is advisory, not enforcing")
             report(f"{hidden_mode}: unreachable, not just unlisted", problems, events, stderr_lines)
 
         Mock.reset("computer_use")
