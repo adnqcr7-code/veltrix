@@ -224,6 +224,46 @@ function sameApp(a, b) {
     return x.length > 2 && y.length > 2 && (x.includes(y) || y.includes(x))
 }
 
+// ── protected identities: Veltrix's own shell/Settings are NEVER a
+// computer-use target (A9) ────────────────────────────────────────────────────
+// The consent toggles that gate this very layer live in Settings → AI. If
+// perception/action could reach the Settings (or shell) tree, an agent with
+// perception+control on but config-write/screenshot OFF could flip its own
+// gates. So every helper refuses Veltrix-owned identities outright — by
+// app-id/class, process/comm name, and AT-SPI application name — and, just
+// as important, excludes protected CANDIDATES when a generic filter
+// ("settings") would otherwise match them through sameApp(). KEEP IDENTICAL
+// in veltrix-a11y, veltrix-act, veltrix-click and veltrix-type.
+const PROTECTED_IDENTITIES = new Set([
+    "org.veltrix.desktop", "org.veltrix.settings", "org.veltrix.settingsnative",
+    "org.veltrix.settingslegacy", "org.veltrix.shell", "org.veltrix.greeter",
+    "org.veltrix.lock", "org.veltrix.installer", "org.veltrix.dock",
+    "veltrix-settings", "veltrix-setting", "veltrix-settings-legacy",
+    "veltrix-shell", "veltrix-greeter", "veltrix-lock", "veltrix-installer",
+    "veltrix-install", "veltrix-about", "veltrix-dock", "nk-settings",
+    "veltrix-display-selector", "veltrix-settings-ime",
+])
+function isProtectedIdentity(name) {
+    if (!name) return false
+    const n = String(name).trim().toLowerCase()
+    if (!n) return false
+    if (n === "org.veltrix" || n.startsWith("org.veltrix.")) return true
+    if (PROTECTED_IDENTITIES.has(n)) return true
+    // AT-SPI application names are human strings ("Veltrix Settings",
+    // "VELTRIX", "Veltrix Lock Screen"): any name whose first token claims
+    // the Veltrix identity is treated as ours. A bare "settings" is NOT
+    // protected by itself — the candidate check below is what stops it
+    // matching the real Settings app through sameApp().
+    return nameTokens(name)[0] === "veltrix"
+}
+function anyProtectedIdentity(names) {
+    return (names || []).some(n => isProtectedIdentity(n))
+}
+const PROTECTED_REFUSAL =
+    "refused: Veltrix's own shell/Settings windows are never a computer-use target "
+    + "(the consent toggles live there) — use query_ui / the settingsPage action to "
+    + "look at or open them, and ask the user to change a consent toggle themselves"
+
 // ── AT-SPI node resolution (window-relative centre) ──────────────────────────
 function children(acc) {
     const n = safe(() => acc.get_child_count(), 0), out = []
@@ -376,7 +416,9 @@ function findNodeCentres(appFilter, nodeName, roleFilter, targetPid) {
             if (desktop) {
                 const app = safe(() => desktop.get_child_at_index(idx), null)
                 const resolvedPid = safe(() => app?.get_process_id(), 0)
-                if (app && resolvedPid === targetPid) {
+                // A9: never resolve nodes inside a protected app, even if
+                // it is the focused window under a spoofed class.
+                if (app && resolvedPid === targetPid && !isProtectedIdentity(nameOf(app))) {
                     for (const win of children(app)) visit(win, 0)
                     return { hits: exact.length ? exact : partial, seen: [...seen] }
                 }
@@ -392,6 +434,7 @@ function findNodeCentres(appFilter, nodeName, roleFilter, targetPid) {
     // Same two-pass app selection as veltrix-act: strict substring, then the
     // tolerant rescue. Decided on names before walking, so the rescue is free.
     const named = children(desktop).map(app => [app, nameOf(app) || "?"])
+        .filter(([, n]) => !isProtectedIdentity(n))   // A9: never a target
     let targets = named.filter(([, n]) => n.toLowerCase().includes(appFilter))
     if (!targets.length) targets = named.filter(([, n]) => sameApp(n, appFilter))
     for (const [app] of targets)
@@ -484,6 +527,10 @@ function main() {
         emit({ error: "usage: veltrix-click app|rclick-app|hover-app <app> <node> [role] [occurrence] | at|rclick-at|hover-at <app> <x> <y> | scroll-app <app> <node> <dx> <dy> [role] [occurrence] | scroll-at <app> <x> <y> <dx> <dy> | drag-app <app> <from-node> <to-node> [from-role] [from-occurrence] [to-role] [to-occurrence] | drag-at <app> <x1> <y1> <x2> <y2>" })
         return
     }
+    if (isProtectedIdentity(app)) {
+        emit({ error: PROTECTED_REFUSAL })
+        return
+    }
     // Past the guards, so this call is going to act: make room for it. The yield
     // must wrap the FOCUS CHECK too, not just the injection — before the shell lets
     // go, the check cannot pass by construction (see yieldInput).
@@ -502,6 +549,13 @@ function act(mode, app, spec, islandBounds) {
     // Fresh geometry + focus check, immediately before acting.
     const aw = runJson(`${WM} activewindow`)
     const activeClass = (aw?.class ?? "").toLowerCase()
+    // A9: the focused window itself being Veltrix shell/Settings is a
+    // refusal however the caller named it ("settings" included) — the
+    // consent toggles are in there.
+    if (isProtectedIdentity(activeClass) || isProtectedIdentity(aw?.initialClass)) {
+        emit({ error: PROTECTED_REFUSAL, active: activeClass })
+        return
+    }
     const focused = sameApp(activeClass, app)
     if (!focused) {
         // Hand back the address of the window that WAS meant, so recovery is one
@@ -577,6 +631,47 @@ function act(mode, app, spec, islandBounds) {
         }
     }
 
+    // A9 bounds check: every point (click/hover/scroll target AND both drag
+    // ends, node centres included — a stale AT-SPI centre is still a point)
+    // must land INSIDE the focused/target window's geometry. Naming the
+    // focused app must never be a licence to land a click on another
+    // window, a consent dialog, or a terminal beside it. No geometry = no
+    // click (fail closed).
+    const winW = Array.isArray(aw.size) ? aw.size[0] : NaN
+    const winH = Array.isArray(aw.size) ? aw.size[1] : NaN
+    if (!Number.isFinite(winW) || !Number.isFinite(winH) || winW <= 0 || winH <= 0
+            || !Array.isArray(aw.at) || !Number.isFinite(aw.at[0]) || !Number.isFinite(aw.at[1])) {
+        emit({ error: `refused: could not read the focused window's geometry, so the point cannot be bounds-checked` })
+        return
+    }
+    const inWindow = (x, y) => Number.isFinite(x) && Number.isFinite(y)
+        && x >= 0 && x < winW && y >= 0 && y < winH
+    if (!inWindow(relX, relY) || (isDrag && !inWindow(relX2, relY2))) {
+        emit({ error: `refused: point (${relX},${relY})${isDrag ? ` → (${relX2},${relY2})` : ""} is outside the focused window "${app}" (${winW}×${winH}) — coordinates are window-relative and must land inside it` })
+        return
+    }
+    // Overlap check: a protected Veltrix window stacked over the target
+    // would take the click even though the point is inside the target's
+    // rect. If any mapped, visible protected window contains a point,
+    // refuse — the consent toggles must be unreachable by coordinates too.
+    const clients = runJson(`${WM} clients`)
+    if (Array.isArray(clients)) {
+        const points = isDrag ? [[relX, relY], [relX2, relY2]] : [[relX, relY]]
+        for (const w of clients) {
+            if (!isProtectedIdentity(w.class) && !isProtectedIdentity(w.initialClass)) continue
+            if (w.mapped === false || w.hidden === true) continue
+            if (!Array.isArray(w.at) || !Array.isArray(w.size)) continue
+            for (const [px, py] of points) {
+                const gx = aw.at[0] + px, gy = aw.at[1] + py
+                if (gx >= w.at[0] && gx < w.at[0] + w.size[0]
+                        && gy >= w.at[1] && gy < w.at[1] + w.size[1]) {
+                    emit({ error: PROTECTED_REFUSAL + " (a Veltrix window covers that point)" })
+                    return
+                }
+            }
+        }
+    }
+
     // Map: window-relative (logical) → global → output-relative + logical extent.
     // SAME convention as the overview minimap (ui/shell/common/WorkspaceSchematic.ts:
     // logicalW = monitor.width / scale; tile = (client − monitor.origin) * k) — that
@@ -627,6 +722,21 @@ function act(mode, app, spec, islandBounds) {
             Math.hypot(cursorNow.x - cursorBase.x, cursorNow.y - cursorBase.y) > 10) {
         visual("cancel")
         emit({ ok: false, error: "aborted: the user moved the mouse during the action animation — user input takes priority; retry when the pointer is idle" })
+        return
+    }
+    // Re-verify focus + geometry after the animation: the window that was
+    // bounds-checked must still be the focused window in the same place,
+    // or the point may now land on whatever replaced it (A9).
+    const aw2 = runJson(`${WM} activewindow`)
+    const sameWindow = aw2 && !isProtectedIdentity(aw2.class)
+        && !isProtectedIdentity(aw2.initialClass)
+        && (aw.address && aw2.address ? aw2.address === aw.address
+            : sameApp((aw2.class ?? "").toLowerCase(), app))
+        && Array.isArray(aw2.at) && aw2.at[0] === aw.at[0] && aw2.at[1] === aw.at[1]
+        && Array.isArray(aw2.size) && aw2.size[0] === winW && aw2.size[1] === winH
+    if (!sameWindow) {
+        visual("cancel")
+        emit({ ok: false, error: "aborted: the focused window changed during the action animation — retry when it is stable" })
         return
     }
     // Ripple ≈ the real click (drag: the glide runs concurrently with the real drag).

@@ -16,6 +16,15 @@
 #             bootstrap — the same install that put the system here. Refuses,
 #             loudly, when the release has no tarball, no bootstrap.sh, or no
 #             verifiable hash, and does nothing when no newer release exists.
+#             BOOTSTRAP TRUST (A15, 2026-12-19): the tarball asset is
+#             matched by EXACT name (veltrix-<latest>.tar.gz — never
+#             first-match), and bootstrap.sh is executed only after
+#             verification: its API digest / .sha256 sidecar when the
+#             release publishes one (a mismatch aborts), otherwise the
+#             bootstrap.sh extracted from the hash-verified full
+#             tarball. Every curl is https-only (proto + redirects);
+#             plain http exists only for the test API override on
+#             localhost. Asset URLs from the API must be https too.
 #             FAST UPDATE (2026-11-14): when the release also carries a
 #             delta asset for the installed version
 #             (veltrix-<latest>-delta-from-<current>.tar.gz), the updater
@@ -97,6 +106,28 @@ _is_sha256() {
     [ "${#1}" -eq 64 ] || return 1
     case "$1" in *[!0-9a-f]*) return 1 ;; esac
     return 0
+}
+
+# curl, https-only (A15). The one exception is the test API override
+# (VELTRIX_OS_RELEASES_API_URL) pointing at a localhost fixture server —
+# a shipped install leaves it unset, and then http is refused by curl
+# itself, redirects included.
+_curl_https() {
+    if [ -n "${VELTRIX_OS_RELEASES_API_URL:-}" ]; then
+        curl --proto '=http,https' --proto-redir '=http,https' "$@"
+    else
+        curl --proto '=https' --proto-redir '=https' "$@"
+    fi
+}
+# Asset/sidecar URLs come from the API response (remote input): they must
+# be https, or http://127.0.0.1 under the test override.
+_url_is_trusted() {
+    case "$1" in
+        https://*) return 0 ;;
+        http://127.0.0.1*|http://localhost*)
+            [ -n "${VELTRIX_OS_RELEASES_API_URL:-}" ] ;;
+        *) return 1 ;;
+    esac
 }
 
 # ── DEV path: update from the developer's own registered clone ─────────────────
@@ -201,7 +232,7 @@ if $_github_install; then
         echo "veltrix-update: python3 is required to read the GitHub release (it ships with the install)." >&2
         exit 1
     }
-    if ! _api_json="$(curl -fsSL --max-time 15 "$RELEASES_API")"; then
+    if ! _api_json="$(_curl_https -fsSL --max-time 15 "$RELEASES_API")"; then
         echo "veltrix-update: could not reach the GitHub releases API — check your network and retry." >&2
         echo "               (Install untouched.)" >&2
         exit 1
@@ -231,13 +262,17 @@ except Exception:
     sys.exit(2)
 current = sys.argv[1] if len(sys.argv) > 1 else ""
 tag = rel.get("tag_name") or ""
-tarball_name = ""
+# EXACT name only (A15): the full tarball is veltrix-<latest>.tar.gz.
+# First-match let a stale/kit tarball listed earlier win over the asset
+# for this tag, and .release (written from the tag) then disagreed with
+# what actually installed.
+latest = tag[1:] if tag.startswith("v") else tag
+tarball_name = "veltrix-%s.tar.gz" % latest if latest else ""
 tarball_url = ""
 tarball_digest = ""
 for a in rel.get("assets") or []:
-    n = a.get("name") or ""
-    if n.startswith("veltrix-") and n.endswith(".tar.gz") and "-delta-from-" not in n:
-        tarball_name, tarball_url = n, a.get("browser_download_url") or ""
+    if (a.get("name") or "") == tarball_name:
+        tarball_url = a.get("browser_download_url") or ""
         tarball_digest = a.get("digest") or ""
         break
 def url_for(pred):
@@ -251,9 +286,8 @@ def digest_for(name):
             return a.get("digest") or ""
     return ""
 delta_name = ""
-if tarball_name.startswith("veltrix-") and tarball_name.endswith(".tar.gz") and current:
-    tarball_ver = tarball_name[len("veltrix-"):-len(".tar.gz")]
-    delta_name = "veltrix-%s-delta-from-%s.tar.gz" % (tarball_ver, current)
+if latest and current:
+    delta_name = "veltrix-%s-delta-from-%s.tar.gz" % (latest, current)
 print(tag)
 print(tarball_name)
 print(tarball_url)
@@ -263,6 +297,8 @@ print(tarball_digest)
 print(url_for(lambda n: delta_name != "" and n == delta_name))
 print(digest_for(delta_name) if delta_name else "")
 print(url_for(lambda n: delta_name != "" and n == delta_name + ".sha256"))
+print(digest_for("bootstrap.sh"))
+print(url_for(lambda n: n == "bootstrap.sh.sha256"))
 ' "$_current")"; then
         echo "veltrix-update: the GitHub API answer did not parse — aborting, install untouched." >&2
         exit 1
@@ -278,6 +314,8 @@ print(url_for(lambda n: delta_name != "" and n == delta_name + ".sha256"))
       IFS= read -r _delta_url
       IFS= read -r _delta_digest
       IFS= read -r _delta_sidecar_url
+      IFS= read -r _bootstrap_digest
+      IFS= read -r _bootstrap_sidecar_url
     } <<< "$_release_info" || true
     [ -n "$_latest_tag" ] || {
         echo "veltrix-update: the latest release has no tag — aborting, install untouched." >&2
@@ -295,14 +333,16 @@ print(url_for(lambda n: delta_name != "" and n == delta_name + ".sha256"))
         echo "veltrix-update: the latest release tag '$_latest_tag' is not a version — aborting, install untouched." >&2
         exit 1
     fi
-    case "$_tarball_name" in
-        veltrix-*.tar.gz) : ;;
-        *)
-            echo "veltrix-update: release $_latest_tag has an unexpected tarball name '$_tarball_name' — aborting, install untouched." >&2
+    if [ "$_tarball_name" != "veltrix-$_latest.tar.gz" ]; then
+        echo "veltrix-update: release $_latest_tag tarball name '$_tarball_name' is not exactly veltrix-$_latest.tar.gz — aborting, install untouched." >&2
+        exit 1
+    fi
+    for _u in "$_tarball_url" "$_bootstrap_url" "$_sidecar_url" "$_delta_url" "$_delta_sidecar_url" "$_bootstrap_sidecar_url"; do
+        if [ -n "$_u" ] && ! _url_is_trusted "$_u"; then
+            echo "veltrix-update: release asset URL '$_u' is not https — aborting, install untouched." >&2
             exit 1
-            ;;
-    esac
-    case "$_tarball_name" in */*|*..*) echo "veltrix-update: tarball name '$_tarball_name' contains a path — aborting, install untouched." >&2; exit 1 ;; esac
+        fi
+    done
     if ! veltrix_release_newer "$_latest" "$_current"; then
         echo "veltrix-update: already up to date (installed $_current; latest release is $_latest)."
         exit 0
@@ -324,7 +364,7 @@ print(url_for(lambda n: delta_name != "" and n == delta_name + ".sha256"))
         exit 1
     fi
     if [ -z "$_expected" ] && [ -n "$_sidecar_url" ]; then
-        if _sidecar_hash="$(curl -fsSL --max-time 15 "$_sidecar_url" | awk '{print $1}')"; then
+        if _sidecar_hash="$(_curl_https -fsSL --max-time 15 "$_sidecar_url" | awk '{print $1}')"; then
             if _is_sha256 "$_sidecar_hash"; then
                 _expected="$_sidecar_hash"
             else
@@ -352,7 +392,7 @@ print(url_for(lambda n: delta_name != "" and n == delta_name + ".sha256"))
         _delta_url=""; _delta_expected=""
     fi
     if [ -n "$_delta_url" ] && [ -z "$_delta_expected" ] && [ -n "$_delta_sidecar_url" ]; then
-        if _delta_sidecar_hash="$(curl -fsSL --max-time 15 "$_delta_sidecar_url" | awk '{print $1}')"; then
+        if _delta_sidecar_hash="$(_curl_https -fsSL --max-time 15 "$_delta_sidecar_url" | awk '{print $1}')"; then
             if _is_sha256 "$_delta_sidecar_hash"; then
                 _delta_expected="$_delta_sidecar_hash"
             else
@@ -371,9 +411,86 @@ print(url_for(lambda n: delta_name != "" and n == delta_name + ".sha256"))
 
     _tmp="$(mktemp -d)"
     trap 'rm -rf "$_tmp"' EXIT
-    if ! curl -fSL --proto=https -o "$_tmp/bootstrap.sh" "$_bootstrap_url"; then
-        echo "veltrix-update: could not download the release's bootstrap.sh — aborting, install untouched." >&2
+    # ── Verify bootstrap.sh before executing it (A15) ────────────────────────
+    # Preferred: the release publishes a hash for bootstrap.sh itself (API
+    # digest, or a bootstrap.sh.sha256 sidecar) — download it and check.
+    # A published hash that does not match is an abort, never a fallback:
+    # silently using different code after a mismatch is how a tampered
+    # asset wins. When the release publishes NO bootstrap hash, download
+    # the full tarball, verify it against its published hash (already
+    # resolved above), and extract bootstrap.sh FROM the verified
+    # tarball — the delta fast path can still run with that bootstrap,
+    # and the full fallback then reuses the local tarball. Either way,
+    # unverified code never executes.
+    _bootstrap_expected="${_bootstrap_digest#sha256:}"
+    if [ -n "$_bootstrap_expected" ] && ! _is_sha256 "$_bootstrap_expected"; then
+        echo "veltrix-update: the API digest for bootstrap.sh is malformed — aborting, install untouched." >&2
         exit 1
+    fi
+    if [ -z "$_bootstrap_expected" ] && [ -n "$_bootstrap_sidecar_url" ]; then
+        if _bs_hash="$(_curl_https -fsSL --max-time 15 "$_bootstrap_sidecar_url" | awk '{print $1}')"; then
+            if _is_sha256 "$_bs_hash"; then
+                _bootstrap_expected="$_bs_hash"
+            else
+                echo "veltrix-update: the bootstrap.sh sidecar did not contain a valid SHA-256 hash — aborting, install untouched." >&2
+                exit 1
+            fi
+        else
+            echo "veltrix-update: could not download the bootstrap.sh sidecar — aborting, install untouched." >&2
+            exit 1
+        fi
+    fi
+    _local_tarball=""
+    if [ -n "$_bootstrap_expected" ]; then
+        if ! _curl_https -fSL -o "$_tmp/bootstrap.sh" "$_bootstrap_url"; then
+            echo "veltrix-update: could not download the release bootstrap.sh — aborting, install untouched." >&2
+            exit 1
+        fi
+        _bootstrap_actual="$(sha256sum "$_tmp/bootstrap.sh" | awk '{print $1}')"
+        if [ "$_bootstrap_actual" != "$_bootstrap_expected" ]; then
+            echo "veltrix-update: SHA-256 MISMATCH for bootstrap.sh — refusing to execute it. Install untouched." >&2
+            echo "               expected: $_bootstrap_expected" >&2
+            echo "               actual:   $_bootstrap_actual" >&2
+            exit 1
+        fi
+        echo "veltrix-update: bootstrap.sh verified against its published hash."
+    else
+        echo "veltrix-update: release publishes no bootstrap.sh hash — verifying the full tarball and using the bootstrap.sh inside it."
+        _local_tarball="$_tmp/$_tarball_name"
+        if ! _curl_https -fSL -o "$_local_tarball" "$_tarball_url"; then
+            echo "veltrix-update: could not download the release tarball — aborting, install untouched." >&2
+            exit 1
+        fi
+        _tarball_actual="$(sha256sum "$_local_tarball" | awk '{print $1}')"
+        if [ "$_tarball_actual" != "$_expected" ]; then
+            echo "veltrix-update: SHA-256 MISMATCH for $_tarball_name — refusing to extract bootstrap.sh from it. Install untouched." >&2
+            exit 1
+        fi
+        # Extract exactly veltrix-<latest>/bootstrap.sh, regular file,
+        # size-capped, no symlink — nothing else from the tarball runs.
+        if ! python3 - "$_local_tarball" "$_latest" "$_tmp/bootstrap.sh" <<'PY'
+import os, sys, tarfile
+tarball, ver, dest = sys.argv[1], sys.argv[2], sys.argv[3]
+want = "veltrix-%s/bootstrap.sh" % ver
+try:
+    with tarfile.open(tarball, "r:gz") as tf:
+        member = tf.getmember(want)
+        if not member.isfile() or member.size > 2 << 20:
+            sys.exit(1)
+        data = tf.extractfile(member).read()
+except Exception:
+    sys.exit(1)
+fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+try:
+    os.write(fd, data)
+finally:
+    os.close(fd)
+PY
+        then
+            echo "veltrix-update: verified tarball has no usable bootstrap.sh — aborting, install untouched." >&2
+            exit 1
+        fi
+        echo "veltrix-update: bootstrap.sh taken from the hash-verified tarball."
     fi
     echo "veltrix-update: updating $_current → $_latest from GitHub ($_latest_tag)…"
     # Interactive on purpose (no --noconfirm anywhere below): the bootstrap
@@ -400,7 +517,13 @@ print(url_for(lambda n: delta_name != "" and n == delta_name + ".sha256"))
         fi
     fi
     if [ "$_updated" = false ]; then
-        if ! bash "$_tmp/bootstrap.sh" "$_tarball_url" "$_expected"; then
+        _full_ok=false
+        if [ -n "$_local_tarball" ]; then
+            bash "$_tmp/bootstrap.sh" --local-file "$_local_tarball" "$_expected" && _full_ok=true
+        else
+            bash "$_tmp/bootstrap.sh" "$_tarball_url" "$_expected" && _full_ok=true
+        fi
+        if [ "$_full_ok" = false ]; then
             echo "veltrix-update: the update failed — your current install is untouched." >&2
             echo "               (Photograph the output above and report it; do not re-run blindly.)" >&2
             exit 1
@@ -408,7 +531,9 @@ print(url_for(lambda n: delta_name != "" and n == delta_name + ".sha256"))
     fi
     # The bootstrap records the release from the tarball name; the tag is
     # authoritative, so write it as well (belt and braces).
-    printf '%s\n' "$_latest" > "$CONFIG_DIR/.release"
+    mkdir -p "$CONFIG_DIR"
+    _release_tmp="$(mktemp "$CONFIG_DIR/.release.XXXXXX")"
+    printf '%s\n' "$_latest" > "$_release_tmp" && mv -f "$_release_tmp" "$CONFIG_DIR/.release"
     echo "veltrix-update: $_current → $_latest."
     # Reload the running shell so the new bundle takes effect now; greeter
     # and lockscreen pick theirs up on next use.
@@ -504,7 +629,7 @@ echo "    # see the README. The key commands are commented out on purpose and" >
 echo "    # must not run until a release publishes the repo and the real key." >&2
 echo "    # (The fingerprint that used to be printed here was upstream Nidara's" >&2
 echo "    # key; it must not be trusted for this fork.)" >&2
-echo "    # curl --proto=https -O https://adnqcr7-code.github.io/veltrix-repo/veltrix.gpg" >&2
+echo "    # curl --proto '=https' -O https://adnqcr7-code.github.io/veltrix-repo/veltrix.gpg" >&2
 echo "    # sudo pacman-key --add veltrix.gpg" >&2
 echo "    # sudo pacman-key --lsign-key <FINGERPRINT — published with the first release>" >&2
 echo "" >&2

@@ -28,6 +28,9 @@
 // window has focus), unlike do_action. So <app> is REQUIRED and we verify it is
 // Hyprland's ACTIVE window before injecting; otherwise we refuse. A keystroke
 // can only land in the app the agent named, while it is actually focused.
+// Veltrix's own shell/Settings are refused outright however named or focused
+// (protected identities below): a Space/Enter there could flip the very
+// consent toggles that gate this layer.
 //
 // Governance: same gate as veltrix-act — BOTH `allowComputerControl` AND
 // `allowComputerUse` must be true in org.veltrix.ai (Settings → AI). The shell shows
@@ -115,13 +118,19 @@ function yieldInput(verb) {
     try { GLib.spawn_command_line_sync(`timeout 3 veltrix-ipc yieldInput ${verb}`) } catch {}
 }
 
-// Hyprland's focused window class (lowercased), e.g. "telegramdesktop".
-function hyprActiveClass() {
+// The focused window's identity: class (lowercased, e.g. "telegramdesktop")
+// plus initialClass. That pair is the focused-window identity this helper
+// has — it walks no AT-SPI tree, so there is no AT-SPI application name to
+// check here; class/initialClass are exactly what veltrix-click checks for
+// its focused window, and every Veltrix-owned window carries a protected
+// class/initialClass (org.veltrix.* or an enumerated id below).
+function hyprActiveWindow() {
     try {
         const [ok, out] = GLib.spawn_command_line_sync(`${WM} activewindow`)
         if (!ok) return null
-        const cls = (JSON.parse(new TextDecoder().decode(out)).class || "").toLowerCase()
-        return cls || null
+        const aw = JSON.parse(new TextDecoder().decode(out))
+        const cls = (aw.class || "").toLowerCase()
+        return cls ? { class: cls, initialClass: aw.initialClass || "" } : null
     } catch {
         return null
     }
@@ -163,6 +172,46 @@ function sameApp(a, b) {
     return x.length > 2 && y.length > 2 && (x.includes(y) || y.includes(x))
 }
 
+// ── protected identities: Veltrix's own shell/Settings are NEVER a
+// computer-use target (A9) ────────────────────────────────────────────────────
+// The consent toggles that gate this very layer live in Settings → AI. If
+// perception/action could reach the Settings (or shell) tree, an agent with
+// perception+control on but config-write/screenshot OFF could flip its own
+// gates. So every helper refuses Veltrix-owned identities outright — by
+// app-id/class, process/comm name, and AT-SPI application name — and, just
+// as important, excludes protected CANDIDATES when a generic filter
+// ("settings") would otherwise match them through sameApp(). KEEP IDENTICAL
+// in veltrix-a11y, veltrix-act, veltrix-click and veltrix-type.
+const PROTECTED_IDENTITIES = new Set([
+    "org.veltrix.desktop", "org.veltrix.settings", "org.veltrix.settingsnative",
+    "org.veltrix.settingslegacy", "org.veltrix.shell", "org.veltrix.greeter",
+    "org.veltrix.lock", "org.veltrix.installer", "org.veltrix.dock",
+    "veltrix-settings", "veltrix-setting", "veltrix-settings-legacy",
+    "veltrix-shell", "veltrix-greeter", "veltrix-lock", "veltrix-installer",
+    "veltrix-install", "veltrix-about", "veltrix-dock", "nk-settings",
+    "veltrix-display-selector", "veltrix-settings-ime",
+])
+function isProtectedIdentity(name) {
+    if (!name) return false
+    const n = String(name).trim().toLowerCase()
+    if (!n) return false
+    if (n === "org.veltrix" || n.startsWith("org.veltrix.")) return true
+    if (PROTECTED_IDENTITIES.has(n)) return true
+    // AT-SPI application names are human strings ("Veltrix Settings",
+    // "VELTRIX", "Veltrix Lock Screen"): any name whose first token claims
+    // the Veltrix identity is treated as ours. A bare "settings" is NOT
+    // protected by itself — the candidate check below is what stops it
+    // matching the real Settings app through sameApp().
+    return nameTokens(name)[0] === "veltrix"
+}
+function anyProtectedIdentity(names) {
+    return (names || []).some(n => isProtectedIdentity(n))
+}
+const PROTECTED_REFUSAL =
+    "refused: Veltrix's own shell/Settings windows are never a computer-use target "
+    + "(the consent toggles live there) — use query_ui / the settingsPage action to "
+    + "look at or open them, and ask the user to change a consent toggle themselves"
+
 // Tolerant match between the user's <app> filter and the active window class
 // ("telegram" vs "org.telegram.desktop"/"TelegramDesktop", and "gtk4-widget-factory"
 // — the name query_app answers to — vs "org.gtk.WidgetFactory4").
@@ -180,7 +229,8 @@ function focusHint(app) {
         const [ok, out] = GLib.spawn_command_line_sync(`${WM} clients`)
         if (!ok) return null
         const wins = JSON.parse(new TextDecoder().decode(out))
-        const hit = wins.find(w => focusMatches((w.class || "").toLowerCase(), app))
+        const hit = wins.find(w => !anyProtectedIdentity([w.class, w.initialClass])
+            && focusMatches((w.class || "").toLowerCase(), app))
         return hit ? { address: hit.address, class: hit.class, title: hit.title } : null
     } catch {
         return null
@@ -234,6 +284,11 @@ function main() {
         return
     }
 
+    if (isProtectedIdentity(app)) {
+        emit({ error: PROTECTED_REFUSAL })
+        return
+    }
+
     const wtype = GLib.find_program_in_path("wtype")
     if (!wtype) {
         emit({ error: "wtype not found — re-run install.sh (it is the Wayland keyboard backend)" })
@@ -254,7 +309,15 @@ function main() {
 
 function inject(mode, app, payload, wtype) {
     // Focus gate: only inject into the named app while it is actually focused.
-    const active = hyprActiveClass()
+    const aw = hyprActiveWindow()
+    const active = aw?.class ?? null
+    // A9: the focused window itself being Veltrix shell/Settings is a
+    // refusal however the caller named it ("settings" included) — the
+    // consent toggles are in there, and Space/Enter would flip them.
+    if (isProtectedIdentity(active) || isProtectedIdentity(aw?.initialClass)) {
+        emit({ error: PROTECTED_REFUSAL, active })
+        return
+    }
     if (!focusMatches(active, app)) {
         // Name the remedy that WORKS. This used to say "do_app_action … SetFocus",
         // which is a dead end we had already measured: GTK4 dropped ATK, its AT-SPI

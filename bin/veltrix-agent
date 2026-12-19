@@ -11,9 +11,9 @@
 // on this machine only — no key, no cloud) and executes the model's tool
 // calls by shelling out to `veltrix-ipc` — the SAME official door the CLI and
 // veltrix-mcp use. So the assistant is just another client of the gated surface:
-// Settings → AI gates (allowConfigWrite …) and the kill switch apply for free,
-// and a new IPC action becomes usable with zero changes here (run_action is a
-// passthrough — 100% coverage, like the MCP server).
+// Settings → AI gates (allowConfigWrite …) and the kill switch apply, and
+// run_action reaches only the shared explicit allowlist with per-action
+// consent classes (A10 — same table as the MCP server, default-deny).
 //
 // Plain GJS on purpose (same pattern as veltrix-mcp / veltrix-portal): no Node,
 // no npm deps on installed systems. HTTP is `curl -N` streaming SSE as a
@@ -51,6 +51,171 @@ function aiSetting(key) {
         return undefined
     }
 }
+
+// ── Agent passthrough allowlist + consent classes (A10) ──────────────────────
+// run_action is NOT a denylist passthrough any more. Only the actions below
+// may be reached by an agent client (MCP or the built-in Assistant), each
+// with a consent class; anything else — shell plumbing (hideForLock,
+// yieldInput, agentPointer, notifyComputerAction, disableComputerControl),
+// conversation destruction (agentNewConversation), the network-secret
+// control plane (takeNetworkCancel), keyboard-walk keybind actions
+// (focusBar/focusDock), and any FUTURE shell action — is refused by
+// default until it is deliberately added here with a class. Persistent /
+// state-changing actions ride the consent that matches what they change:
+// config writes need allow-config-write, a compositor reload (which
+// re-runs config incl. autostart) needs config-write or file-write,
+// screenshots need allow-screenshot, closing a window needs
+// allow-window-close. Read / reversible-UI / window-management / launch
+// classes need no extra consent beyond the client's own gate (allow-mcp
+// for MCP; the Assistant is user-summoned), matching the shell's
+// documented ungated WM posture. KEEP IDENTICAL in veltrix-mcp and
+// veltrix-agent — the two clients must not disagree about authority.
+const PASSTHROUGH_ALLOWLIST = {
+    // read — no state change
+    listActions: "read", dumpState: "read", describeConfig: "read",
+    getConfig: "read", listWindows: "read", listWorkspaces: "read",
+    listApps: "read", queryUI: "read", getWorkspaceMode: "read",
+    // ui — reversible shell surfaces
+    toggleCC: "ui", toggleNC: "ui", togglePrism: "ui", toggleAppGrid: "ui",
+    toggleOverview: "ui", togglePlayer: "ui", toggleAgent: "ui",
+    toggleAbout: "ui", toggleBarOverlay: "ui", openSettings: "ui",
+    settingsPage: "ui", settingsApp: "ui", setIsland: "ui",
+    openWindowMenu: "ui",
+    // wm — reversible window/workspace operations
+    focusWorkspace: "wm", focusDirection: "wm", focusWindow: "wm",
+    moveWindowToWorkspace: "wm", toggleFloat: "wm", toggleFullscreen: "wm",
+    centerWindow: "wm", togglePin: "wm", togglePseudo: "wm",
+    toggleGroup: "wm", moveWindowOutOfGroup: "wm",
+    sendWindowToSpecial: "wm", setLayout: "wm",
+    launchApp: "launch",
+    closeWindow: "window-close",
+    // config-write — persistent state
+    setConfig: "config-write", setWallpaper: "config-write",
+    setWorkspaceMode: "config-write", toggleWorkspaceMode: "config-write",
+    settingsMonitor: "config-write", settingsWallpaper: "config-write",
+    widgetCatalog: "config-write",   // `list` form downgraded to read below
+    reloadCompositor: "reload",
+    screenshot: "screenshot",
+}
+const PASSTHROUGH_ALIASES = {
+    toggleControlCenter: "toggleCC", toggleNotificationCenter: "toggleNC",
+    toggleSearch: "togglePrism", toggleSettings: "openSettings",
+    "set-wallpaper": "setWallpaper", reloadHyprland: "reloadCompositor",
+}
+// Consent class → acceptable org.veltrix.ai keys (any one grants).
+const PASSTHROUGH_CONSENT = {
+    "read": [], "ui": [], "wm": [], "launch": [],
+    "config-write": ["allow-config-write"],
+    "reload": ["allow-config-write", "allow-file-write"],
+    "screenshot": ["allow-screenshot"],
+    "window-close": ["allow-window-close"],
+}
+const CONSENT_LABELS = {
+    "allow-config-write": "Allow Agents to Change Settings",
+    "allow-file-write": "Allow Agents to Edit Files",
+    "allow-screenshot": "Allow Agents to Capture the Screen",
+    "allow-window-close": "Allow Agents to Close Windows",
+}
+
+// ── Screenshot path confinement (A14, client side) ───────────────────────────
+// An agent-supplied screenshot path must resolve inside
+// ~/Pictures/Screenshots, must be a new .png file, and must not traverse
+// a symlink. allow-screenshot is consent to capture the screen, never
+// consent to overwrite an arbitrary user-writable file. The shell
+// enforces the same confinement independently (defence in depth); this
+// check runs first so a refusal names the rule. No path at all stays
+// legal — the shell then picks its own default location.
+function screenshotsDir() {
+    return GLib.build_filenamev([GLib.get_home_dir(), "Pictures", "Screenshots"])
+}
+function screenshotPathCheck(path) {
+    const dir = screenshotsDir()
+    const refuse = why => ({ error:
+        `refused: screenshot path ${why} — agent-supplied paths must be a new `
+        + `.png file inside ${dir} (or omit the path and let the shell choose)` })
+    if (typeof path !== "string" || !path.trim() || path.includes("\0"))
+        return refuse("is empty or invalid")
+    // The screenshots dir itself must be a real directory, not a symlink
+    // planted to redirect the write elsewhere.
+    for (const p of [GLib.path_get_dirname(dir), dir]) {
+        if (GLib.file_test(p, GLib.FileTest.IS_SYMLINK))
+            return refuse(`cannot be checked because ${p} is a symlink`)
+    }
+    if (!GLib.file_test(dir, GLib.FileTest.IS_DIR)) {
+        if (GLib.mkdir_with_parents(dir, 0o755) !== 0
+                || GLib.file_test(dir, GLib.FileTest.IS_SYMLINK))
+            return refuse(`cannot be used because ${dir} could not be created`)
+    }
+    const candidate = GLib.path_is_absolute(path)
+        ? path : GLib.build_filenamev([dir, path])
+    // Lexical normalisation: resolve "." and ".." without touching the
+    // filesystem, so traversal is judged on the final location.
+    const stack = []
+    for (const part of candidate.split("/")) {
+        if (!part || part === ".") continue
+        if (part === "..") { stack.pop(); continue }
+        stack.push(part)
+    }
+    const resolved = "/" + stack.join("/")
+    if (!resolved.startsWith(dir + "/"))
+        return refuse(`"${path}" resolves outside the screenshots directory`)
+    if (!resolved.endsWith(".png") || GLib.path_get_basename(resolved).length <= 4)
+        return refuse(`"${path}" is not a .png filename`)
+    // Every intermediate component must be an existing real directory;
+    // the final file must not exist at all (symlink included).
+    const rel = resolved.slice(dir.length + 1).split("/")
+    let cur = dir
+    for (const part of rel.slice(0, -1)) {
+        cur = GLib.build_filenamev([cur, part])
+        if (GLib.file_test(cur, GLib.FileTest.IS_SYMLINK)
+                || !GLib.file_test(cur, GLib.FileTest.IS_DIR))
+            return refuse(`"${path}" traverses a symlink or missing directory`)
+    }
+    if (GLib.file_test(resolved, GLib.FileTest.EXISTS)
+            || GLib.file_test(resolved, GLib.FileTest.IS_SYMLINK))
+        return refuse(`"${path}" already exists — screenshots never overwrite`)
+    return { path: resolved }
+}
+// A path the shell RETURNS is only read back if it is the confined path
+// we asked for, inside the screenshots dir, or the shell's own
+// timestamped /tmp default — never an arbitrary file.
+function screenshotReturnOk(out, supplied) {
+    if (typeof out !== "string" || !out.endsWith(".png")) return false
+    if (supplied) return out === supplied
+    return out.startsWith(screenshotsDir() + "/")
+        || /^\/tmp\/veltrix-shot-\d+\.png$/.test(out)
+}
+
+// The one gate every passthrough call goes through. Returns
+// { name, args } (canonical name, validated args) or { error }.
+function passthroughCheck(rawName, rawArgs) {
+    const given = String(rawName ?? "").trim().replace(/\(\)$/, "")
+    const canonical = PASSTHROUGH_ALIASES[given] || given
+    const cls = PASSTHROUGH_ALLOWLIST[canonical]
+    if (!cls) return { error:
+        `refused: "${given}" is not in the agent passthrough allowlist — `
+        + "shell plumbing and unlisted actions are not reachable by agents; "
+        + "discover the reachable set with list_actions" }
+    if (rawArgs !== undefined && rawArgs !== null && !Array.isArray(rawArgs))
+        return { error: "refused: run_action args must be an array of strings" }
+    const args = Array.isArray(rawArgs) ? rawArgs.map(String) : []
+    let effective = cls
+    if (canonical === "widgetCatalog" && (args.length === 0 || args[0] === "list"))
+        effective = "read"
+    const keys = PASSTHROUGH_CONSENT[effective] || []
+    if (keys.length && !keys.some(k => aiSetting(k) === true)) return { error:
+        `refused: ${canonical} needs consent (${keys.map(k => CONSENT_LABELS[k] || k).join(" or ")}) `
+        + "— enable it in Settings → AI" }
+    if (canonical === "screenshot" && args.length > 0) {
+        if (args.length > 1)
+            return { error: "refused: screenshot takes at most one path argument" }
+        const chk = screenshotPathCheck(args[0])
+        if (chk.error) return chk
+        args[0] = chk.path
+    }
+    return { name: canonical, args }
+}
+
 // Hard cap on tool-use round-trips per user turn. Was 8, sized for "open the
 // control center" — one action and an answer. Reading files makes turns genuinely
 // longer (find the file → read it → correlate with state → answer), and a turn
@@ -755,7 +920,7 @@ function buildToolset() {
     try {
         const all = JSON.parse(agsRequest(["listActions"]))
         for (const [name, def] of Object.entries(all)) {
-            if (HIDDEN_ACTIONS.has(name)) continue
+            if (!PASSTHROUGH_ALLOWLIST[name] || AGENT_NOT_OFFERED.has(name)) continue
             const snake = toSnake(name)
             actionMap[snake] = name
             // First clause only: drop trailing sentences, "(e.g. …)" examples and
@@ -1049,7 +1214,7 @@ function commitWrite(path, text, label) {
     readThisSession.delete(path)
     if (tracked) gitSnapshot(label)
     const hint = path.endsWith(".lua")
-        ? " Run `run_action reload_hyprland` to apply it, then say what changed."
+        ? " Run `run_action reload_compositor` to apply it, then say what changed."
         : ""
     return { ok: true, content: `Wrote ${path} (${text.split("\n").length} lines).${hint}` }
 }
@@ -1395,16 +1560,20 @@ function execTool(tu) {
                 if (!name) return { ok: false, content: "run_action needs an `action` name — pick one from the list in its description." }
                 // Wire name is snake_case; map back to the camelCase IPC action.
                 // Accept a camelCase name too (a model that echoed the real name).
-                // Resolves ONLY the visible actions in actionMap — the config door
-                // is the dedicated tools, and hidden plumbing stays unreachable, so
-                // this opens no gate the tool list doesn't already advertise.
+                // Resolves ONLY the allowlisted actions in actionMap — the
+                // config door is the dedicated tools, and plumbing/unlisted
+                // actions stay unreachable (A10 default-deny).
                 const { actionMap } = buildToolset()
                 const action = actionMap[name] || actionMap[toSnake(name)] || null
                 if (!action) return {
                     ok: false,
-                    content: `No action named "${name}". Use exactly one of the names listed in run_action's description; do not invent one.`,
+                    content: `No reachable action named "${name}". Use exactly one of the names listed in run_action's description; settings/state have dedicated tools, and shell plumbing is not reachable.`,
                 }
-                out = agsRequest([action, ...args()])
+                // Consent class + screenshot-path confinement, re-checked
+                // per call (a gate can be revoked mid-turn).
+                const chk = passthroughCheck(action, args())
+                if (chk.error) return { ok: false, content: chk.error }
+                out = agsRequest([chk.name, ...chk.args])
                 break
             }
             case "read_file": {
@@ -1604,31 +1773,21 @@ function compactJson(s) {
     try { return JSON.stringify(JSON.parse(s)) } catch { return s }
 }
 
-// Actions the assistant should not be TOLD about. Three kinds, and the listing is
-// ~1.7 KB lighter without them (measured 2026-07-21):
-//   1. Already offered as dedicated tools with better descriptions (the settings
-//      cluster), or redundant with run_action's own index (listActions) — listing
-//      them again invites the model to reach the same thing two ways.
-//   2. Shell-internal plumbing: the lockscreen and the computer-use visual layer
-//      call these on the shell's behalf. Nobody asks their desktop to
-//      "notifyComputerAction", and the kill switch is the USER's control.
-//   3. Actions it must not be able to REACH — the only category here that is about
-//      AUTHORITY rather than tokens or redundancy. `agentNewConversation` discards
-//      this very conversation: called mid-turn it would strand the tool_call whose
-//      tool_result the next request has to carry, and "start over" belongs to the
-//      user and to whoever drives an eval, never to a move inside a turn.
-// This list is not merely advisory, which is what makes (3) sound: `run_action`
-// resolves ONLY through `actionMap`, built with the same filter below, so a hidden
-// name is UNREACHABLE and not just unadvertised. External callers keep it — a
-// terminal via `veltrix-ipc`, and MCP, whose run_action is an unfiltered
-// passthrough by design (its client is a person's agent, not this daemon).
-// A DENYLIST on purpose: `run_action` stays a passthrough and a newly added
-// action still shows up for free, which is the property that keeps this whole
-// prompt self-maintaining.
-const HIDDEN_ACTIONS = new Set([
+// Actions the assistant is not OFFERED through run_action, on top of the
+// shared PASSTHROUGH_ALLOWLIST (A10, top of file — the authority boundary,
+// identical in veltrix-mcp): the settings/state cluster already has
+// dedicated tools with better descriptions, and the Settings control
+// plane (widgetCatalog/settingsMonitor/settingsWallpaper) is Settings'
+// own door — model writes go through set_config. Everything not in the
+// allowlist (shell plumbing, agentNewConversation, takeNetworkCancel,
+// focusBar/focusDock, any future action) is unreachable AND unadvertised:
+// run_action resolves only through actionMap, built with the allowlist
+// filter in buildToolset, and execution re-checks consent classes via
+// passthroughCheck. A new shell action is NOT usable for free any more —
+// it joins the allowlist deliberately, with a consent class, or not at all.
+const AGENT_NOT_OFFERED = new Set([
     "describeConfig", "getConfig", "setConfig", "dumpState", "listActions",
-    "hideForLock", "showAfterLock", "notifyComputerAction", "agentPointer", "disableComputerControl",
-    "agentNewConversation", "widgetCatalog", "settingsMonitor", "settingsWallpaper", "takeNetworkCancel", // Settings control plane; model writes use set_config.
+    "widgetCatalog", "settingsMonitor", "settingsWallpaper",
 ])
 
 
@@ -1647,7 +1806,7 @@ function buildSystemPrompt() {
         // sounds like eyes. It saves a PNG and hands back a path — the picture
         // never reaches this conversation, and a model that forgets that starts
         // describing a screen it has not seen.
-        "- run_action screenshot saves a picture and returns its FILE PATH. You never see the image itself, so take one only when the USER wants the file, and never describe its contents.",
+        "- run_action screenshot saves a picture and returns its FILE PATH (a path you supply must be a new .png inside ~/Pictures/Screenshots). You never see the image itself, so take one only when the USER wants the file, and never describe its contents.",
     )
     if (gate.act) beyondVeltrix.push(
         "- You can act on other applications. In order of preference: do_app_action (deterministic, no synthetic input) first, then press_key/type_text on a focused control, then click_app/hover_app, and the coordinate forms (click_at/hover_at/scroll_at/drag_at) LAST — only with numbers taken from a query_app node's bounds, never guessed.",
@@ -1703,7 +1862,7 @@ function buildSystemPrompt() {
         // JSON disappears, the @autostart block). Pointing at it here is what makes
         // progressive disclosure actually happen — a skill nobody loads is a file.
         "- Before your FIRST file change in a conversation, call load_skill on the skill that matches (for desktop customization that is `customize`). It carries rules you cannot infer from the file itself.",
-        "- Routing a change: a SETTING goes through set_config. A keybind, window rule or startup program goes in ~/.config/veltrix/hyprland-user.lua (read it, then edit_file) — then call run_action reload_hyprland to apply it. Never edit a settings JSON directly; the shell owns those and would overwrite you.",
+        "- Routing a change: a SETTING goes through set_config. A keybind, window rule or startup program goes in ~/.config/veltrix/hyprland-user.lua (read it, then edit_file) — then call run_action reload_compositor to apply it. Never edit a settings JSON directly; the shell owns those and would overwrite you.",
         ...beyondVeltrix,
         // The language of the MESSAGE wins, always. The desktop locale is a hint
         // for the ambiguous case, never the rule: people routinely run an English

@@ -574,6 +574,46 @@ function sameApp(a, b) {
     return x.length > 2 && y.length > 2 && (x.includes(y) || y.includes(x))
 }
 
+// ── protected identities: Veltrix's own shell/Settings are NEVER a
+// computer-use target (A9) ────────────────────────────────────────────────────
+// The consent toggles that gate this very layer live in Settings → AI. If
+// perception/action could reach the Settings (or shell) tree, an agent with
+// perception+control on but config-write/screenshot OFF could flip its own
+// gates. So every helper refuses Veltrix-owned identities outright — by
+// app-id/class, process/comm name, and AT-SPI application name — and, just
+// as important, excludes protected CANDIDATES when a generic filter
+// ("settings") would otherwise match them through sameApp(). KEEP IDENTICAL
+// in veltrix-a11y, veltrix-act, veltrix-click and veltrix-type.
+const PROTECTED_IDENTITIES = new Set([
+    "org.veltrix.desktop", "org.veltrix.settings", "org.veltrix.settingsnative",
+    "org.veltrix.settingslegacy", "org.veltrix.shell", "org.veltrix.greeter",
+    "org.veltrix.lock", "org.veltrix.installer", "org.veltrix.dock",
+    "veltrix-settings", "veltrix-setting", "veltrix-settings-legacy",
+    "veltrix-shell", "veltrix-greeter", "veltrix-lock", "veltrix-installer",
+    "veltrix-install", "veltrix-about", "veltrix-dock", "nk-settings",
+    "veltrix-display-selector", "veltrix-settings-ime",
+])
+function isProtectedIdentity(name) {
+    if (!name) return false
+    const n = String(name).trim().toLowerCase()
+    if (!n) return false
+    if (n === "org.veltrix" || n.startsWith("org.veltrix.")) return true
+    if (PROTECTED_IDENTITIES.has(n)) return true
+    // AT-SPI application names are human strings ("Veltrix Settings",
+    // "VELTRIX", "Veltrix Lock Screen"): any name whose first token claims
+    // the Veltrix identity is treated as ours. A bare "settings" is NOT
+    // protected by itself — the candidate check below is what stops it
+    // matching the real Settings app through sameApp().
+    return nameTokens(name)[0] === "veltrix"
+}
+function anyProtectedIdentity(names) {
+    return (names || []).some(n => isProtectedIdentity(n))
+}
+const PROTECTED_REFUSAL =
+    "refused: Veltrix's own shell/Settings windows are never a computer-use target "
+    + "(the consent toggles live there) — use query_ui / the settingsPage action to "
+    + "look at or open them, and ask the user to change a consent toggle themselves"
+
 function selectTargets(filter) {
     const activeWin = filter ? null : hyprActiveWindow()
     const activeClass = activeWin?.class || null
@@ -599,6 +639,19 @@ function selectTargets(filter) {
             }
             if (matched.length || !filter) break
         }
+
+        // A9: protected candidates (Veltrix shell/Settings — where the
+        // consent toggles live) are dropped before any tree walk, whether
+        // they matched a generic filter ("settings") or are simply the
+        // focused window in a no-filter generic walk. A match that was
+        // ONLY protected is a refusal, not a miss.
+        const unprotected = matched.filter(cand => !anyProtectedIdentity(cand.names)
+            && !isProtectedIdentity(cand.primaryName))
+        if (matched.length && !unprotected.length) {
+            return { targets: [], apps, activeClass, protected: true }
+        }
+        matched.length = 0
+        matched.push(...unprotected)
 
         // If no application matches the filter / active window:
         // Return immediately WITHOUT touching AT-SPI! Zero fds leaked, zero warnings.
@@ -632,6 +685,10 @@ function selectTargets(filter) {
                 raceDetected = true
                 break
             }
+            if (isProtectedIdentity(safe(() => app.get_name(), ""))) {
+                raceDetected = true
+                break
+            }
             const appName = safe(() => app.get_name(), "") || cand.primaryName
             for (const win of children(app)) {
                 const winName = safe(() => win.get_name(), "")
@@ -651,10 +708,18 @@ function selectTargets(filter) {
 
     const targets = []
     const apps = []
+    // A9 in the fallback too: identity is the AT-SPI name PLUS the pid's
+    // window classes / comm, and protected apps never enter `targets` —
+    // including via the no-filter focused/active-window walk.
+    const hyprMap = getHyprWindows()
+    let protectedMatched = false
     for (const tolerant of [false, true]) {
         for (const app of children(desktop)) {
             const appName = safe(() => app.get_name(), "") || "?"
             if (!tolerant) apps.push(appName)
+            const pid = safe(() => app.get_process_id(), 0)
+            const prot = isProtectedIdentity(appName)
+                || (pid ? anyProtectedIdentity(appNamesForPid(pid, hyprMap)) : false)
             for (const win of children(app)) {
                 const winName = safe(() => win.get_name(), "")
                 const label = winName ? `${appName} — ${winName}` : appName
@@ -663,12 +728,14 @@ function selectTargets(filter) {
                     : activeClass
                         ? sameApp(appName, activeClass)
                         : isActive(win)
-                if (match) targets.push({ frame: win, label })
+                if (match && prot) protectedMatched = true
+                else if (match) targets.push({ frame: win, label })
             }
         }
         if (targets.length || !filter) break
     }
-    return { targets, apps, activeClass }
+    return { targets, apps, activeClass,
+        ...(protectedMatched && !targets.length ? { protected: true } : {}) }
 }
 
 // ── main ───────────────────────────────────────────────────────────────────────
@@ -680,8 +747,16 @@ function main() {
     }
 
     const filter = (ARGV[0] ?? "").trim().toLowerCase() || null
+    if (filter && isProtectedIdentity(filter)) {
+        emit({ source: "atspi", app: filter, count: 0, nodes: [], error: PROTECTED_REFUSAL })
+        return
+    }
 
-    const { targets, apps, activeClass } = selectTargets(filter)
+    const { targets, apps, activeClass, protected: protectedOnly } = selectTargets(filter)
+    if (protectedOnly) {
+        emit({ source: "atspi", app: filter, count: 0, nodes: [], error: PROTECTED_REFUSAL, apps })
+        return
+    }
     if (!targets.length) {
         emit({
             source: "atspi",

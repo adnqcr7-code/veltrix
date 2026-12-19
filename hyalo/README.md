@@ -45,6 +45,14 @@ layout), the per-workspace floating/tiling default, and the key bindings — the
 Hyprland session; `[binds]` syntax in `compositor/src/binds.rs`, the commands in
 `compositor/src/wm/actions.rs`.
 
+Displays need no configuration: on boot and on hotplug Hyalo reads each monitor/TV's
+physical size and advertised modes and applies the native resolution at its best refresh
+rate with a scale from its real DPI (`compositor/src/display/model.rs` `resolve`/`auto_scale`).
+Auto only fills fields the user has not set — per field, what was changed in Settings wins
+first, then the settings file, then `hyalo.toml`, then auto, then shipped defaults; auto
+values are never written into the user's files. `veltrix-hyalo msg outputs` shows the auto
+choice and where each setting in force came from.
+
 A crash leaves a report in `~/.local/state/veltrix/hyalo/`, which `veltrix-doctor` lists.
 
 ## Development harnesses
@@ -54,6 +62,12 @@ real GPU, and screenshot it.
 
     scripts/headless-shot.sh out.png 5 gtk4-widget-factory
     scripts/headless-shell.sh out.png 25          # the real shell, sealed off (sandboxed-shell.sh)
+
+`headless-shot.sh` exits non-zero unless a screenshot was actually written, and grim needs
+the `allow-screenshot` consent toggle (Settings → AI) inside the nested session, as any
+external capture client does — capture, virtual input and clipboard globals are consent-gated
+(`crates/veltrix-access`); with the toggle off the script fails honestly instead of reporting
+a screenshot it never took.
 
 `HYALO_CONTROL` (a FIFO) feeds pointer and key events straight to the seat — synthetic motion
 through a headless host never reaches a nested window. Verbs in `compositor/src/control.rs`.

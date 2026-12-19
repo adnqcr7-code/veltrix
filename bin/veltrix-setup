@@ -1203,6 +1203,28 @@ if [ -z "$USER_ONLY" ]; then
 echo "  Enabling power-profiles-daemon..."
 sudo systemctl enable --now power-profiles-daemon 2>/dev/null || true
 
+# ── NetworkManager (system — skipped by --user) ───────────────────────────────
+# The shell talks to NetworkManager for all of Wi-Fi (core/NetworkService.ts).
+# Installer-made systems get it enabled by archinstall, but a dev/pacman
+# install on a plain Arch box where NM was never enabled got a dead Wi-Fi UI
+# with no hint — the same trap the Bluetooth block below exists for. rfkill
+# is the same second gate: a soft-blocked radio (Dell laptops ship this way)
+# stays blocked after NM starts. Unblock first, then enable; idle and
+# harmless where there's no adapter.
+echo "  Enabling NetworkManager..."
+if command -v rfkill >/dev/null 2>&1; then
+    sudo rfkill unblock wifi 2>/dev/null || true
+fi
+sudo systemctl enable --now NetworkManager.service 2>/dev/null || true
+# The is-active warn only where systemd is PID 1: in the installer chroot
+# `enable` writes the symlink but nothing can be active yet, and warning
+# there put a scary false [WARN] in every fresh install's log.
+if [ -d /run/systemd/system ] && ! systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
+    echo "  [WARN] NetworkManager.service is not active after enable --now."
+    echo "         Check 'systemctl status NetworkManager.service' — Wi-Fi"
+    echo "         stays dead in the shell until the daemon is running."
+fi
+
 # ── Bluetooth (system — skipped by --user) ────────────────────────────────────
 # AstalBluetooth talks to BlueZ (org.bluez) over the system bus; the bluez daemon
 # provides that name. bluez-libs alone (the client library) is not enough — without
@@ -1217,7 +1239,7 @@ if command -v rfkill >/dev/null 2>&1; then
     sudo rfkill unblock bluetooth 2>/dev/null || true
 fi
 sudo systemctl enable --now bluetooth.service 2>/dev/null || true
-if ! systemctl is-active --quiet bluetooth.service 2>/dev/null; then
+if [ -d /run/systemd/system ] && ! systemctl is-active --quiet bluetooth.service 2>/dev/null; then
     echo "  [WARN] bluetooth.service is not active after enable --now."
     echo "         Check 'systemctl status bluetooth.service' — the Bluetooth"
     echo "         page shows 'no adapter' until the daemon is running."

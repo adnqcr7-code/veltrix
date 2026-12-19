@@ -239,7 +239,7 @@ def generate_ruleset(uid):
         oifname "lo" accept
         meta nfproto ipv6 drop
         meta skuid %(uid)d accept
-        tcp dport %(transport)d accept
+        ip daddr 127.0.0.1 tcp dport %(transport)d accept
         udp dport %(dns)d ip daddr 127.0.0.1 accept
         udp dport 67 ip daddr 255.255.255.255 accept
     }
@@ -249,7 +249,7 @@ def generate_ruleset(uid):
         oifname "lo" return
         ip daddr 127.0.0.0/8 return
         meta nfproto ipv6 return
-        tcp dport != %(transport)d redirect to :%(transport)d
+        meta l4proto tcp redirect to :%(transport)d
         udp dport 53 redirect to :%(dns)d
     }
     chain input {
@@ -266,11 +266,16 @@ def generate_ruleset(uid):
 # Lines the ruleset MUST contain (the kill-switch is not a kill-switch
 # without them) and patterns it must NEVER contain (a clearnet allow).
 REQUIRED_RULES = [
-    "redirect to :9040",               # TCP forced to TransPort
+    "meta l4proto tcp redirect to :9040",  # ALL non-loopback TCP forced to TransPort
     "redirect to :5353",               # UDP/53 forced to DNSPort
     "meta skuid ",                     # Tor's own traffic, by UID
     "ct state established,related accept",
     "meta nfproto ipv6 drop",          # no IPv6 egress at all
+    # The TransPort accept MUST be pinned to loopback. An unpinned
+    # `tcp dport 9040 accept` lets any app reach any host on port 9040
+    # directly, bypassing Tor (the A8 leak) — the validator below also
+    # rejects that shape explicitly, in any spelling/order.
+    "ip daddr 127.0.0.1 tcp dport 9040 accept",
 ]
 # Chain policies, checked per chain (not as plain substrings — the
 # string "policy drop;" appears in two chains, so a tampered output
@@ -309,16 +314,33 @@ def validate_ruleset(text):
         if req not in text:
             problems.append("missing required rule: %s" % req)
     # A clearnet allow is any accept that is not one of the known-safe
-    # ones (loopback, established, Tor's UID, Tor's ports, DHCP).
+    # ones (loopback, established, Tor's UID, Tor's ports PINNED to
+    # loopback, DHCP). The 9040 alternative is anchored to the full
+    # pinned shape: a bare `tcp dport 9040 accept` must NOT match it
+    # (that was the A8 hole — any host on port 9040, direct).
     safe_accepts = re.compile(
-        r"(oifname \"lo\"|iifname \"lo\"|ct state established,related"
-        r"|meta skuid \d+|tcp dport 9040|udp dport 5353 ip daddr 127\.0\.0\.1"
+        r"^(oifname \"lo\"|iifname \"lo\"|ct state established,related"
+        r"|meta skuid \d+"
+        r"|ip daddr 127\.0\.0\.1 tcp dport 9040"
+        r"|ip6 daddr ::1 tcp dport 9040"
+        r"|udp dport 5353 ip daddr 127\.0\.0\.1"
         r"|udp dport 67 ip daddr 255\.255\.255\.255"
-        r"|udp sport 67 udp dport 68)\s+accept")
+        r"|udp sport 67 udp dport 68)\s+accept$")
     for line in text.splitlines():
         line = line.strip()
         if line.endswith("accept") and not safe_accepts.search(line):
             problems.append("unexpected accept (possible clearnet hole): %s" % line)
+        # The NAT half of the same hole: excluding port 9040 from the
+        # redirect (in any spelling) leaves direct TCP to <any>:9040
+        # un-redirected, where only the pinned accept above should ever
+        # have let loopback TransPort traffic through. Loopback is
+        # already excluded by the `oifname "lo"` / 127.0.0.0/8 returns,
+        # so a port-based exclusion has no legitimate form.
+        if re.search(r"dport\s*!=\s*9040", line) or \
+                re.search(r"dport\s*!=\s*\{\s*9040", line):
+            problems.append(
+                "NAT must not exclude port 9040 from the Tor redirect "
+                "(possible clearnet hole): %s" % line)
     return problems
 
 # ── Small process helpers ───────────────────────────────────────────────
@@ -489,7 +511,23 @@ def _rules_loaded():
         return False
     if rc != 0:
         return False
-    return "policy drop;" in out and "redirect to :9040" in out
+    if "policy drop;" not in out or "redirect to :9040" not in out:
+        return False
+    # The loaded table must carry the loopback-pinned TransPort accept
+    # and NO unpinned 9040 accept / NAT exclusion (the A8 leak), in
+    # whatever order `nft list` renders the expressions.
+    pinned = False
+    for line in out.splitlines():
+        line = line.strip()
+        if re.search(r"dport\s*!=\s*\{?\s*9040", line):
+            return False
+        if "9040" in line and line.endswith("accept"):
+            if ("ip daddr 127.0.0.1" in line or "ip6 daddr ::1" in line) \
+                    and "tcp dport 9040" in line:
+                pinned = True
+            else:
+                return False
+    return pinned
 
 
 # ── resolv.conf ─────────────────────────────────────────────────────────

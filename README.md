@@ -5,8 +5,8 @@
 > `62455a71`), rebranded because the Nidara name and logo are trademarks of the
 > Nidara Project and forks must adopt a different name. The whole fork stays
 > **GPL-3.0-or-later**; the platform library (`ui/lib/veltrix-kit/`) stays
-> **LGPL-3.0-or-later**. Upstream credit and the full third-party list are in
-> `NOTICE` and `ATTRIBUTION.md`.
+> **LGPL-3.0-or-later**. Upstream credit and the third-party notices are in
+> `NOTICE`.
 >
 > **What the fork changes (Phase 0):** name and IDs to VELTRIX / `org.veltrix.*`;
 > dark mode by default, cyan `#00E5FF` accent, WhiteSur icons; the built-in

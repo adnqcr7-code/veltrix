@@ -24,6 +24,24 @@ THREAT MODEL — what a compromised unprivileged updater can and cannot do:
     install a release GitHub already published — it cannot substitute
     its own tarball, cannot point the helper at another host, cannot
     pass a path, and cannot run an arbitrary command.
+  * ROOT STAGING (A1, 2026-12-19): the staged tarball is copied
+    (O_NOFOLLOW) into a root-owned 0700 staging dir under
+    /var/lib/veltrix-update and verified, extracted (tarfile
+    filter='data') and built into a candidate tree THERE. install.sh
+    runs as root only from that root-owned candidate — never from the
+    user-writable registered tree or ~/Downloads, where a same-session
+    process could swap files between verification and exec. The
+    registered user tree is still updated (the session runs the UI from
+    it) by running the verified bootstrap.sh AS THE USER, and the helper
+    then hash-verifies the placed user tree against the root candidate
+    before install.sh runs. status.json / apply.log / .release are
+    written through dir-fds with O_NOFOLLOW + atomic rename, so a
+    pre-planted symlink in the user's dirs cannot turn a root write
+    into a write somewhere else.
+  * Kind, filename and version must match EXACTLY (full =
+    veltrix-<ver>.tar.gz; delta = veltrix-<ver>-delta-from-<installed>
+    .tar.gz) — a delta staged as "full" is refused, never rsynced
+    --delete over the tree (A4).
   * The helper cannot downgrade: the staged version must be strictly
     newer than the installed one.
   * The helper cannot defend against the publisher being evil: a
@@ -32,34 +50,38 @@ THREAT MODEL — what a compromised unprivileged updater can and cannot do:
     same is true of the terminal updater (bin/veltrix-update).
   * The helper never writes the sudo password (there is none), never
     touches a keyring, and its only network call is a read of the
-    pinned releases/latest endpoint.
+    pinned releases/latest endpoint (https only, redirects included).
 
 What it does, in order (each step fail-closed; the installed system is
 untouched until install.sh runs):
-  1. Resolve the caller from PKEXEC_UID (test-only override
-     VELTRIX_UPDATE_TEST_UID, honoured only when euid == 0).
-  2. Read + validate the staged release.json and tarball.
-  3. Re-verify the tarball against GitHub (API digest or sidecar) and
-     its size against the API asset size.
-  4. Require the staged version to be strictly newer than installed.
-  5. Pre-checks: the new tree's package list must match the pins file
-     (otherwise a system upgrade would be needed and the update goes to
-     the terminal — see below); the apps choice must be recorded
-     (otherwise install.sh would silently record "none"); a git
-     checkout is never updated by tarball; a delta needs rsync.
-  6. Consume the apply-on-login flag, so a restarted shell cannot
+  1. Resolve the caller from PKEXEC_UID (test-only overrides, honoured
+     only when PKEXEC_UID is absent — i.e. never under pkexec).
+  2. Read + validate the staged release.json (exact kind/filename/
+     version), copy the tarball into root staging, re-verify its hash
+     and size against GitHub, require strictly-newer.
+  3. Extract in root staging; build the candidate tree there (full:
+     the extracted tree; delta: a symlink-safe copy of the registered
+     tree + delta files, verified against the delta MANIFEST).
+  4. Pre-checks: the candidate's package list (install.sh's own marked
+     deps block — the ONE canonical implementation, A3) must match the
+     pins file, else needs-interactive; apps choice recorded; a git
+     checkout is never updated by tarball; rsync must exist.
+  5. Consume the apply-on-login flag, so a restarted shell cannot
      re-apply the same update in a loop.
-  7. Run the new tree's bootstrap.sh AS THE USER (--local-file + --no-
-     install): it syncs the tree into place and stops before install.sh.
-  8. Run install.sh --dev AS ROOT (SUDO_USER=<caller>, SYNC_PACMAN=no):
-     install.sh is designed to run under sudo; run_user() drops to the
-     caller for user-side work. SYNC_PACMAN=no skips the interactive
-     `pacman -Syu` in §1 — that skip is only allowed because step 5
-     proved the package list is unchanged (the pins file records it).
-     A mismatch is NOT papered over with a silent full upgrade: an
-     unattended kernel upgrade once left the running kernel with no
-     modules dir until reboot (#378's lesson).
-  9. Record .release, restart only the shell service (never the
+  6. Run the verified bootstrap.sh AS THE USER (--local-file +
+     --no-install): it atomically swaps the new tree into the
+     registered location (candidate + verify + rename + rollback
+     marker). Hash-verify the placed tree against the root candidate.
+  7. Run install.sh --dev AS ROOT from the root-owned candidate
+     (SUDO_USER=<caller>, SYNC_PACMAN=no,
+     VELTRIX_INSTALL_REGISTER_TREE=<registered tree> so markers point
+     at the user tree while code comes from the root copy).
+     SYNC_PACMAN=no skips the interactive `pacman -Syu` in §1 — that
+     skip is only allowed because step 4 proved the package list is
+     unchanged. A mismatch is NOT papered over with a silent full
+     upgrade: an unattended kernel upgrade once left the running
+     kernel with no modules dir until reboot (#378's lesson).
+  8. Record .release, restart only the shell service (never the
      machine), reload the compositor config, fire update-completed.
 
 Exit codes: 0 applied (or already up to date), 1 failed,
@@ -72,11 +94,15 @@ import json
 import os
 import pwd
 import re
+import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
@@ -90,7 +116,7 @@ def _test_override(name):
     under pkexec (the real path sets PKEXEC_UID, and the override is
     ignored there — the helper must never let its caller choose the
     source it trusts). The shell never sets these; the probes do, to
-    point the helper at a local fixture server."""
+    point the helper at a local fixture server and temp dirs."""
     if os.environ.get("PKEXEC_UID") is not None:
         return None
     return os.environ.get(name)
@@ -102,6 +128,7 @@ def api_url():
 
 def download_base():
     return _test_override("VELTRIX_UPDATE_DOWNLOAD_BASE") or DOWNLOAD_BASE
+
 
 VERSION_RE = re.compile(r"^[0-9]+(\.[0-9]+)*(-v[0-9]+)?$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -115,6 +142,12 @@ RELEASE_FILE_NAME = "release.json"
 FLAG_FILE_NAME = "apply-on-login"
 LOCK_FILE_NAME = "update.lock"
 LOG_FILE_NAME = "apply.log"
+BOOTSTRAP_FILE_NAME = "bootstrap-verified.sh"
+
+# Root-owned staging (A1). Created 0700, owned by root, every component
+# checked for symlinks; per-apply mkdtemp subdirs inside it. The test
+# override exists so probes never touch the real path.
+ROOT_STAGING_BASE = "/var/lib/veltrix-update"
 
 # The deps-list pins, recorded by install.sh at install time
 # (PACMAN_SHA_FILE in install.sh). A mismatch means the new release wants
@@ -122,36 +155,49 @@ LOG_FILE_NAME = "apply.log"
 # in install.sh §1 — the one thing a background apply must never do.
 PINS_FILE = "/usr/share/veltrix/pins-pacman"
 SYSTEM_TREE = "/usr/share/veltrix"
+APPS_FILE = "/etc/veltrix/apps.json"
+
+
+def pins_file():
+    return _test_override("VELTRIX_UPDATE_PINS_FILE") or PINS_FILE
+
+
+def apps_file():
+    return _test_override("VELTRIX_UPDATE_APPS_FILE") or APPS_FILE
+
+
+def system_tree():
+    return _test_override("VELTRIX_UPDATE_SYSTEM_TREE") or SYSTEM_TREE
+
+
+def root_staging_base():
+    return _test_override("VELTRIX_UPDATE_ROOT_STAGING") or ROOT_STAGING_BASE
+
 
 USER_AGENT = "veltrix-update-helper/1.0"
 REQUEST_TIMEOUT_S = 30
 
-# The deps-list sha computation, copied verbatim from install.sh
-# (§1, _pkgbuild_array + the PACMAN_DEPS assembly). Keep in step: it must
-# produce the same string install.sh compares against the pins file.
-# REPO_DIR is set to the tree being checked.
-DEPS_SHA_SNIPPET = r"""
-_pkgbuild_array() {
-    local _key="$1" _in=0 _line
-    while IFS= read -r _line; do
-        case "$_line" in
-            "$_key"=*) _in=1; _line="${_line#*=}";;
-            *) [ "$_in" = 1 ] || continue ;;
-        esac
-        _line="${_line#\(}"; _line="${_line%\)}"
-        [ -n "$_line" ] || continue
-        for _tok in $_line; do
-            _tok="${_tok%\"}"; _tok="${_tok#\"}"
-            _tok="${_tok%\'}"; _tok="${_tok#\'}"
-            _tok="${_tok%%[<>=]*}"
-            [ -n "$_tok" ] && printf '%s ' "$_tok"
-        done
-        case "$_line" in *")") break ;; esac
-    done < "$REPO_DIR/packaging/veltrix/PKGBUILD"
+# Cache/generated dirs inside the registered tree that are not part of
+# the release (mirror of bootstrap.sh's RSYNC_EXCLUDES prefixes). The
+# candidate copy and tree verification stay out of them.
+EXCLUDE_PREFIXES = (
+    "target/", "build/", "session/target/", "toolkit/target/",
+    "hyalo/target/", "ui/shell/node_modules/", "ui/settings/node_modules/",
+    "ui/greeter/node_modules/", "ui/lockscreen/node_modules/",
+    "ui/installer/node_modules/", "ui/shell/build/", "ui/settings/build/",
+    "ui/greeter/build/", "ui/lockscreen/build/", "ui/installer/build/",
+    "ui/lib/veltrix-kit/build/", "lib/veltrix-host/build/",
+    "ui/shell/@girs/", "ui/settings/@girs/", "ui/greeter/@girs/",
+    "ui/lockscreen/@girs/", ".git/", "packaging/veltrix/src/",
+    "packaging/veltrix/pkg/",
+)
+# Compiled CSS install.sh regenerates from verified SCSS (bootstrap.sh
+# has the same list and the reasoning).
+CSS_SKIP = {
+    "ui/lib/veltrix-kit/kit.css", "ui/lib/veltrix-kit/kit.css.map",
+    "ui/shell/style.css", "ui/shell/style.css.map",
+    "ui/settings/style.css", "ui/settings/style.css.map",
 }
-PACMAN_DEPS="$(_pkgbuild_array depends) $(_pkgbuild_array makedepends) base-devel glib2-devel"
-printf '%s' "$PACMAN_DEPS" | sha256sum | awk '{print $1}'
-"""
 
 
 class HelperError(Exception):
@@ -198,6 +244,39 @@ def valid_version(v):
     return isinstance(v, str) and bool(VERSION_RE.match(v))
 
 
+def expected_filename(kind, version, current=None):
+    """The ONE exact asset name for a kind+version (A4). For a delta the
+    from-version is the installed version when known."""
+    if kind == "full":
+        return "veltrix-%s.tar.gz" % version
+    if current is not None:
+        return "veltrix-%s-delta-from-%s.tar.gz" % (version, current)
+    return None
+
+
+def validate_kind_filename(kind, version, filename, current=None):
+    """kind + filename + version must agree exactly, or refuse. Returns
+    the delta-from version for a delta, else None."""
+    if kind == "full":
+        if filename != expected_filename(kind, version):
+            raise HelperError(
+                "staged kind=full but filename %r is not %r — refusing "
+                "(a delta applied as full would delete the tree)"
+                % (filename, expected_filename(kind, version)))
+        return None
+    m = re.match(r"^veltrix-%s-delta-from-(.+)\.tar\.gz$" % re.escape(version),
+                 filename or "")
+    if not m or not valid_version(m.group(1)) or m.group(1) == version:
+        raise HelperError(
+            "staged kind=delta but filename %r is not "
+            "veltrix-%s-delta-from-<installed>.tar.gz" % (filename, version))
+    if current is not None and m.group(1) != current:
+        raise HelperError(
+            "delta is from %s but the installed version is %s — refusing "
+            "to apply it to the wrong base" % (m.group(1), current))
+    return m.group(1)
+
+
 # ── Caller ────────────────────────────────────────────────────────────────
 
 class Caller:
@@ -226,12 +305,15 @@ class Caller:
 
 def resolve_caller():
     """The user who invoked us through pkexec. Never $USER/$HOME: pkexec
-    runs as root, so those are root's. The test override exists only so
-    the probe can run the helper as root without a polkit session — it is
-    honoured only when euid == 0, and the uid is still validated below."""
+    runs as root, so those are root's. Test overrides (uid + home) are
+    honoured only when PKEXEC_UID is absent and euid == 0, so probes can
+    run the helper against a fixture home without a polkit session or a
+    throwaway system user; under pkexec they are ignored entirely."""
     raw = os.environ.get("PKEXEC_UID")
+    test_mode = False
     if raw is None and os.geteuid() == 0:
         raw = os.environ.get("VELTRIX_UPDATE_TEST_UID")
+        test_mode = raw is not None
     if raw is None:
         raise HelperError("no PKEXEC_UID — run through pkexec, not directly")
     try:
@@ -240,21 +322,159 @@ def resolve_caller():
         raise HelperError("PKEXEC_UID %r is not a uid" % raw)
     if uid == 0:
         raise HelperError("refusing to run an update for uid 0")
-    if uid < 1000:
+    test_home = _test_override("VELTRIX_UPDATE_TEST_HOME") if test_mode else None
+    if uid < 1000 and not test_home:
         raise HelperError("refusing uid %d (system user, not a login user)" % uid)
     try:
         entry = pwd.getpwuid(uid)
     except KeyError:
         raise HelperError("uid %d has no passwd entry" % uid)
-    if not entry.pw_dir or not os.path.isdir(entry.pw_dir):
+    home = test_home or entry.pw_dir
+    if not home or not os.path.isdir(home):
         raise HelperError("uid %d has no home directory" % uid)
-    return Caller(uid, entry.pw_name, entry.pw_dir)
+    return Caller(uid, entry.pw_name, home)
 
 
-# ── Status + log ──────────────────────────────────────────────────────────
-# status.json is the same file the downloader writes (same schema — see
-# its header). Writes are atomic and chowned to the caller, so the shell
-# (running as the caller) can always read them.
+# ── Safe user-dir IO (A1) ─────────────────────────────────────────────────
+# Everything the helper reads/writes under the caller's home goes through
+# dir-fds opened O_NOFOLLOW component by component: a symlink planted at
+# ~/.local, ~/.local/share/veltrix-update, status.json, apply.log,
+# .release etc. must never redirect a root read/write. Writes are
+# temp-file (O_EXCL) + fsync + renameat, then chowned to the caller.
+
+def _home_real(caller):
+    home = os.path.realpath(caller.home)
+    st = os.stat(home)
+    if not stat.S_ISDIR(st.st_mode):
+        raise HelperError("caller home %s is not a directory" % caller.home)
+    return home
+
+
+def _ensure_user_dir(caller, rel_parts):
+    """Open (creating as needed) home/<rel_parts> with no symlink
+    following below the home dir. Returns a dir fd the caller closes.
+    Created dirs are chowned to the caller so the shell can use them."""
+    fd = os.open(_home_real(caller), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in rel_parts:
+            if part in ("", ".", "..") or "/" in part:
+                raise HelperError("bad user-dir component %r" % part)
+            try:
+                os.mkdir(part, 0o755, dir_fd=fd)
+                created = True
+            except FileExistsError:
+                created = False
+            try:
+                nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY
+                              | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError as e:
+                raise HelperError(
+                    "refusing user path component %r (%s) — a symlink or "
+                    "non-directory where the update dir should be"
+                    % (part, e.strerror or e))
+            st = os.fstat(nfd)
+            if st.st_uid not in (caller.uid, 0):
+                os.close(nfd)
+                raise HelperError("user dir component %r is owned by uid %d"
+                                  % (part, st.st_uid))
+            if created or st.st_uid == 0:
+                try:
+                    os.fchown(nfd, caller.uid, caller.gid)
+                except OSError:
+                    pass
+            os.close(fd)
+            fd = nfd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _open_user_dir(caller, rel_parts):
+    """Like _ensure_user_dir but never creates: missing -> HelperError."""
+    fd = os.open(_home_real(caller), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in rel_parts:
+            try:
+                nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY
+                              | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError as e:
+                raise HelperError("cannot open user dir component %r (%s)"
+                                  % (part, e.strerror or e))
+            os.close(fd)
+            fd = nfd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _atomic_write_user_file(caller, rel_parts, name, data, mode=0o644):
+    dfd = _ensure_user_dir(caller, rel_parts)
+    tmp = ".tmp-%d-%s" % (os.getpid(), secrets.token_hex(6))
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+            try:
+                os.fchown(fd, caller.uid, caller.gid)
+            except OSError:
+                pass
+            os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
+        os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        os.fsync(dfd)
+    except OSError as e:
+        try:
+            os.unlink(tmp, dir_fd=dfd)
+        except OSError:
+            pass
+        raise HelperError("could not write %s safely: %s" % (name, e))
+    finally:
+        os.close(dfd)
+
+
+def _read_user_file(caller, rel_parts, name, max_size=1 << 20):
+    dfd = _open_user_dir(caller, rel_parts)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
+    except OSError as e:
+        os.close(dfd)
+        raise HelperError("cannot read %s (%s)" % (name, e.strerror or e))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise HelperError("%s is not a regular file" % name)
+        if st.st_size > max_size:
+            raise HelperError("%s is implausibly large (%d bytes)"
+                              % (name, st.st_size))
+        chunks = []
+        while True:
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+        os.close(dfd)
+
+
+def _unlink_user_file(caller, rel_parts, name):
+    try:
+        dfd = _open_user_dir(caller, rel_parts)
+    except HelperError:
+        return
+    try:
+        os.unlink(name, dir_fd=dfd)  # unlink never follows the final name
+    except OSError:
+        pass
+    finally:
+        os.close(dfd)
+
 
 def _utcnow():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -263,52 +483,71 @@ def _utcnow():
 def write_status(caller, state, **fields):
     st = {"state": state, "updated_at": _utcnow()}
     st.update(fields)
-    path = os.path.join(caller.update_dir, STATUS_FILE_NAME)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = "%s.tmp.%d" % (path, os.getpid())
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(st, f, indent=2, sort_keys=True)
-        f.write("\n")
-    os.replace(tmp, path)
-    try:
-        os.chown(path, caller.uid, caller.gid)
-    except OSError:
-        pass
+    data = (json.dumps(st, indent=2, sort_keys=True) + "\n").encode()
+    _atomic_write_user_file(caller, UPDATE_DIR_NAME.split("/"),
+                            STATUS_FILE_NAME, data)
     return st
 
 
 def read_status(caller):
     try:
-        with open(os.path.join(caller.update_dir, STATUS_FILE_NAME),
-                  "r", encoding="utf-8") as f:
-            st = json.load(f)
+        st = json.loads(_read_user_file(caller, UPDATE_DIR_NAME.split("/"),
+                                        STATUS_FILE_NAME, 1 << 16))
         if isinstance(st, dict) and isinstance(st.get("state"), str):
             return st
-    except (OSError, ValueError):
+    except (HelperError, ValueError):
         pass
     return {"state": "idle"}
 
 
-def log_line(caller, message):
-    path = os.path.join(caller.update_dir, LOG_FILE_NAME)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write("[%s] %s\n" % (_utcnow(), message))
+def _open_log(caller):
+    """apply.log append fd, O_NOFOLLOW: a planted symlink must fail
+    closed (ELOOP), never append root output through it."""
+    dfd = _ensure_user_dir(caller, UPDATE_DIR_NAME.split("/"))
     try:
-        os.chown(path, caller.uid, caller.gid)
+        fd = os.open(LOG_FILE_NAME,
+                     os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+                     0o600, dir_fd=dfd)
+    except OSError as e:
+        os.close(dfd)
+        raise HelperError("refusing to open apply.log (%s) — possible "
+                          "planted symlink" % (e.strerror or e))
+    os.close(dfd)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise HelperError("apply.log is not a regular file")
+    try:
+        os.fchown(fd, caller.uid, caller.gid)
     except OSError:
         pass
+    return fd
+
+
+def log_line(caller, message):
+    try:
+        fd = _open_log(caller)
+    except HelperError:
+        return  # logging must never mask the real outcome
+    try:
+        os.write(fd, ("[%s] %s\n" % (_utcnow(), message)).encode())
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 # ── Staged release ────────────────────────────────────────────────────────
 
-def read_staged_release(caller):
-    path = os.path.join(caller.staged_dir, RELEASE_FILE_NAME)
+def read_staged_release(caller, current=None):
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            rel = json.load(f)
-    except OSError:
+        raw = _read_user_file(
+            caller, (UPDATE_DIR_NAME + "/" + STAGED_DIR_NAME).split("/"),
+            RELEASE_FILE_NAME, 1 << 16)
+    except HelperError:
         raise HelperError("no staged release — run the downloader first")
+    try:
+        rel = json.loads(raw)
     except ValueError:
         raise HelperError("staged release.json is not valid JSON")
     if not isinstance(rel, dict):
@@ -324,27 +563,157 @@ def read_staged_release(caller):
         raise HelperError("staged kind %r is not full/delta" % kind)
     if not isinstance(filename, str) or not FILENAME_RE.match(filename):
         raise HelperError("staged filename %r is not a veltrix tarball" % filename)
+    # Exact kind/filename/version agreement (A4) — before any other use.
+    delta_from = validate_kind_filename(kind, version, filename, current)
     if not isinstance(sha, str) or not SHA256_RE.match(sha):
         raise HelperError("staged sha256 is not a sha256 hex digest")
     if not isinstance(size, int) or size <= 0:
         raise HelperError("staged size %r is not a positive byte count" % size)
+    # The tarball itself: regular file, no symlink, exact size.
+    dfd = _open_user_dir(
+        caller, (UPDATE_DIR_NAME + "/" + STAGED_DIR_NAME).split("/"))
+    try:
+        fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
+    except OSError:
+        os.close(dfd)
+        raise HelperError("staged tarball %s is missing (or a symlink)"
+                          % filename)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise HelperError("staged tarball %s is not a regular file"
+                              % filename)
+        if st.st_size != size:
+            raise HelperError("staged tarball is %d bytes, release.json "
+                              "says %d" % (st.st_size, size))
+    finally:
+        os.close(fd)
+        os.close(dfd)
     tarball = os.path.join(caller.staged_dir, filename)
-    if not os.path.isfile(tarball):
-        raise HelperError("staged tarball %s is missing" % filename)
-    if os.path.getsize(tarball) != size:
-        raise HelperError("staged tarball is %d bytes, release.json says %d"
-                          % (os.path.getsize(tarball), size))
     return {"version": version, "kind": kind, "filename": filename,
-            "sha256": sha, "size": size, "path": tarball}
+            "sha256": sha, "size": size, "path": tarball,
+            "delta_from": delta_from}
+
+
+# ── Root staging (A1) ─────────────────────────────────────────────────────
+
+def _ensure_root_staging():
+    """Create/validate the root-owned 0700 staging base and a fresh
+    per-apply subdir in it. Every component is lstat-checked: a symlink
+    or non-root-owned component fails closed. Stale apply-* dirs from a
+    killed previous run are removed (they are root-owned by construction;
+    anything else is left alone and the run refuses)."""
+    base = root_staging_base()
+    parts = [p for p in base.split("/") if p]
+    path = ""
+    for i, part in enumerate(parts):
+        path += "/" + part
+        last = i == len(parts) - 1
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            os.mkdir(path, 0o700 if last else 0o755)
+            st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise HelperError("root staging component %s is not a real "
+                              "directory — refusing" % path)
+        if last:
+            if st.st_uid != os.geteuid():
+                raise HelperError("root staging %s is owned by uid %d, "
+                                  "not root — refusing" % (path, st.st_uid))
+            if stat.S_IMODE(st.st_mode) != 0o700:
+                os.chmod(path, 0o700)
+    for name in os.listdir(base):
+        if not name.startswith("apply-"):
+            continue
+        stale = os.path.join(base, name)
+        st = os.lstat(stale)
+        if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode) \
+                and st.st_uid == os.geteuid():
+            shutil.rmtree(stale, ignore_errors=True)
+    apply_dir = tempfile.mkdtemp(prefix="apply-", dir=base)
+    os.chmod(apply_dir, 0o700)
+    return apply_dir
+
+
+def _copy_staged_to_root(caller, staged, root_dir):
+    """Copy the staged tarball into root staging through O_NOFOLLOW fds
+    and return the root-owned path. From here on, only the root copy is
+    hashed, extracted and executed from."""
+    dfd = _open_user_dir(
+        caller, (UPDATE_DIR_NAME + "/" + STAGED_DIR_NAME).split("/"))
+    try:
+        src = os.open(staged["filename"], os.O_RDONLY | os.O_NOFOLLOW,
+                      dir_fd=dfd)
+    except OSError as e:
+        os.close(dfd)
+        raise HelperError("cannot open staged tarball (%s)"
+                          % (e.strerror or e))
+    os.close(dfd)
+    dest = os.path.join(root_dir, staged["filename"])
+    try:
+        st = os.fstat(src)
+        if not stat.S_ISREG(st.st_mode) or st.st_size != staged["size"]:
+            raise HelperError("staged tarball changed under us — refusing")
+        out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                      | os.O_NOFOLLOW, 0o600)
+        try:
+            total = 0
+            while True:
+                chunk = os.read(src, 1 << 20)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > staged["size"]:
+                    raise HelperError("staged tarball grew while copying")
+                os.write(out, chunk)
+            os.fsync(out)
+        finally:
+            os.close(out)
+        if total != staged["size"]:
+            raise HelperError("staged tarball shrank while copying")
+    finally:
+        os.close(src)
+    staged["root_path"] = dest
+    return dest
 
 
 # ── GitHub verification (the helper's own, never the caller's word) ──────
 
+def _url_allowed(url):
+    """https only. Plain http is allowed ONLY for a test-override
+    endpoint on localhost (probes); under pkexec overrides are ignored,
+    so the production path can never be downgraded."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme == "https":
+        return True
+    if parsed.scheme == "http" and parsed.hostname in ("127.0.0.1",
+                                                         "localhost") \
+            and (_test_override("VELTRIX_UPDATE_API_URL")
+                 or _test_override("VELTRIX_UPDATE_DOWNLOAD_BASE")):
+        return True
+    return False
+
+
+class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _url_allowed(newurl):
+            raise HelperError("refusing redirect to non-https URL %r"
+                              % newurl)
+        return super().redirect_request(req, fp, code, msg, headers,
+                                        newurl)
+
+
+_OPENER = urllib.request.build_opener(_HttpsOnlyRedirect)
+
+
 def _get_json(url):
+    if not _url_allowed(url):
+        raise HelperError("refusing non-https API URL %r" % url)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
                                               "Accept": "application/vnd.github+json"})
     try:
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as r:
+        with _OPENER.open(req, timeout=REQUEST_TIMEOUT_S) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         raise HelperError("GitHub API: HTTP %d" % e.code)
@@ -355,9 +724,11 @@ def _get_json(url):
 
 
 def _get_text(url):
+    if not _url_allowed(url):
+        raise HelperError("refusing non-https sidecar URL %r" % url)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as r:
+        with _OPENER.open(req, timeout=REQUEST_TIMEOUT_S) as r:
             return r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         raise HelperError("sidecar %s: HTTP %d" % (url, e.code))
@@ -367,11 +738,26 @@ def _get_text(url):
         raise HelperError("sidecar fetch failed: %s" % e)
 
 
+def _sha256_file_nofollow(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        sha = hashlib.sha256()
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
+            sha.update(chunk)
+        return sha.hexdigest()
+    finally:
+        os.close(fd)
+
+
 def verify_against_github(staged):
     """The tarball's SHA-256 and size must match the pinned API's asset
     for that exact filename. The API digest is primary; the .sha256
     sidecar (fetched by the helper, from the release page) is the
-    fallback. Any mismatch is a hard refusal."""
+    fallback. Any mismatch is a hard refusal. Hashes the ROOT copy when
+    present (the file that will actually be extracted)."""
     rel = _get_json(api_url())
     if not isinstance(rel, dict) or not rel.get("tag_name"):
         raise HelperError("GitHub releases/latest returned no tag_name")
@@ -403,17 +789,11 @@ def verify_against_github(staged):
             raise HelperError("no published hash for %s (no API digest, "
                               "no valid sidecar)" % staged["filename"])
         published = first
-    sha = hashlib.sha256()
-    with open(staged["path"], "rb") as f:
-        while True:
-            chunk = f.read(1 << 20)
-            if not chunk:
-                break
-            sha.update(chunk)
-    if sha.hexdigest() != published:
+    actual = _sha256_file_nofollow(staged.get("root_path") or staged["path"])
+    if actual != published:
         raise HelperError("SHA-256 MISMATCH for %s — staged %s, published %s"
-                          % (staged["filename"], sha.hexdigest(), published))
-    if sha.hexdigest() != staged["sha256"]:
+                          % (staged["filename"], actual, published))
+    if actual != staged["sha256"]:
         raise HelperError("staged sha256 in release.json does not match the "
                           "tarball — the staging dir was tampered with")
     return tag
@@ -421,19 +801,57 @@ def verify_against_github(staged):
 
 # ── Installed version + registered tree ───────────────────────────────────
 
-def installed_version(caller):
-    marker = os.path.join(caller.config_dir, ".release")
+def _registered_tree_info(caller):
+    """(tree, is_user_tree). The .dev-registered tree must be a real
+    directory under the caller's home (never a symlink, never a git
+    checkout — a dev install updates through install.sh --update). A
+    stale .dev falls back to the system tree, like bootstrap."""
     try:
-        with open(marker, "r", encoding="utf-8") as f:
-            v = f.read().strip()
+        cand = _read_user_file(caller, [".config", "veltrix"], ".dev",
+                               4096).decode("utf-8", "replace").strip()
+    except HelperError:
+        cand = ""
+    if cand:
+        if os.path.isdir(os.path.join(cand, ".git")):
+            raise HelperError("registered tree %s is a git checkout — "
+                              "a dev install updates through install.sh "
+                              "--update, never through a tarball" % cand)
+        home = _home_real(caller)
+        real = os.path.realpath(cand)
+        if os.path.isabs(cand) and (real == home
+                                    or real.startswith(home + "/")) \
+                and os.path.isdir(cand) and not os.path.islink(cand) \
+                and os.path.isfile(os.path.join(cand, "install.sh")) \
+                and not os.path.islink(os.path.join(cand, "install.sh")):
+            return cand, True
+        # A .dev marker pointing at a deleted/foreign dir is stale, not
+        # fatal: bootstrap treats it the same way (fresh-install path).
+    if os.path.isfile(os.path.join(system_tree(), "VERSION")):
+        return system_tree(), False
+    return None, False
+
+
+def registered_tree(caller, allow_missing=False):
+    tree, _is_user = _registered_tree_info(caller)
+    if tree is None and not allow_missing:
+        raise HelperError("no registered tree and no system tree — "
+                          "nothing to update")
+    return tree
+
+
+def installed_version(caller):
+    try:
+        v = _read_user_file(caller, [".config", "veltrix"], ".release",
+                            4096).decode("utf-8", "replace").strip()
         if valid_version(v):
             return v
-    except OSError:
+    except HelperError:
         pass
-    tree = registered_tree(caller, allow_missing=True)
+    tree, _is_user = _registered_tree_info(caller)
     if tree:
         try:
-            with open(os.path.join(tree, "VERSION"), "r", encoding="utf-8") as f:
+            with open(os.path.join(tree, "VERSION"), "r",
+                      encoding="utf-8") as f:
                 v = f.read().strip()
             if valid_version(v):
                 return v
@@ -443,46 +861,53 @@ def installed_version(caller):
                       "(no .release marker and no readable tree)")
 
 
-def registered_tree(caller, allow_missing=False):
-    """The tree install.sh --dev registered in .dev — or the system tree
-    /usr/share/veltrix for a release install with no .dev marker. A git
-    checkout is a dev install and is never updated by tarball."""
-    marker = os.path.join(caller.config_dir, ".dev")
-    try:
-        with open(marker, "r", encoding="utf-8") as f:
-            cand = f.read().strip()
-    except OSError:
-        cand = ""
-    if cand:
-        if os.path.isdir(os.path.join(cand, ".git")):
-            raise HelperError("registered tree %s is a git checkout — "
-                              "a dev install updates through install.sh "
-                              "--update, never through a tarball" % cand)
-        if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, "install.sh")):
-            return cand
-        # A .dev marker pointing at a deleted dir is stale, not fatal:
-        # bootstrap treats it the same way (fresh-install path).
-    if os.path.isfile(os.path.join(SYSTEM_TREE, "VERSION")):
-        return SYSTEM_TREE
-    if allow_missing:
-        return None
-    raise HelperError("no registered tree and no system tree — "
-                      "nothing to update")
+# ── Deps pre-check (A3: ONE canonical implementation) ─────────────────────
+# install.sh carries the deps computation between VELTRIX-DEPS-SHA-BEGIN/
+# END markers. The helper extracts exactly that block from the candidate
+# tree's install.sh and runs it — there is no second implementation to
+# drift. (The old helper-side textual tokenizer counted comment words and
+# the literal "${_hyalo_makedepends[@]}" as packages, so its sha never
+# matched the pins file and every background apply went needs-interactive.)
+# The candidate tree is verified (tarball hash / delta MANIFEST) before
+# this runs, and its install.sh is what will run as root anyway, so
+# executing its marked block is not a new trust decision.
 
+DEPS_BEGIN = "# VELTRIX-DEPS-SHA-BEGIN"
+DEPS_END = "# VELTRIX-DEPS-SHA-END"
 
-# ── Deps pre-check ────────────────────────────────────────────────────────
 
 def deps_sha_of_tree(tree):
-    """The deps-list sha install.sh compares against the pins file,
-    computed from this tree's PKGBUILD (the snippet is install.sh's own)."""
     pkgbuild = os.path.join(tree, "packaging/veltrix/PKGBUILD")
     if not os.path.isfile(pkgbuild):
         raise HelperError("tree %s has no packaging/veltrix/PKGBUILD" % tree)
-    env = dict(os.environ)
-    env["REPO_DIR"] = tree
-    proc = subprocess.run(["bash", "-c", DEPS_SHA_SNIPPET],
-                          stdin=subprocess.DEVNULL, capture_output=True,
-                          text=True, env=env, timeout=60)
+    install = os.path.join(tree, "install.sh")
+    try:
+        fd = os.open(install, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            if os.fstat(fd).st_size > 4 << 20:
+                raise HelperError("install.sh is implausibly large")
+            text = os.read(fd, 4 << 20).decode("utf-8", "replace")
+        finally:
+            os.close(fd)
+    except OSError as e:
+        raise HelperError("cannot read %s (%s)" % (install, e))
+    lines = text.splitlines()
+    try:
+        begin = next(i for i, l in enumerate(lines) if l.strip() == DEPS_BEGIN)
+        end = next(i for i, l in enumerate(lines) if l.strip() == DEPS_END)
+    except StopIteration:
+        raise NeedsInteractive(
+            "this tree's install.sh predates the canonical deps block — "
+            "run the update in a terminal once")
+    if end <= begin:
+        raise HelperError("deps block markers in install.sh are inverted")
+    block = "\n".join(lines[begin:end + 1])
+    env = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+           "REPO_DIR": tree}
+    proc = subprocess.run(
+        ["bash", "-c", block + "\nprintf '%s' \"$DEPS_LIST_SHA\""],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        env=env, timeout=60, cwd=tree)
     out = proc.stdout.strip()
     if proc.returncode != 0 or not SHA256_RE.match(out):
         raise HelperError("could not compute the deps sha for %s: %s"
@@ -490,37 +915,44 @@ def deps_sha_of_tree(tree):
     return out
 
 
-def check_deps(caller, staged, extract_dir):
-    """The new release's package list must match the pins file recorded
-    at install time. If it does not, install.sh §1's interactive
-    `pacman -Syu` would be needed — and a background apply must never
-    run that (see the module docstring). Route to the terminal instead.
-    For a delta, the PKGBUILD is in the delta only when it changed;
-    otherwise it is byte-identical to the registered tree's, so the
-    registered tree's PKGBUILD is the right source."""
-    if staged["kind"] == "full":
-        top = os.path.join(extract_dir, "veltrix-%s" % staged["version"])
-        tree = top
-    else:
-        delta_top = os.path.join(extract_dir, "veltrix-%s" % staged["version"])
-        delta_pkgbuild = os.path.join(delta_top, "packaging/veltrix/PKGBUILD")
-        if os.path.isfile(delta_pkgbuild):
-            tree = delta_top
-        else:
-            tree = registered_tree(caller)
+def check_deps_tree(tree):
+    """The candidate's package list must match the pins file recorded at
+    install time, else the terminal flow (interactive pacman -Syu) must
+    take the update. Never a silent full upgrade."""
     new_sha = deps_sha_of_tree(tree)
     try:
-        with open(PINS_FILE, "r", encoding="utf-8") as f:
-            pinned = f.read().strip()
+        fd = os.open(pins_file(), os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            pinned = os.read(fd, 4096).decode("utf-8", "replace").strip()
+        finally:
+            os.close(fd)
     except OSError:
         raise NeedsInteractive(
             "no deps pins file (%s) — the first background update needs "
-            "the terminal flow, which records it" % PINS_FILE)
+            "the terminal flow, which records it" % pins_file())
     if new_sha != pinned:
         raise NeedsInteractive(
             "this update changes the system packages (deps list differs "
             "from the installed pins) — run it in a terminal to review "
             "the upgrade")
+
+
+def check_deps(caller, staged, extract_dir):
+    """Probe-compatible wrapper: resolve the tree whose PKGBUILD speaks
+    for the new release, then check_deps_tree. The real apply path
+    checks the verified candidate directly."""
+    if staged["kind"] == "full":
+        tree = os.path.join(extract_dir, "veltrix-%s" % staged["version"])
+    else:
+        delta_top = os.path.join(extract_dir,
+                                 "veltrix-%s" % staged["version"])
+        if os.path.isfile(os.path.join(delta_top,
+                                       "packaging/veltrix/PKGBUILD")) \
+                and os.path.isfile(os.path.join(delta_top, "install.sh")):
+            tree = delta_top
+        else:
+            tree = registered_tree(caller)
+    check_deps_tree(tree)
 
 
 def check_apps_choice():
@@ -529,81 +961,333 @@ def check_apps_choice():
     record "none" on a non-interactive run and the user would never be
     asked again — so a background apply refuses and the terminal flow
     (which asks) takes it."""
-    path = "/etc/veltrix/apps.json"
-    if not os.path.isfile(path):
+    if not os.path.isfile(apps_file()):
         raise NeedsInteractive(
-            "no recorded apps choice (/etc/veltrix/apps.json) — run the "
-            "update in a terminal once so the apps question is asked")
+            "no recorded apps choice (%s) — run the update in a terminal "
+            "once so the apps question is asked" % apps_file())
 
 
-# ── Tarball layout validation ─────────────────────────────────────────────
+# ── Tarball layout validation + candidate construction ────────────────────
 
 def extract_staged(caller, staged, extract_dir):
-    """Extract the staged tarball to a scratch dir (as root — the helper
-    only READS it here; bootstrap re-extracts it as the user). Validate
-    the layout: exactly one veltrix-<version> top dir; a full tarball
-    must carry install.sh + VERSION; a delta must carry MANIFEST +
-    DELETED at its root. Returns the top dir path."""
-    os.makedirs(extract_dir, exist_ok=True)
+    """Extract the (root-copy) tarball into extract_dir with
+    filter='data' and explicit member validation. Layout: exactly one
+    veltrix-<version> top dir; full carries install.sh + VERSION matching
+    the version; delta carries MANIFEST + DELETED at its root. Returns
+    the top dir path. extract_dir must be fresh and not a symlink —
+    in production it is inside the root-owned staging dir."""
+    if os.path.islink(extract_dir):
+        raise HelperError("extract dir %s is a symlink — refusing"
+                          % extract_dir)
+    os.makedirs(extract_dir, mode=0o700, exist_ok=True)
+    if os.listdir(extract_dir):
+        raise HelperError("extract dir %s is not empty — refusing"
+                          % extract_dir)
+    top_name = "veltrix-%s" % staged["version"]
+    src = staged.get("root_path") or staged["path"]
     try:
-        with tarfile.open(staged["path"], "r:gz") as tf:
+        with tarfile.open(src, "r:gz") as tf:
             members = tf.getmembers()
-            topdirs = {m.name.split("/")[0] for m in members if "/" in m.name}
-            if len(topdirs) != 1:
-                raise HelperError("tarball has %d top-level dirs, expected one"
-                                  % len(topdirs))
-            top = next(iter(topdirs))
-            if not TOPDIR_RE.match(top) or top != "veltrix-%s" % staged["version"]:
-                raise HelperError("tarball top dir %r is not veltrix-%s"
-                                  % (top, staged["version"]))
-            tf.extractall(extract_dir)
+            for m in members:
+                first = m.name.split("/")[0]
+                if m.name.startswith("/") or ".." in m.name.split("/") \
+                        or first not in (top_name, "MANIFEST", "DELETED"):
+                    raise HelperError("unexpected tarball member %r"
+                                      % m.name)
+                if staged["kind"] == "full" \
+                        and m.name in ("MANIFEST", "DELETED"):
+                    raise HelperError("full tarball carries delta member "
+                                      "%r — kind/filename mismatch" % m.name)
+                if m.isdev() or m.isfifo():
+                    raise HelperError("tarball member %r is a device/fifo"
+                                      % m.name)
+            if not any(m.name == top_name
+                       or m.name.startswith(top_name + "/")
+                       for m in members):
+                raise HelperError("tarball has no %s top dir" % top_name)
+            tf.extractall(extract_dir, filter="data")
     except tarfile.TarError as e:
         raise HelperError("staged tarball is not a valid tar.gz: %s" % e)
-    topdir = os.path.join(extract_dir, "veltrix-%s" % staged["version"])
+    topdir = os.path.join(extract_dir, top_name)
+    if not os.path.isdir(topdir) or os.path.islink(topdir):
+        raise HelperError("extracted tree has no %s directory" % top_name)
     if staged["kind"] == "full":
         if not (os.path.isfile(os.path.join(topdir, "install.sh"))
+                and not os.path.islink(os.path.join(topdir, "install.sh"))
                 and os.path.isfile(os.path.join(topdir, "VERSION"))):
             raise HelperError("full tarball %s has no install.sh/VERSION"
                               % staged["filename"])
+        with open(os.path.join(topdir, "VERSION"), encoding="utf-8") as f:
+            if f.read().strip() != staged["version"]:
+                raise HelperError("tarball VERSION does not match its "
+                                  "filename version %s" % staged["version"])
+        if not os.path.isfile(os.path.join(topdir, "bootstrap.sh")):
+            raise HelperError("full tarball has no bootstrap.sh")
     else:
-        if not (os.path.isfile(os.path.join(extract_dir, "MANIFEST"))
-                and os.path.isfile(os.path.join(extract_dir, "DELETED"))):
-            raise HelperError("delta tarball %s has no MANIFEST/DELETED"
-                              % staged["filename"])
+        for name in ("MANIFEST", "DELETED"):
+            path = os.path.join(extract_dir, name)
+            if not os.path.isfile(path) or os.path.islink(path):
+                raise HelperError("delta tarball %s has no %s"
+                                  % (staged["filename"], name))
         if not shutil.which("rsync"):
-            raise HelperError("a delta needs rsync to apply, and rsync is "
-                              "not installed")
+            raise NeedsInteractive(
+                "a delta needs rsync to apply, and rsync is not "
+                "installed — run the update in a terminal")
     return topdir
+
+
+def _is_excluded(rel):
+    return rel.startswith(EXCLUDE_PREFIXES) or \
+        (rel + "/") in EXCLUDE_PREFIXES
+
+
+def _safe_rel(rel):
+    if (not rel or rel.startswith("/") or "\\" in rel or "\0" in rel
+            or ".." in rel.split("/") or "." in rel.split("/")
+            or _is_excluded(rel)):
+        raise HelperError("unsafe path in delta metadata: %r" % rel)
+    return rel
+
+
+def _copy_tree_safe(src, dest):
+    """Copy src -> dest (root staging) without following symlinks:
+    regular files by content (O_NOFOLLOW), dirs recreated, symlinks
+    kept only when relative and resolving inside the tree, special
+    files skipped, cache dirs excluded. This is how the user-writable
+    registered tree enters root staging for a delta: nothing in it can
+    redirect a root write, and the MANIFEST check afterwards proves
+    the result is the published tree."""
+    os.makedirs(dest, mode=0o700)
+
+    def walk(sdir, ddir, rel_root):
+        with os.scandir(sdir) as it:
+            entries = list(it)
+        for entry in entries:
+            rel = entry.name if not rel_root else rel_root + "/" + entry.name
+            if _is_excluded(rel):
+                continue
+            dpath = os.path.join(ddir, entry.name)
+            if entry.is_symlink():
+                target = os.readlink(entry.path)
+                if os.path.isabs(target):
+                    continue
+                resolved = os.path.normpath(
+                    os.path.join(os.path.dirname(os.path.join(dest, rel)),
+                                 target))
+                if resolved == dest or resolved.startswith(dest + "/"):
+                    os.symlink(target, dpath)
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                os.mkdir(dpath, 0o755)
+                walk(entry.path, dpath, rel)
+            elif entry.is_file(follow_symlinks=False):
+                fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW)
+                try:
+                    mode = 0o755 if os.fstat(fd).st_mode & 0o111 else 0o644
+                    out = os.open(dpath, os.O_WRONLY | os.O_CREAT
+                                  | os.O_EXCL | os.O_NOFOLLOW, mode)
+                    try:
+                        while True:
+                            chunk = os.read(fd, 1 << 20)
+                            if not chunk:
+                                break
+                            os.write(out, chunk)
+                    finally:
+                        os.close(out)
+                finally:
+                    os.close(fd)
+            # fifos/sockets/devices in a source tree are never copied.
+
+    walk(src, dest, "")
+
+
+def _place_file_in_candidate(candidate, rel, src_path):
+    """Copy one verified delta file into the candidate, replacing any
+    symlink components on the way (never writing through them)."""
+    parts = rel.split("/")
+    cur = candidate
+    for part in parts[:-1]:
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur) or (os.path.lexists(cur)
+                                   and not os.path.isdir(cur)):
+            os.unlink(cur)
+        if not os.path.isdir(cur):
+            os.mkdir(cur, 0o755)
+    dest = os.path.join(candidate, rel)
+    if os.path.islink(dest) or os.path.isdir(dest):
+        if os.path.isdir(dest) and not os.path.islink(dest):
+            shutil.rmtree(dest)
+        else:
+            os.unlink(dest)
+    tmp = dest + ".tmp-%d" % os.getpid()
+    fd = os.open(src_path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        mode = 0o755 if os.fstat(fd).st_mode & 0o111 else 0o644
+        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                      | os.O_NOFOLLOW, mode)
+        try:
+            while True:
+                chunk = os.read(fd, 1 << 20)
+                if not chunk:
+                    break
+                os.write(out, chunk)
+            os.fsync(out)
+        finally:
+            os.close(out)
+    finally:
+        os.close(fd)
+    os.rename(tmp, dest)
+
+
+def _parse_manifest(manifest_path, deleted_path):
+    manifest = {}
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            digest, rel = line[:64], line[66:]
+            if len(line) < 67 or line[64:66] != "  " \
+                    or not SHA256_RE.match(digest):
+                raise HelperError("malformed MANIFEST line: %r"
+                                  % line[:80])
+            manifest[_safe_rel(rel)] = digest
+    if "VERSION" not in manifest or "install.sh" not in manifest:
+        raise HelperError("delta MANIFEST does not describe a complete "
+                          "tree (no VERSION/install.sh)")
+    deleted = []
+    with open(deleted_path, "r", encoding="utf-8") as f:
+        for line in f:
+            rel = line.rstrip("\n")
+            if rel:
+                deleted.append(_safe_rel(rel))
+    return manifest, deleted
+
+
+def _tree_files(tree):
+    """rel -> sha256 for regular files outside the caches, plus
+    rel -> target for symlinks. Never follows symlinks."""
+    files, links = {}, {}
+
+    def walk(dirpath, rel_root):
+        with os.scandir(dirpath) as it:
+            entries = list(it)
+        for entry in entries:
+            rel = entry.name if not rel_root \
+                else rel_root + "/" + entry.name
+            if _is_excluded(rel):
+                continue
+            if entry.is_symlink():
+                links[rel] = os.readlink(entry.path)
+            elif entry.is_dir(follow_symlinks=False):
+                walk(entry.path, rel)
+            elif entry.is_file(follow_symlinks=False):
+                files[rel] = _sha256_file_nofollow(entry.path)
+
+    walk(tree, "")
+    return files, links
+
+
+def _verify_candidate_manifest(candidate, manifest, deleted):
+    for rel in deleted:
+        path = os.path.join(candidate, rel)
+        if os.path.islink(path) or os.path.isfile(path):
+            os.unlink(path)
+        elif os.path.isdir(path):
+            raise HelperError("DELETED names a directory: %r" % rel)
+    files, _links = _tree_files(candidate)
+    for rel in list(files):
+        if rel not in manifest and rel not in CSS_SKIP:
+            os.unlink(os.path.join(candidate, rel))
+            del files[rel]
+    for rel, digest in manifest.items():
+        if rel in CSS_SKIP:
+            continue
+        if files.get(rel) != digest:
+            raise HelperError("candidate file %r does not match the "
+                              "delta MANIFEST" % rel)
+
+
+def _build_delta_candidate(registered, extract_dir, topdir, root_dir):
+    candidate = os.path.join(root_dir, "candidate")
+    _copy_tree_safe(registered, candidate)
+    manifest, deleted = _parse_manifest(
+        os.path.join(extract_dir, "MANIFEST"),
+        os.path.join(extract_dir, "DELETED"))
+    # Place every file the delta carries (only manifest-listed paths;
+    # anything else in the delta top dir is ignored, then the manifest
+    # verification below proves the whole candidate).
+    delta_files, delta_links = _tree_files(topdir)
+    for rel in delta_files:
+        _safe_rel(rel)
+        if rel not in manifest:
+            raise HelperError("delta carries %r which its MANIFEST does "
+                              "not list" % rel)
+        _place_file_in_candidate(candidate, rel,
+                                 os.path.join(topdir, rel))
+    for rel, target in delta_links.items():
+        _safe_rel(rel)
+        dest = os.path.join(candidate, rel)
+        if os.path.lexists(dest):
+            if os.path.isdir(dest) and not os.path.islink(dest):
+                shutil.rmtree(dest)
+            else:
+                os.unlink(dest)
+        parent = os.path.dirname(dest)
+        os.makedirs(parent, exist_ok=True)
+        os.symlink(target, dest)
+    _verify_candidate_manifest(candidate, manifest, deleted)
+    return candidate
+
+
+def _verify_user_tree_matches(candidate, user_tree):
+    """After bootstrap (as the user) placed the tree, prove the placed
+    tree is the verified candidate (outside caches, CSS exempt) before
+    any root code runs. A tampered bootstrap placement fails here."""
+    cf, cl = _tree_files(candidate)
+    uf, ul = _tree_files(user_tree)
+    for rel in CSS_SKIP:
+        cf.pop(rel, None)
+        uf.pop(rel, None)
+    # Files must match exactly. Candidate symlinks must be present with
+    # the same target; extra user-tree symlinks (e.g. an old link the
+    # delta format does not describe) cannot affect the root install,
+    # which runs from the candidate, so they are not a mismatch.
+    if cf != uf or any(ul.get(k) != v for k, v in cl.items()):
+        raise HelperError(
+            "placed tree at %s does not match the verified candidate — "
+            "refusing to install from it" % user_tree)
 
 
 # ── Running things ────────────────────────────────────────────────────────
 
-def _run(caller, argv, env_extra, stdin_devnull=True):
-    """Run a command, streaming stdout+stderr to apply.log. Returns the
-    exit code. stdin is /dev/null so an unexpected prompt fails fast
-    instead of hanging the background update."""
-    log_path = os.path.join(caller.update_dir, LOG_FILE_NAME)
+def _base_env(caller, env_extra):
     env = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
            "HOME": caller.home, "USER": caller.name, "LOGNAME": caller.name,
            "XDG_RUNTIME_DIR": caller.runtime_dir,
            "DBUS_SESSION_BUS_ADDRESS": "unix:path=%s/bus" % caller.runtime_dir}
     env.update(env_extra or {})
-    with open(log_path, "a", encoding="utf-8") as logf:
-        logf.write("[%s] $ %s\n" % (_utcnow(), " ".join(argv)))
-        logf.flush()
-        proc = subprocess.Popen(
-            argv, stdin=subprocess.DEVNULL if stdin_devnull else None,
-            stdout=logf, stderr=subprocess.STDOUT, env=env,
-            # Never inherit pkexec's CWD: tools like find(1) restore the
-            # initial working directory when they finish, and a CWD the
-            # caller cannot traverse makes them fail for no reason.
-            cwd=caller.home)
-        rc = proc.wait()
+    return env
+
+
+def _run(caller, argv, env_extra):
+    """Run a command, streaming stdout+stderr to apply.log (opened
+    O_NOFOLLOW). Returns the exit code. stdin is /dev/null so an
+    unexpected prompt fails fast instead of hanging the update."""
+    fd = _open_log(caller)
     try:
-        os.chown(log_path, caller.uid, caller.gid)
-    except OSError:
-        pass
-    return rc
+        os.write(fd, ("[%s] $ %s\n" % (_utcnow(), " ".join(argv))).encode())
+        with os.fdopen(os.dup(fd), "wb") as logf:
+            proc = subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=logf,
+                stderr=subprocess.STDOUT, env=_base_env(caller, env_extra),
+                # Never inherit pkexec's CWD: tools like find(1) restore
+                # the initial working directory when they finish, and a
+                # CWD the caller cannot traverse makes them fail.
+                cwd=caller.home)
+            return proc.wait()
+    finally:
+        os.close(fd)
 
 
 def _run_as_user(caller, argv, env_extra=None):
@@ -614,19 +1298,16 @@ def _run_as_user(caller, argv, env_extra=None):
 def _run_as_user_quiet(caller, argv, env_extra=None):
     """Best-effort user-side command (shell restart, WM reload, hook):
     failures are logged, never fatal."""
-    env = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-           "HOME": caller.home, "USER": caller.name, "LOGNAME": caller.name,
-           "XDG_RUNTIME_DIR": caller.runtime_dir,
-           "DBUS_SESSION_BUS_ADDRESS": "unix:path=%s/bus" % caller.runtime_dir}
-    env.update(env_extra or {})
     try:
         proc = subprocess.run(
             ["runuser", "-u", caller.name, "--"] + argv,
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            env=env, timeout=120, cwd=caller.home)
+            env=_base_env(caller, env_extra), timeout=120,
+            cwd=caller.home)
         return proc.returncode
     except (OSError, subprocess.TimeoutExpired) as e:
-        log_line(caller, "best-effort command failed: %s (%s)" % (" ".join(argv), e))
+        log_line(caller, "best-effort command failed: %s (%s)"
+                 % (" ".join(argv), e))
         return 1
 
 
@@ -673,9 +1354,23 @@ def restart_shell(caller, old_version, new_version):
 
 def cmd_apply():
     caller = resolve_caller()
-    os.makedirs(caller.update_dir, exist_ok=True)
-    lock_path = os.path.join(caller.update_dir, LOCK_FILE_NAME)
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    dfd = _ensure_user_dir(caller, UPDATE_DIR_NAME.split("/"))
+    try:
+        fd = os.open(LOCK_FILE_NAME,
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600,
+                     dir_fd=dfd)
+    except OSError as e:
+        os.close(dfd)
+        raise HelperError("refusing lock file (%s) — possible planted "
+                          "symlink" % (e.strerror or e))
+    os.close(dfd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise HelperError("update lock is not a regular file")
+    try:
+        os.fchown(fd, caller.uid, caller.gid)
+    except OSError:
+        pass
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -692,33 +1387,23 @@ def _apply_locked(caller):
     staged = None
     current = None
     try:
-        staged = read_staged_release(caller)
         current = installed_version(caller)
-        write_status(caller, "applying", current=current, latest=staged["version"],
-                     kind=staged["kind"], filename=staged["filename"],
-                     sha256=staged["sha256"], size=staged["size"])
+        staged = read_staged_release(caller, current=current)
+        write_status(caller, "applying", current=current,
+                     latest=staged["version"], kind=staged["kind"],
+                     filename=staged["filename"], sha256=staged["sha256"],
+                     size=staged["size"])
         log_line(caller, "apply started: %s -> %s (%s)"
                  % (current, staged["version"], staged["kind"]))
         _apply(caller, staged, current)
     except NeedsInteractive as e:
-        fields = {}
-        if current is not None:
-            fields["current"] = current
-        if staged is not None:
-            fields.update(latest=staged["version"], kind=staged["kind"],
-                          filename=staged["filename"])
-        write_status(caller, "needs-interactive", reason=str(e), **fields)
+        _finish_status(caller, "needs-interactive", staged, current,
+                       reason=str(e))
         log_line(caller, "needs-interactive: %s" % e)
         print("needs-interactive: %s" % e, file=sys.stderr)
         return 2
     except HelperError as e:
-        fields = {}
-        if current is not None:
-            fields["current"] = current
-        if staged is not None:
-            fields.update(latest=staged["version"], kind=staged["kind"],
-                          filename=staged["filename"])
-        write_status(caller, "failed", reason=str(e), **fields)
+        _finish_status(caller, "failed", staged, current, reason=str(e))
         log_line(caller, "failed: %s" % e)
         print("failed: %s" % e, file=sys.stderr)
         return 1
@@ -727,28 +1412,48 @@ def _apply_locked(caller):
         # in status.json + apply.log as a clean failure, never as a bare
         # traceback the shell cannot read.
         import traceback
-        fields = {}
-        if current is not None:
-            fields["current"] = current
-        if staged is not None:
-            fields.update(latest=staged["version"], kind=staged["kind"],
-                          filename=staged["filename"])
         log_line(caller, "unexpected failure:\n%s" % traceback.format_exc())
-        write_status(caller, "failed",
-                     reason="unexpected helper failure — see apply.log",
-                     **fields)
+        _finish_status(caller, "failed", staged, current,
+                       reason="unexpected helper failure — see apply.log")
         print("failed: unexpected helper failure — see apply.log",
               file=sys.stderr)
         return 1
-    write_status(caller, "applied", current=current, latest=staged["version"],
-                 kind=staged["kind"], filename=staged["filename"])
+    _finish_status(caller, "applied", staged, current)
     log_line(caller, "apply complete: %s -> %s" % (current, staged["version"]))
     print("applied %s" % staged["version"])
     return 0
 
 
+def _finish_status(caller, state, staged, current, reason=None):
+    fields = {}
+    if current is not None:
+        fields["current"] = current
+    if staged is not None:
+        fields.update(latest=staged["version"], kind=staged["kind"],
+                      filename=staged["filename"])
+    if reason is not None:
+        fields["reason"] = reason
+    try:
+        write_status(caller, state, **fields)
+    except HelperError as e:
+        print("warning: could not write status: %s" % e, file=sys.stderr)
+
+
 def _apply(caller, staged, current):
-    # 1. The tarball must be GitHub's, not the caller's word for it.
+    root_dir = _ensure_root_staging()
+    try:
+        _apply_in_root_staging(caller, staged, current, root_dir)
+    finally:
+        # Root-owned by construction; remove the whole per-apply dir.
+        shutil.rmtree(root_dir, ignore_errors=True)
+        _unlink_user_file(caller, UPDATE_DIR_NAME.split("/"),
+                          BOOTSTRAP_FILE_NAME)
+
+
+def _apply_in_root_staging(caller, staged, current, root_dir):
+    # 1. Copy into root staging, then verify THE ROOT COPY against
+    #    GitHub. Nothing user-writable is trusted after this point.
+    _copy_staged_to_root(caller, staged, root_dir)
     tag = verify_against_github(staged)
     log_line(caller, "verified %s against GitHub release %s"
              % (staged["filename"], tag))
@@ -756,77 +1461,87 @@ def _apply(caller, staged, current):
     if not is_newer(staged["version"], current):
         raise HelperError("staged %s is not newer than installed %s"
                           % (staged["version"], current))
-    # 3. Pre-checks that decide terminal-vs-background (before anything
-    #    is touched).
+    # 3. Pre-checks that decide terminal-vs-background.
     check_apps_choice()
-    tree = registered_tree(caller)
+    if not shutil.which("rsync"):
+        raise NeedsInteractive(
+            "rsync is not installed — the atomic tree update needs it; "
+            "run the update in a terminal")
+    tree, is_user_tree = _registered_tree_info(caller)
+    if tree is None:
+        raise HelperError("no registered tree and no system tree — "
+                          "nothing to update")
     log_line(caller, "registered tree: %s" % tree)
-    # 4. Validate the staged tarball's layout (and, for a delta, that
-    #    rsync is here to apply it).
-    extract_dir = os.path.join(caller.update_dir, "extract")
-    shutil.rmtree(extract_dir, ignore_errors=True)
-    try:
-        topdir = extract_staged(caller, staged, extract_dir)
-        check_deps(caller, staged, extract_dir)
-    except Exception:
-        shutil.rmtree(extract_dir, ignore_errors=True)
-        raise
-    # 5. Consume the apply-on-login flag NOW, before install.sh runs:
+    if staged["kind"] == "delta" and not is_user_tree:
+        raise NeedsInteractive(
+            "a delta needs a registered user tree to apply to — run "
+            "the update in a terminal (full tarball)")
+    # 4. Extract in root staging and build the verified candidate there.
+    extract_dir = os.path.join(root_dir, "extract")
+    topdir = extract_staged(caller, staged, extract_dir)
+    if staged["kind"] == "full":
+        candidate = topdir
+    else:
+        candidate = _build_delta_candidate(tree, extract_dir, topdir,
+                                           root_dir)
+    # Candidate sanity: the code root will run must be a real file in
+    # root staging, and VERSION must be the staged version.
+    cand_install = os.path.join(candidate, "install.sh")
+    if os.path.islink(cand_install) or not os.path.isfile(cand_install):
+        raise HelperError("candidate tree has no install.sh")
+    with open(os.path.join(candidate, "VERSION"), encoding="utf-8") as f:
+        if f.read().strip() != staged["version"]:
+            raise HelperError("candidate VERSION does not match the "
+                              "staged version")
+    # 5. Deps gate, from the candidate's own canonical block (A3).
+    check_deps_tree(candidate)
+    # 6. Consume the apply-on-login flag NOW, before install.sh runs:
     #    the restarted shell will see the flag otherwise and re-apply
     #    the same update in a loop.
-    flag = os.path.join(caller.update_dir, FLAG_FILE_NAME)
+    _unlink_user_file(caller, UPDATE_DIR_NAME.split("/"), FLAG_FILE_NAME)
+    # 7. Place the user-visible tree: verified bootstrap.sh AS THE USER.
+    #    The script copy lives in the user's update dir; tampering with
+    #    it can only affect the user-side placement, which step 8
+    #    hash-verifies against the root candidate before root code runs.
+    target_tree = tree if is_user_tree else os.path.join(
+        caller.home, "Downloads/veltrix-install",
+        "veltrix-%s" % staged["version"])
     try:
-        os.remove(flag)
+        with open(os.path.join(candidate, "bootstrap.sh"), "rb") as f:
+            bootstrap_bytes = f.read()
     except OSError:
-        pass
-    # 6. Bootstrap as the user: sync the tree into place, stop before
-    #    install.sh. bootstrap.sh refuses root, so this runs via runuser.
-    bootstrap = os.path.join(topdir, "bootstrap.sh")
-    if not os.path.isfile(bootstrap):
-        shutil.rmtree(extract_dir, ignore_errors=True)
-        raise HelperError("staged tree has no bootstrap.sh")
-    argv = ["bash", bootstrap, "--local-file", staged["path"], staged["sha256"],
-            "--no-install"]
+        raise HelperError("candidate tree has no bootstrap.sh")
+    _atomic_write_user_file(caller, UPDATE_DIR_NAME.split("/"),
+                            BOOTSTRAP_FILE_NAME, bootstrap_bytes,
+                            mode=0o600)
+    bootstrap_path = os.path.join(caller.update_dir, BOOTSTRAP_FILE_NAME)
+    argv = ["bash", bootstrap_path, "--local-file", staged["path"],
+            staged["sha256"], "--no-install"]
     if staged["kind"] == "delta":
         argv += ["--delta", staged["path"], staged["sha256"],
                  "--full-name", "veltrix-%s.tar.gz" % staged["version"]]
     rc = _run_as_user(caller, argv)
     if rc != 0:
-        shutil.rmtree(extract_dir, ignore_errors=True)
         raise HelperError("bootstrap --no-install failed (exit %d) — "
-                          "see %s" % (rc, os.path.join(caller.update_dir, LOG_FILE_NAME)))
-    # 7. Where bootstrap put the tree: the registered tree when one
-    #    existed (it syncs into it), else the fresh-install path.
-    work_dir = os.path.join(caller.home, "Downloads/veltrix-install")
-    src_dir = tree if os.path.isdir(tree) else os.path.join(
-        work_dir, "veltrix-%s" % staged["version"])
-    if not os.path.isfile(os.path.join(src_dir, "install.sh")):
-        shutil.rmtree(extract_dir, ignore_errors=True)
-        raise HelperError("bootstrap placed no tree at %s" % src_dir)
-    log_line(caller, "tree ready at %s" % src_dir)
-    # 8. install.sh as root. SYNC_PACMAN=no skips the interactive
-    #    `pacman -Syu` — allowed only because step 3 proved the package
-    #    list is unchanged. SUDO_USER tells install.sh who the real user
-    #    is (it would otherwise think root is the user).
-    env_extra = {"SUDO_USER": caller.name, "SYNC_PACMAN": "no"}
-    rc = _run(caller, ["bash", os.path.join(src_dir, "install.sh"), "--dev"],
-              env_extra)
-    shutil.rmtree(extract_dir, ignore_errors=True)
+                          "see apply.log" % rc)
+    if not os.path.isfile(os.path.join(target_tree, "install.sh")):
+        raise HelperError("bootstrap placed no tree at %s" % target_tree)
+    # 8. The placed user tree must be the verified candidate.
+    _verify_user_tree_matches(candidate, target_tree)
+    log_line(caller, "tree verified at %s" % target_tree)
+    # 9. install.sh as root FROM THE ROOT-OWNED CANDIDATE. Markers point
+    #    at the user tree via VELTRIX_INSTALL_REGISTER_TREE.
+    env_extra = {"SUDO_USER": caller.name, "SYNC_PACMAN": "no",
+                 "VELTRIX_INSTALL_REGISTER_TREE": target_tree}
+    rc = _run(caller, ["bash", cand_install, "--dev"], env_extra)
     if rc != 0:
-        raise HelperError("install.sh --dev failed (exit %d) — see %s"
-                          % (rc, os.path.join(caller.update_dir, LOG_FILE_NAME)))
-    # 9. Record the release (install.sh --dev cleared .release; this is
-    #    the same write bootstrap.sh does at the end of a normal release
-    #    install — only on a PASS).
-    os.makedirs(caller.config_dir, exist_ok=True)
-    marker = os.path.join(caller.config_dir, ".release")
-    with open(marker, "w", encoding="utf-8") as f:
-        f.write("%s\n" % staged["version"])
-    try:
-        os.chown(marker, caller.uid, caller.gid)
-    except OSError:
-        pass
-    # 10. Restart only the shell. Never the machine.
+        raise HelperError("install.sh --dev failed (exit %d) — see "
+                          "apply.log" % rc)
+    # 10. Record the release (install.sh --dev cleared .release; only on
+    #     a PASS), atomically and never through a symlink.
+    _atomic_write_user_file(caller, [".config", "veltrix"], ".release",
+                            ("%s\n" % staged["version"]).encode())
+    # 11. Restart only the shell. Never the machine.
     restart_shell(caller, current, staged["version"])
 
 

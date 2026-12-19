@@ -160,6 +160,38 @@ section "Bluetooth & screen recording"
 # path? the recorder binaries? the render node the hardware gate checks?
 codeblock sh -c "{ if systemctl is-active --quiet bluetooth.service 2>/dev/null; then echo 'bluetooth.service: active'; else echo 'bluetooth.service: inactive'; fi; rfkill list bluetooth 2>/dev/null || echo 'rfkill: n/a'; _d=\$(ls /usr/lib/dri/*_drv_video.so 2>/dev/null | tr '\n' ' '); echo \"VAAPI drivers: \${_d:-none}\"; command -v wf-recorder slurp pactl 2>/dev/null; ls -l /dev/dri/renderD128 2>/dev/null || echo 'renderD128: absent'; } 2>&1"
 
+section "Wi-Fi"
+# One paste that answers "wifi is bad": adapter + driver, radio blocked?,
+# NetworkManager up and which backend, power-save state (the 10-veltrix.conf
+# default is off — "on" here means the drop-in is missing or overridden),
+# the band/channel/rate actually negotiated, and the regulatory domain
+# (world/00 means the installer country never landed and 5 GHz is limited).
+# SSID/BSSID are deliberately NOT printed: a doctor report gets pasted into
+# public issues, and neither is needed to diagnose the radio.
+codeblock sh -c '
+echo "NetworkManager: $(systemctl is-active NetworkManager.service 2>/dev/null || true)"
+rfkill list wifi 2>/dev/null || echo "rfkill: n/a"
+_found=0
+for d in /sys/class/net/*/wireless; do
+  [ -d "$d" ] || continue
+  _found=1
+  i=${d%/wireless}; i=${i##*/}
+  echo "adapter: $i driver=$(basename $(readlink -f /sys/class/net/$i/device/driver 2>/dev/null) 2>/dev/null || echo unknown)"
+  iw dev "$i" get power_save 2>/dev/null || echo "power_save: n/a (iw missing or no permission)"
+  if command -v iw >/dev/null 2>&1; then
+    iw dev "$i" link 2>/dev/null | grep -E "freq:|signal:|tx bitrate:" || echo "link: not connected"
+  else
+    echo "link: n/a (iw missing)"
+  fi
+done
+[ "$_found" = 1 ] || echo "adapter: none found"
+if command -v iw >/dev/null 2>&1; then iw reg get 2>/dev/null | head -3; else echo "regdomain: n/a (iw missing)"; fi
+# Only OUR drop-in is named: listing every conf.d file would reveal e.g.
+# anonymity mode being on, in a report meant for public pasting.
+if [ -f /etc/NetworkManager/conf.d/10-veltrix.conf ]; then echo "NM conf.d: 10-veltrix.conf present"; else echo "NM conf.d: 10-veltrix.conf MISSING"; fi
+pacman -Q linux-firmware wireless-regdb networkmanager 2>/dev/null || echo "firmware/regdb/NM packages: not all installed (pacman -Q failed)"
+'
+
 section "Shell service (systemd --user)"
 codeblock systemctl --user --no-pager status veltrix
 

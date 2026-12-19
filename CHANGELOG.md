@@ -1,11 +1,66 @@
 # Changelog
 
-All notable changes to Nidara are documented here.
+All notable changes to Veltrix are documented here. Entries for 1.2.2 and
+below are the upstream Nidara history this fork inherited; Veltrix releases
+are the GitHub releases of `adnqcr7-code/veltrix` (1.5 and up), whose
+per-release notes live on GitHub — the [2.2] entry below records
+that version alignment. `VERSION` at the repo root is the single
+source of truth for the current version: `packaging/veltrix/PKGBUILD`'s
+`pkgver` and the newest released heading below must equal it, and CI
+enforces that (`scripts/ci/version-consistency-check.mjs`).
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [2.3] — 2026-12-19
+
+### Fixed
+
+- **17 must-fix bugs from the 2026-12-19 audit.** Root update helper can no
+  longer be hijacked (root-owned staging, symlink-safe copies, validated
+  tar extraction); background updater's dependency gate can actually pass;
+  delta updates are atomic with rollback; greeter no longer locks users out
+  via faillock (full greetd conversation loop); lock fallback never fails
+  open on a missing monitor cover; installer hard-blocks on enforcing
+  Secure Boot and no longer preselects an erase disk; anonymity mode no
+  longer leaks direct TCP to port 9040; consent toggles and protected
+  surfaces are refused to computer-use/MCP passthrough (explicit allowlist,
+  default-deny); shell widget/subscription leaks disposed; panels target
+  one monitor; display settings no longer lose unplugged displays;
+  screenshots confined to `~/Pictures/Screenshots`; terminal updater only
+  executes hash-verified bootstrap code; CI gains update-install and
+  version-consistency gates. Hyalo compositor synced with its standalone
+  repo: 40 audited bug fixes plus auto-display that never overrides user
+  Settings choices.
+- **Wi-Fi picks the fast band.** The network list kept only the strongest
+  access point per name, which on a dual-band router is usually the slow
+  2.4 GHz radio. It now offers a decent 5/6 GHz radio first (falling back
+  when that radio is genuinely weak), shows the band in the list, and pins
+  nothing in the saved profile, so roaming stays free. Veltrix also ships
+  NetworkManager defaults for the first time (`10-veltrix.conf`: Wi-Fi
+  power-save off, stable per-network MAC, IPv6 privacy — anonymity mode's
+  `90-` drop-in still wins), setup enables NetworkManager and unblocks the
+  radio like it already did for Bluetooth, `linux-firmware` and
+  `wireless-regdb` are declared dependencies, the installer writes the
+  chosen country as the Wi-Fi regulatory domain, the Wi-Fi panel says when
+  a network needs a captive-portal sign-in, and `veltrix-doctor` gains a
+  Wi-Fi section. One visible consequence: the stable per-network MAC means
+  saved networks present a new MAC address once, so DHCP reservations,
+  MAC allowlists and paid captive-portal sessions need re-registering —
+  `nmcli connection modify <name> wifi.cloned-mac-address permanent`
+  opts a network back to the hardware address.
+
+**Fast updates: an update no longer reinstalls what it already has.**
+`veltrix-update` (Settings → About, "Update now") now tries a delta first
+when the release carries one for the installed version, and the bootstrap
+syncs the new tree into the registered one instead of wiping and
+re-extracting it — so unchanged files keep their mtimes, cargo rebuilds
+only the crates whose sources changed, and the install skips the
+already-done work (the ~700 MB apps pre-download, the venv pip install,
+the native C rebuild) when nothing it depends on changed. A typical
+no-deps-change update should drop from ~10+ minutes to ~1–3 minutes.
 
 ### Added
 
@@ -25,66 +80,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Caveat: a window hidden with `Super+H` on Hyprland bypasses the dock's
   hide-order bookkeeping, so it sorts as the oldest hidden one when several
   windows of one app are hidden (restore order only — restore itself works).
-
-## [1.2.2] — 2026-11-14
-
-### Fixed
-
-- **Files could not delete anything — the "Move to Trash…" row never
-  appeared.** The extension itself was fine and was seeded on update, but
-  Nautilus loads extensions only at startup and stays resident after its
-  windows close, so a session where Files was already running never picked
-  the newly seeded extension up, no matter how many updates ran.
-  `veltrix-setup` now restarts Files once, the first time the extension is
-  present (tracked by a `~/.config/veltrix/.nautilus-ext-restarted` marker,
-  so later runs never close the user's open Files windows again), via
-  `nautilus -q` on the live session bus — best-effort and fail-soft, so a
-  TTY install with no live session just skips it and Files loads the
-  extension at next login. Trash only, with confirmation, never permanent
-  delete; Nautilus' own "Delete Permanently" row is still not turned on.
-- **`veltrix-update` mistook the delta for the full tarball and the update
-  failed.** Its release parser took the first asset matching
-  `veltrix-*.tar.gz`, but GitHub's API lists assets newest-first, so the
-  delta (uploaded after the tarball) came first and was downloaded as if it
-  were the full tarball, then failed the source-tree check
-  ("no install.sh/VERSION") — that is what blocked the 1.2 → 1.2.1 update.
-  The parser now excludes delta assets (`"-delta-from-"` in the name), so
-  the full tarball is always picked. Note: this release ships **no delta** —
-  the updaters on 1.2 machines still carry the old detection, so a delta
-  asset on this release would be mis-detected again; the 1.2 → 1.2.2
-  update uses the full tarball, and the delta path is safe again from the
-  next release on.
-
-## [1.2.1] — 2026-11-14
-
-### Fixed
-
-- **The bar's close (×) button did nothing for the terminal.** Clicking it
-  while kitty was focused closed nothing. Two changes, both in the close
-  path and nothing else: the button now uses `barItem`'s `onClick` like
-  every other bar control (it had hung its click on a separately-attached
-  `GestureClick` on "released"), and closing the focused window goes
-  through a new `compositor.closeFocusedWindow()` — on Hyprland the same
-  no-arg `hl.dsp.window.close()` Super+Q is bound to, so no address is
-  resolved here and no selector can disagree with the compositor about
-  which window is focused (Hyalo closes the reconciled focused client).
-  The "Exit fullscreen" button got the same `onClick` wiring. The dock's
-  Close, the window menu's Close and Super+Q are unchanged, and the
-  green = fullscreen / yellow = hide / red = kill meanings are untouched.
-
-## [Unreleased]
-
-**Fast updates: an update no longer reinstalls what it already has.**
-`veltrix-update` (Settings → About, "Update now") now tries a delta first
-when the release carries one for the installed version, and the bootstrap
-syncs the new tree into the registered one instead of wiping and
-re-extracting it — so unchanged files keep their mtimes, cargo rebuilds
-only the crates whose sources changed, and the install skips the
-already-done work (the ~700 MB apps pre-download, the venv pip install,
-the native C rebuild) when nothing it depends on changed. A typical
-no-deps-change update should drop from ~10+ minutes to ~1–3 minutes.
-
-### Added
 
 - **Vile browser is now an opt-in extra app (number 10) in the installer.**
   Adnan's own privacy browser (v48 source, vendored in `vile/` — see
@@ -154,6 +149,70 @@ no-deps-change update should drop from ~10+ minutes to ~1–3 minutes.
   verified in the sandbox: all six installed tiles launch (signal +
   process), and the unbuilt / not-installed tiles correctly show the
   "coming soon" hint.
+
+## [2.2] — 2026-11-21
+
+### Changed
+
+- **Version alignment (recorded 2026-12-19, not a new release).** 2.2 is
+  the newest published GitHub release (tag `v2.2`, with the
+  `veltrix-2.2.tar.gz` tarball and `bootstrap.sh` assets the updater
+  fetches), and installed systems already report 2.2 via their
+  `.release` marker — but the tree's `VERSION` file and the PKGBUILD's
+  `pkgver` still read 1.0, so the package recipe fetched the `v1.0`
+  archive and pacman saw no upgrade. `VERSION` and `pkgver` now read
+  2.2 to match the published release, and CI enforces
+  VERSION = pkgver = newest released heading here. No `epoch` is set:
+  2.2 is newer than every pkgver ever shipped (1.0), so pacman needs no
+  epoch to see the upgrade; an epoch would only become necessary if the
+  version scheme ever reset to a lower number. The next release bumps
+  `VERSION`, `pkgver` and this file's newest heading together.
+
+## [1.2.2] — 2026-11-14
+
+### Fixed
+
+- **Files could not delete anything — the "Move to Trash…" row never
+  appeared.** The extension itself was fine and was seeded on update, but
+  Nautilus loads extensions only at startup and stays resident after its
+  windows close, so a session where Files was already running never picked
+  the newly seeded extension up, no matter how many updates ran.
+  `veltrix-setup` now restarts Files once, the first time the extension is
+  present (tracked by a `~/.config/veltrix/.nautilus-ext-restarted` marker,
+  so later runs never close the user's open Files windows again), via
+  `nautilus -q` on the live session bus — best-effort and fail-soft, so a
+  TTY install with no live session just skips it and Files loads the
+  extension at next login. Trash only, with confirmation, never permanent
+  delete; Nautilus' own "Delete Permanently" row is still not turned on.
+- **`veltrix-update` mistook the delta for the full tarball and the update
+  failed.** Its release parser took the first asset matching
+  `veltrix-*.tar.gz`, but GitHub's API lists assets newest-first, so the
+  delta (uploaded after the tarball) came first and was downloaded as if it
+  were the full tarball, then failed the source-tree check
+  ("no install.sh/VERSION") — that is what blocked the 1.2 → 1.2.1 update.
+  The parser now excludes delta assets (`"-delta-from-"` in the name), so
+  the full tarball is always picked. Note: this release ships **no delta** —
+  the updaters on 1.2 machines still carry the old detection, so a delta
+  asset on this release would be mis-detected again; the 1.2 → 1.2.2
+  update uses the full tarball, and the delta path is safe again from the
+  next release on.
+
+## [1.2.1] — 2026-11-14
+
+### Fixed
+
+- **The bar's close (×) button did nothing for the terminal.** Clicking it
+  while kitty was focused closed nothing. Two changes, both in the close
+  path and nothing else: the button now uses `barItem`'s `onClick` like
+  every other bar control (it had hung its click on a separately-attached
+  `GestureClick` on "released"), and closing the focused window goes
+  through a new `compositor.closeFocusedWindow()` — on Hyprland the same
+  no-arg `hl.dsp.window.close()` Super+Q is bound to, so no address is
+  resolved here and no selector can disagree with the compositor about
+  which window is focused (Hyalo closes the reconciled focused client).
+  The "Exit fullscreen" button got the same `onClick` wiring. The dock's
+  Close, the window menu's Close and Super+Q are unchanged, and the
+  green = fullscreen / yellow = hide / red = kill meanings are untouched.
 
 ## [1.2] — 2026-11-13
 

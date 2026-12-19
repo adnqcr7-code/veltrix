@@ -221,11 +221,20 @@ separate decision, not a free addition to the close cluster. On Hyalo the native
 
 
 
-`screenshot [path]` captures the focused monitor with grim and returns the PNG path
-(default `/tmp/veltrix-shot-<ts>.png`) — the visual-verification leg of the agent
-loop: open a surface (`toggleCC`, `settingsPage X`), wait ~1.5 s, `screenshot`, read the
-image. Gated by Settings → AI (`allowScreenshot`), separately from config writes —
-capturing the screen is privacy-sensitive. `dumpState` also reports the **effective**
+`screenshot [path]` captures the focused monitor and returns the PNG path — the
+visual-verification leg of the agent loop: open a surface (`toggleCC`, `settingsPage X`),
+wait ~1.5 s, `screenshot`, read the image. Gated by Settings → AI (`allowScreenshot`),
+separately from config writes — capturing the screen is privacy-sensitive. **The path is
+confined** (`core/screenshot-path.ts`, A14): the file always lands in
+`~/Pictures/Screenshots` (XDG pictures dir honoured; no argument = a timestamped name
+there, a relative name is read inside it), must be a **new** `.png`, and an existing
+file, a symlink target/parent, `..` traversal or an absolute path outside the directory
+is refused — `allowScreenshot` is consent to see the screen, never to overwrite an
+arbitrary user-writable file with PNG bytes. The shell reserves the placeholder with
+`create()` so check and write are not two moments a symlink can slip between, and both
+agent clients (`veltrix-mcp`/`veltrix-agent`) enforce the same confinement before the
+call, defence in depth. (The shell's own screenshot widget/keybinds are the user's
+capture, not an agent's, and keep saving to `~/Pictures`.) `dumpState` also reports the **effective**
 Hyprland config (gaps/rounding/border via `getoption` — includes `hyprland-user.lua`
 overrides) and the AI-governance flags.
 
@@ -969,10 +978,25 @@ MCP over stdio. Two discovery paths, dev and user:
   `{"mcpServers": {"veltrix": {"command": "veltrix-mcp"}}}`). The Settings → AI
   page shows this path to the user ("Connect Your Agent" row).
 
-It is a **thin adapter with mostly no logic of its own**: every shell-self-control tool shells
-out to `veltrix-ipc` (or `veltrix-doctor`), so the `IPC_COMMANDS` table stays the single
-source of truth — a new IPC command is reachable through the `run_action` tool with zero MCP
-changes. Tools: `list_actions`, `run_action(name, args)`, `list_apps`, `launch_app(id)`,
+It is a **thin adapter**: every shell-self-control tool shells out to `veltrix-ipc` (or
+`veltrix-doctor`), so the `IPC_COMMANDS` table stays the single source of truth for what
+an action *does* — but **not** for what an agent may reach. `run_action` is an explicit
+**allowlist with per-action consent classes, default-deny** (A10, `PASSTHROUGH_ALLOWLIST`
+at the top of both `bin/veltrix-mcp` and `bin/veltrix-agent`, kept byte-identical and
+pinned by `scripts/ci/same-app-check.mjs`): read / reversible-UI / window-management /
+launch classes need no consent beyond the client's own gate; persistent actions ride the
+consent that matches what they change (`setConfig`/`setWallpaper`/workspace-mode/
+Settings control plane → `allow-config-write`, `reloadCompositor` — which re-runs config
+incl. autostart → config-write **or** file-write, `screenshot` → `allow-screenshot`,
+`closeWindow` → `allow-window-close`; `widgetCatalog list` is downgraded to read).
+Everything else is refused by default: shell plumbing (`hideForLock`, `yieldInput`,
+`agentPointer`, `notifyComputerAction`, `disableComputerControl`), conversation
+destruction (`agentNewConversation`), the network-secret control plane
+(`takeNetworkCancel`), keyboard-walk actions (`focusBar`/`focusDock`) — and any **future**
+IPC action, until it is deliberately added to the allowlist with a class. `list_actions`
+serves only the reachable set, so discovery and authority cannot drift apart. A terminal
+`veltrix-ipc` call is the user's own hand and is not allowlist-filtered; the allowlist
+binds agent clients only. Tools: `list_actions`, `run_action(name, args)`, `list_apps`, `launch_app(id)`,
 `dump_state`, `query_ui(selector)`, `list_windows`, `list_workspaces`,
 `query_app(app)`, `do_app_action(app, node, action)`, `type_text(app, text)`,
 `press_key(app, key)`, `focus_window(window)` (ungated — a WM op), `click_app(app, node, button?)`, `click_at(app, x, y, button?)`,
@@ -1000,10 +1024,12 @@ shell-self-control and must not live in the shell process. See "The computer-use
 
 Governance: `org.veltrix.ai allow-mcp` (Settings → AI → "Enable MCP Server") is re-read on **every**
 tool call, so the toggle applies live with no restarts; when off, every tool refuses with a
-pointer to the page. The finer gates (`allowConfigWrite`, `allowScreenshot`, `allowComputerUse`,
-`allowComputerControl`) are enforced downstream (by the shell, or by
-`veltrix-a11y`/`veltrix-act`/`veltrix-type` for the computer-use tools) — never duplicate them in
-the MCP layer beyond the live re-read the tool already does. Like the rest of `ai.*`, `allowMcp`
+pointer to the page. The finer gates are enforced at **both** layers, deliberately: the
+passthrough consent classes above are checked in the client per call (a gate revoked
+mid-turn bites on the next action, and the refusal names the toggle), and the shell /
+computer-use helpers re-check their own gates downstream (`allowConfigWrite`,
+`allowScreenshot`, `allowComputerUse`, `allowComputerControl`) — the client check is
+authority over *reachability*, never a substitute for the downstream one. Like the rest of `ai.*`, `allowMcp`
 is visible via `describeConfig` but not writable via `setConfig`.
 
 ### The built-in Assistant: `bin/veltrix-agent` (the brain)
@@ -1011,9 +1037,10 @@ is visible via `describeConfig` but not writable via `setConfig`.
 The MCP server exposes the surface to EXTERNAL agents. `bin/veltrix-agent` is Veltrix's
 OWN conversational assistant — and for everything it does TO THE DESKTOP it is deliberately
 **just another client of the same gated surface**: those tools ARE `veltrix-ipc` calls, so
-Settings → AI gates (`allowConfigWrite` …) and the kill switch apply for free, and a new IPC
-action is usable with zero changes here (`run_action` is a passthrough — 100% coverage,
-exactly like MCP). The **file layer below is the one documented exception** to that rule.
+Settings → AI gates (`allowConfigWrite` …) and the kill switch apply, and `run_action`
+reaches only the shared allowlist with its consent classes (A10, above — identical table
+to MCP, default-deny; a new IPC action is **not** usable here until it is allowlisted
+with a class). The **file layer below is the one documented exception** to that rule.
 
 - **Standalone GJS** (same no-Node pattern as `veltrix-mcp`), but the INVERSE topology: it is a
   long-running **stdio child of the shell** (spawned by `core/AgentService.ts` in the island
@@ -1093,7 +1120,9 @@ exactly like MCP). The **file layer below is the one documented exception** to t
 - **Every desktop action goes through ONE `run_action` tool whose DESCRIPTION carries a name index**
   — `snake_name — first clause of the action's description`, one per line — instead of one first-class
   tool schema per action. The index is GENERATED from `listActions` in `buildToolset()` (cached per
-  session), so a new IPC action still appears for free — the self-maintaining property. Measured
+  session) **filtered through the passthrough allowlist** (A10) — a new IPC action appears only
+  once it has been allowlisted with a consent class, which is the deliberate price of
+  default-deny over the old self-maintaining passthrough. Measured
   2026-07-23 against the live 42-action shell, same method (the daemon's `body=… tools=Nb` log): the
   whole tool block **8,819 → 3,808 bytes (−57%)**, and the full fixed prefix re-sent on EVERY step
   (`sys`+`tools`) **10,426 → 5,495 bytes (~halved)**. The 32-action index is ~1,600 chars (~450 tok)
@@ -1124,26 +1153,25 @@ exactly like MCP). The **file layer below is the one documented exception** to t
   calls `veltrix-ipc`, so the daemon doesn't depend on the shell being up at spawn.
 - **Two lossless squeezes stay** (both still in `buildToolset`/`execTool`): **`compactJson()`** strips
   the pretty-printing the shell emits for humans (tool results ride in `history` and are re-sent every
-  later step, so this matters more there than in the prompt), and **`HIDDEN_ACTIONS`** is a denylist
-  keeping out actions already offered as dedicated tools (`getConfig`/`setConfig`/`dumpState`/
-  `describeConfig`), the redundant `listActions`, and shell-internal plumbing (`hideForLock`,
-  `agentPointer`, the kill switch). Denylist on purpose: a NEW action still appears in the index for
-  free.
-- **`HIDDEN_ACTIONS` is also the AUTHORITY boundary, not only a token squeeze** — and the distinction
-  matters when adding to it. Two of its three categories are about cost or redundancy; the third is
-  about what the Assistant may not be able to do at all. It holds because the list is **enforcing,
-  not advisory**: `run_action` resolves only through `actionMap`, built with the same filter, so a
-  hidden name is UNREACHABLE — a model that guesses it, or one steered by a prompt injection in a
-  window title it just read, is stopped by the resolver and not merely left uninformed. Pinned in
-  `scripts/ci/agent-loop-test.py` ("hidden actions: unreachable, not just unlisted"), which asserts
-  BOTH halves, because either alone is a false sense of safety. The stub `ags` serves the hidden name
-  from `listActions` on purpose — a stub that omitted it would pass without the denylist.
-  **`agentNewConversation` is the first entry of that third kind** (see below).
+  later step, so this matters more there than in the prompt), and **`AGENT_NOT_OFFERED`** keeps out
+  of the index the actions already offered as dedicated tools (`getConfig`/`setConfig`/`dumpState`/
+  `describeConfig`/`listActions`) and the Settings control plane (`widgetCatalog`/
+  `settingsMonitor`/`settingsWallpaper` — model writes go through `set_config`). That list is
+  only about what is *offered*; authority is the allowlist below.
+- **The AUTHORITY boundary is the passthrough allowlist (A10), and it is enforcing, not
+  advisory**: `run_action` resolves only through `actionMap`, built with the allowlist filter,
+  and execution re-checks the consent class via `passthroughCheck` — so an unlisted name
+  (shell plumbing, `agentNewConversation`, any future action) is UNREACHABLE, and a model that
+  guesses it, or one steered by a prompt injection in a window title it just read, is stopped
+  by the resolver and not merely left uninformed. Pinned in `scripts/ci/agent-loop-test.py`
+  ("unreachable, not just unlisted"), which asserts BOTH halves, because either alone is a
+  false sense of safety. The stub `ags` serves the hidden name from `listActions` on purpose —
+  a stub that omitted it would pass without the filter.
 - **`agentNewConversation` — the one verb deliberately out of the Assistant's reach.** It ends the
   conversation and starts an empty one, dropping BOTH halves (`transcript.json` and the daemon's
   `session.json`, in memory and on disk) via `AgentService.reset()`. Reachable from a terminal
-  (`veltrix-ipc`) and from MCP, whose `run_action` is an unfiltered passthrough by design — its
-  client is a person's agent, not this daemon. NOT reachable from the built-in Assistant: a reset
+  (`veltrix-ipc`, the user's own hand) only — it is in neither agent client's allowlist (A10),
+  so MCP cannot reach it either. NOT reachable from the built-in Assistant: a reset
   mid-turn would strand the `tool_call` whose `tool_result` the next request has to carry, and
   "start over" belongs to the user or to whoever drives an eval, never to a move inside a turn.
   It **refuses while a turn is in flight** rather than resetting under it, and the refusal names
@@ -1607,6 +1635,23 @@ Phase 2a — **action, deterministic only (built)**:
   `AgentConfig.setAllowComputerControl`) also enables `allowComputerUse` — you can't drive what
   you can't see. The effective check is `allowComputerControl && allowComputerUse`, re-read live
   by `veltrix-act` and the `do_app_action` MCP tool.
+- **Protected identities: Veltrix's own shell/Settings are NEVER a computer-use target**
+  (A9). The consent toggles that gate this layer live in Settings → AI, so an agent with
+  perception+control on but config-write/screenshot off must not be able to see or drive
+  the Settings/shell tree and flip its own gates. All four helpers (`veltrix-a11y`,
+  `veltrix-act`, `veltrix-click`, `veltrix-type`) carry the identical
+  `PROTECTED_IDENTITIES`/`isProtectedIdentity` block (pinned byte-identical by
+  `scripts/ci/same-app-check.mjs`): any `org.veltrix.*` app-id/class, the enumerated
+  Settings/shell/greeter/lock/installer ids (incl. process/comm names like
+  `veltrix-settings`, `nk-settings`), and any AT-SPI application name whose **first token**
+  is `veltrix` ("Veltrix Settings"). A bare `"settings"` is not protected by itself — what
+  stops it matching the real Settings through `sameApp()` is excluding protected
+  *candidates*, and for the synthetic-input helpers refusing when the **focused** window's
+  class/`initialClass` is protected however the caller named it. `veltrix-type` walks no
+  AT-SPI tree, so class/`initialClass` is the focused-window identity it has (the same
+  check `veltrix-click` makes); its focus hint likewise never hands back a protected
+  window as the remedy. The refusal points at `query_ui`/`settingsPage` and asking the
+  user to flip a consent toggle themselves.
 - **CC banner** (the bar badge is GONE, see below): the model + its consumer live in
   `surfaces/bar/StatusIndicators.tsx` (`ccStatusBanner`). Since 2026-08-02 the registry
   holds **AI control only** — it is the home of PERMISSIONS THE CC HOLDS THE SWITCH FOR (mic,
@@ -1652,10 +1697,11 @@ Qt buttons that only expose `SetFocus` → focus then press Enter/Space):
   put a NUMBER in a field, don't aim a keyboard at all: `do_app_action … set-value=N`.
 - **Same gate as 2a** (`allowComputerControl` + the 2a indicator/kill switch) — no new toggle.
 - **SAFETY — focus-dependent**: `wtype` types into whatever window has focus (unlike `do_action`).
-  So `<app>` is **required** and `veltrix-type` **verifies it is Hyprland's active window**
-  (`hyprctl activewindow`) before injecting, refusing otherwise — a keystroke can only land in the
+  So `<app>` is **required** and `veltrix-type` **verifies it is the active window**
+  (`veltrix-wm activewindow`) before injecting, refusing otherwise — a keystroke can only land in the
   named app while it is actually focused. This is the deliberate mitigation for the focus-race
-  class of bug.
+  class of bug. A protected focused window (shell/Settings, A9 above) is refused however
+  named, so Space/Enter cannot flip a consent toggle.
 - **`focusWindow <window>` IPC + `focus_window` MCP tool** — raise/focus a window (by address or
   class) so it becomes the active window (the **precondition** for the keyboard). Unlike the other
   computer-use tools, this is a **shell IPC command** (it reuses `HyprlandState.focusWindow`, the
@@ -1833,6 +1879,11 @@ properties:
    string is the command's documentation (it's what `listActions` serves). Never grow a
    parallel switch or a second command list elsewhere.
 4. Use it from `hyprland.lua` as `hl.dsp.exec_cmd("veltrix-ipc <yourCmd>")`.
+5. **Decide agent reachability deliberately**: a new action is default-denied to MCP and
+   the Assistant (A10). If agents should reach it, add it to `PASSTHROUGH_ALLOWLIST` in
+   **both** `bin/veltrix-mcp` and `bin/veltrix-agent` (identical block, CI-pinned) with
+   the consent class matching what it changes; if it is plumbing, leave it out — that
+   omission is the decision, not an oversight to fix later.
 
 ## `ShellActions` replaces `globalThis`
 

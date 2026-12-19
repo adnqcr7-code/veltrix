@@ -25,7 +25,9 @@
 // capability needs its own opt-in — turning on Ollama grants none of them.
 // set_config enforces allow-config-write HERE, not only downstream in the shell,
 // so an MCP client cannot reach the shell's setConfig door past a closed gate.
-// The screenshot gate is enforced downstream by the shell (allowScreenshot).
+// run_action is an explicit allowlist with per-action consent classes (A10,
+// shared with veltrix-agent), and screenshot paths are confined to
+// ~/Pictures/Screenshots here as well as in the shell (A14).
 // ─────────────────────────────────────────────────────────────────────────────
 
 import GLib from "gi://GLib"
@@ -47,6 +49,171 @@ function aiSetting(key) {
     } catch {
         return undefined
     }
+}
+
+
+// ── Agent passthrough allowlist + consent classes (A10) ──────────────────────
+// run_action is NOT a denylist passthrough any more. Only the actions below
+// may be reached by an agent client (MCP or the built-in Assistant), each
+// with a consent class; anything else — shell plumbing (hideForLock,
+// yieldInput, agentPointer, notifyComputerAction, disableComputerControl),
+// conversation destruction (agentNewConversation), the network-secret
+// control plane (takeNetworkCancel), keyboard-walk keybind actions
+// (focusBar/focusDock), and any FUTURE shell action — is refused by
+// default until it is deliberately added here with a class. Persistent /
+// state-changing actions ride the consent that matches what they change:
+// config writes need allow-config-write, a compositor reload (which
+// re-runs config incl. autostart) needs config-write or file-write,
+// screenshots need allow-screenshot, closing a window needs
+// allow-window-close. Read / reversible-UI / window-management / launch
+// classes need no extra consent beyond the client's own gate (allow-mcp
+// for MCP; the Assistant is user-summoned), matching the shell's
+// documented ungated WM posture. KEEP IDENTICAL in veltrix-mcp and
+// veltrix-agent — the two clients must not disagree about authority.
+const PASSTHROUGH_ALLOWLIST = {
+    // read — no state change
+    listActions: "read", dumpState: "read", describeConfig: "read",
+    getConfig: "read", listWindows: "read", listWorkspaces: "read",
+    listApps: "read", queryUI: "read", getWorkspaceMode: "read",
+    // ui — reversible shell surfaces
+    toggleCC: "ui", toggleNC: "ui", togglePrism: "ui", toggleAppGrid: "ui",
+    toggleOverview: "ui", togglePlayer: "ui", toggleAgent: "ui",
+    toggleAbout: "ui", toggleBarOverlay: "ui", openSettings: "ui",
+    settingsPage: "ui", settingsApp: "ui", setIsland: "ui",
+    openWindowMenu: "ui",
+    // wm — reversible window/workspace operations
+    focusWorkspace: "wm", focusDirection: "wm", focusWindow: "wm",
+    moveWindowToWorkspace: "wm", toggleFloat: "wm", toggleFullscreen: "wm",
+    centerWindow: "wm", togglePin: "wm", togglePseudo: "wm",
+    toggleGroup: "wm", moveWindowOutOfGroup: "wm",
+    sendWindowToSpecial: "wm", setLayout: "wm",
+    launchApp: "launch",
+    closeWindow: "window-close",
+    // config-write — persistent state
+    setConfig: "config-write", setWallpaper: "config-write",
+    setWorkspaceMode: "config-write", toggleWorkspaceMode: "config-write",
+    settingsMonitor: "config-write", settingsWallpaper: "config-write",
+    widgetCatalog: "config-write",   // `list` form downgraded to read below
+    reloadCompositor: "reload",
+    screenshot: "screenshot",
+}
+const PASSTHROUGH_ALIASES = {
+    toggleControlCenter: "toggleCC", toggleNotificationCenter: "toggleNC",
+    toggleSearch: "togglePrism", toggleSettings: "openSettings",
+    "set-wallpaper": "setWallpaper", reloadHyprland: "reloadCompositor",
+}
+// Consent class → acceptable org.veltrix.ai keys (any one grants).
+const PASSTHROUGH_CONSENT = {
+    "read": [], "ui": [], "wm": [], "launch": [],
+    "config-write": ["allow-config-write"],
+    "reload": ["allow-config-write", "allow-file-write"],
+    "screenshot": ["allow-screenshot"],
+    "window-close": ["allow-window-close"],
+}
+const CONSENT_LABELS = {
+    "allow-config-write": "Allow Agents to Change Settings",
+    "allow-file-write": "Allow Agents to Edit Files",
+    "allow-screenshot": "Allow Agents to Capture the Screen",
+    "allow-window-close": "Allow Agents to Close Windows",
+}
+
+// ── Screenshot path confinement (A14, client side) ───────────────────────────
+// An agent-supplied screenshot path must resolve inside
+// ~/Pictures/Screenshots, must be a new .png file, and must not traverse
+// a symlink. allow-screenshot is consent to capture the screen, never
+// consent to overwrite an arbitrary user-writable file. The shell
+// enforces the same confinement independently (defence in depth); this
+// check runs first so a refusal names the rule. No path at all stays
+// legal — the shell then picks its own default location.
+function screenshotsDir() {
+    return GLib.build_filenamev([GLib.get_home_dir(), "Pictures", "Screenshots"])
+}
+function screenshotPathCheck(path) {
+    const dir = screenshotsDir()
+    const refuse = why => ({ error:
+        `refused: screenshot path ${why} — agent-supplied paths must be a new `
+        + `.png file inside ${dir} (or omit the path and let the shell choose)` })
+    if (typeof path !== "string" || !path.trim() || path.includes("\0"))
+        return refuse("is empty or invalid")
+    // The screenshots dir itself must be a real directory, not a symlink
+    // planted to redirect the write elsewhere.
+    for (const p of [GLib.path_get_dirname(dir), dir]) {
+        if (GLib.file_test(p, GLib.FileTest.IS_SYMLINK))
+            return refuse(`cannot be checked because ${p} is a symlink`)
+    }
+    if (!GLib.file_test(dir, GLib.FileTest.IS_DIR)) {
+        if (GLib.mkdir_with_parents(dir, 0o755) !== 0
+                || GLib.file_test(dir, GLib.FileTest.IS_SYMLINK))
+            return refuse(`cannot be used because ${dir} could not be created`)
+    }
+    const candidate = GLib.path_is_absolute(path)
+        ? path : GLib.build_filenamev([dir, path])
+    // Lexical normalisation: resolve "." and ".." without touching the
+    // filesystem, so traversal is judged on the final location.
+    const stack = []
+    for (const part of candidate.split("/")) {
+        if (!part || part === ".") continue
+        if (part === "..") { stack.pop(); continue }
+        stack.push(part)
+    }
+    const resolved = "/" + stack.join("/")
+    if (!resolved.startsWith(dir + "/"))
+        return refuse(`"${path}" resolves outside the screenshots directory`)
+    if (!resolved.endsWith(".png") || GLib.path_get_basename(resolved).length <= 4)
+        return refuse(`"${path}" is not a .png filename`)
+    // Every intermediate component must be an existing real directory;
+    // the final file must not exist at all (symlink included).
+    const rel = resolved.slice(dir.length + 1).split("/")
+    let cur = dir
+    for (const part of rel.slice(0, -1)) {
+        cur = GLib.build_filenamev([cur, part])
+        if (GLib.file_test(cur, GLib.FileTest.IS_SYMLINK)
+                || !GLib.file_test(cur, GLib.FileTest.IS_DIR))
+            return refuse(`"${path}" traverses a symlink or missing directory`)
+    }
+    if (GLib.file_test(resolved, GLib.FileTest.EXISTS)
+            || GLib.file_test(resolved, GLib.FileTest.IS_SYMLINK))
+        return refuse(`"${path}" already exists — screenshots never overwrite`)
+    return { path: resolved }
+}
+// A path the shell RETURNS is only read back if it is the confined path
+// we asked for, inside the screenshots dir, or the shell's own
+// timestamped /tmp default — never an arbitrary file.
+function screenshotReturnOk(out, supplied) {
+    if (typeof out !== "string" || !out.endsWith(".png")) return false
+    if (supplied) return out === supplied
+    return out.startsWith(screenshotsDir() + "/")
+        || /^\/tmp\/veltrix-shot-\d+\.png$/.test(out)
+}
+
+// The one gate every passthrough call goes through. Returns
+// { name, args } (canonical name, validated args) or { error }.
+function passthroughCheck(rawName, rawArgs) {
+    const given = String(rawName ?? "").trim().replace(/\(\)$/, "")
+    const canonical = PASSTHROUGH_ALIASES[given] || given
+    const cls = PASSTHROUGH_ALLOWLIST[canonical]
+    if (!cls) return { error:
+        `refused: "${given}" is not in the agent passthrough allowlist — `
+        + "shell plumbing and unlisted actions are not reachable by agents; "
+        + "discover the reachable set with list_actions" }
+    if (rawArgs !== undefined && rawArgs !== null && !Array.isArray(rawArgs))
+        return { error: "refused: run_action args must be an array of strings" }
+    const args = Array.isArray(rawArgs) ? rawArgs.map(String) : []
+    let effective = cls
+    if (canonical === "widgetCatalog" && (args.length === 0 || args[0] === "list"))
+        effective = "read"
+    const keys = PASSTHROUGH_CONSENT[effective] || []
+    if (keys.length && !keys.some(k => aiSetting(k) === true)) return { error:
+        `refused: ${canonical} needs consent (${keys.map(k => CONSENT_LABELS[k] || k).join(" or ")}) `
+        + "— enable it in Settings → AI" }
+    if (canonical === "screenshot" && args.length > 0) {
+        if (args.length > 1)
+            return { error: "refused: screenshot takes at most one path argument" }
+        const chk = screenshotPathCheck(args[0])
+        if (chk.error) return chk
+        args[0] = chk.path
+    }
+    return { name: canonical, args }
 }
 
 // Dev-checkout pointer written by `install.sh --dev` (absent on system installs).
@@ -146,14 +313,25 @@ const TOOLS = [
     {
         name: "list_actions",
         description:
-            "List every IPC action the running Veltrix exposes (name, description, aliases) as JSON. Call this before run_action — never guess action names.",
+            "List the IPC actions run_action may actually reach (the agent passthrough allowlist, with descriptions) as JSON. Call this before run_action — never guess action names. Shell plumbing and unlisted actions are not reachable by agents.",
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
-        handler: () => okResult(agsRequest(["listActions"])),
+        handler: () => {
+            const raw = agsRequest(["listActions"])
+            try {
+                const all = JSON.parse(raw)
+                const reachable = {}
+                for (const [name, def] of Object.entries(all))
+                    if (PASSTHROUGH_ALLOWLIST[name]) reachable[name] = def
+                return okResult(JSON.stringify(reachable, null, 2))
+            } catch {
+                return okResult(raw)
+            }
+        },
     },
     {
         name: "run_action",
         description:
-            "Run a Veltrix IPC action by name (e.g. toggleCC, settingsPage bluetooth). Discover names with list_actions. Equivalent to `veltrix-ipc <name> [args…]`.",
+            "Run an allowlisted Veltrix IPC action by name (e.g. toggleCC, settingsPage bluetooth). Discover reachable names with list_actions — shell plumbing and unlisted actions are refused. Persistent actions need their Settings → AI consent (config writes, screenshot, window close); a screenshot path must be a new .png inside ~/Pictures/Screenshots.",
         inputSchema: {
             type: "object",
             properties: {
@@ -168,13 +346,13 @@ const TOOLS = [
             additionalProperties: false,
         },
         handler: ({ name, args = [] }) => {
-            // Settings writes without the AI grant; an MCP passthrough must not
-            // turn that local control plane into a bypass of allowConfigWrite.
-            if ((["settingsMonitor", "settingsWallpaper"].includes(name.replace("()", ""))
-                || name.replace("()", "") === "widgetCatalog" && args.length > 0 && args[0] !== "list")
-                && aiSetting("allow-config-write") !== true)
-                return errResult("config writes are disabled — enable them in Settings → AI")
-            return okResult(agsRequest([name, ...args]))
+            // A10: explicit allowlist + per-action consent classes (shared
+            // with veltrix-agent). Unknown/plumbing actions are refused by
+            // default; persistent actions need their consent; a screenshot
+            // path is confined (A14) before it reaches the shell.
+            const chk = passthroughCheck(name, args)
+            if (chk.error) return errResult(chk.error)
+            return okResult(agsRequest([chk.name, ...chk.args]))
         },
     },
     {
@@ -641,19 +819,27 @@ const TOOLS = [
     {
         name: "screenshot",
         description:
-            "Capture the focused monitor and return the image inline — the visual-verification leg of the agent loop (open a surface, wait ~1.5 s, screenshot). Gated by Settings → AI → Allow Agents to Capture the Screen.",
+            "Capture the focused monitor and return the image inline — the visual-verification leg of the agent loop (open a surface, wait ~1.5 s, screenshot). Gated by Settings → AI → Allow Agents to Capture the Screen. An explicit path must be a new .png inside ~/Pictures/Screenshots; omit it to let the shell choose.",
         inputSchema: {
             type: "object",
             properties: {
-                path: { type: "string", description: "Optional PNG output path" },
+                path: { type: "string", description: "Optional PNG output path (new .png inside ~/Pictures/Screenshots)" },
             },
             additionalProperties: false,
         },
         handler: ({ path }) => {
-            const out = agsRequest(path ? ["screenshot", path] : ["screenshot"])
+            // A10/A14 enforced HERE, not only downstream: consent class +
+            // path confinement, before the shell is ever asked.
+            const chk = passthroughCheck("screenshot", path ? [path] : [])
+            if (chk.error) return errResult(chk.error)
+            const supplied = chk.args[0] || null
+            const out = agsRequest(supplied ? ["screenshot", supplied] : ["screenshot"])
             // On success the IPC returns the PNG path; anything else is the
             // shell explaining why it refused (gate off, grim missing…).
-            if (!out.endsWith(".png") || !GLib.file_test(out, GLib.FileTest.EXISTS))
+            // Only a confined/expected path is ever read back.
+            if (!screenshotReturnOk(out, supplied)
+                    || !GLib.file_test(out, GLib.FileTest.EXISTS)
+                    || GLib.file_test(out, GLib.FileTest.IS_SYMLINK))
                 return errResult(out)
             const [ok, bytes] = GLib.file_get_contents(out)
             if (!ok) return errResult(`could not read screenshot at ${out}`)

@@ -1249,44 +1249,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
-name = "veltrix-access"
-version = "0.1.0"
-dependencies = [
- "gio",
- "libc",
-]
-
-[[package]]
-name = "veltrix-corner"
-version = "0.1.0"
-
-[[package]]
-name = "veltrix-hyalo"
-version = "0.1.0"
-dependencies = [
- "bitflags",
- "libc",
- "veltrix-access",
- "veltrix-corner",
- "pangocairo",
- "png",
- "regex-automata",
- "serde",
- "serde_json",
- "smithay",
- "smithay-drm-extras",
- "thiserror 2.0.21",
- "toml 0.9.12+spec-1.1.0",
- "tracing",
- "tracing-subscriber",
- "wayland-backend",
- "wayland-scanner",
- "wayland-server",
- "xcursor",
- "zbus",
-]
-
-[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2448,6 +2410,44 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "veltrix-access"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "libc",
+]
+
+[[package]]
+name = "veltrix-corner"
+version = "0.1.0"
+
+[[package]]
+name = "veltrix-hyalo"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "libc",
+ "pangocairo",
+ "png",
+ "regex-automata",
+ "serde",
+ "serde_json",
+ "smithay",
+ "smithay-drm-extras",
+ "thiserror 2.0.21",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "veltrix-access",
+ "veltrix-corner",
+ "wayland-backend",
+ "wayland-scanner",
+ "wayland-server",
+ "xcursor",
+ "zbus",
+]
 
 [[package]]
 name = "version-compare"

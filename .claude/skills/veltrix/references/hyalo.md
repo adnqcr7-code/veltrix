@@ -62,8 +62,10 @@ X11 as the X server knows it — never Xwayland's, our own child); no PID, no ki
 GSettings consent is followed on a private GLib thread, initially false until
 its snapshot arrives. Config1 uses the same crate at the store write point.
 See `crates/veltrix-access/README.md` for executable permissions, test commands
-and the explicit limit: Wayland screencopy/image-copy-capture remains outside
-this ACL. Do not present socket enforcement as a general capture boundary.
+and the explicit limit: this is cooperative consent within one Unix user, not
+isolation from hostile same-uid code. The Wayland capture/input globals are
+gated on the same toggles at bind time (below), so socket enforcement is not
+the only capture boundary — but do not present either as more than consent.
 Checkout programs require either private test consent or an explicit root-owned
 `/etc/veltrix/access.d/*.conf` grant for their exact path, UID and role. The dev
 installer writes those grants atomically; no HOME/env trust override. Missing
@@ -162,6 +164,25 @@ with a tracked wrapper for the exact development binary. Primary does not move T
 bar/dock. Duplicate connector names across GPUs are refused.
 `check-display1-headless.sh` proves private-bus recovery on one nested output, not physical
 multimonitor/lid/EDID acceptance. Keep that distinction in reviews.
+
+**Auto-display: an output nobody configured still comes up right** (boot and hotplug,
+`display/model.rs` `best_mode`/`auto_scale`, resolved in `display/mod.rs`). Auto picks the
+**native resolution** (the EDID-preferred mode's size — unless that preferred mode is far
+below the largest advertised size, a 4K TV preferring 1080p, in which case the largest
+size is native) at the **highest refresh rate** offered for that size; interlaced modes
+never beat a progressive mode of the same size. Scale follows **real DPI** from the EDID
+physical size (floor to the quarter step of `dpi/96`, clamped, and capped by diagonal so a
+lying TV EDID cannot produce a living-room desktop at a huge scale); a missing/implausible
+physical size (aspect or H/V DPI disagreeing with the mode) falls back to a resolution
+heuristic instead of trusting it. Resolution is **per field**, in tier order: Settings
+profile > remembered per-display choice > settings file > user `hyalo.toml` > auto >
+shipped defaults — so a user's Settings choice for mode always wins over auto, while a
+field they never touched (say scale) still gets the auto value, and a shipped default
+never blocks auto. **Auto never writes user files**: its values are resolved at runtime,
+logged with their provenance (`display resolved`, per-field sources over IPC), and a
+confirmed preview freezes only the fields the user actually changed — untouched fields
+keep their previous provenance and are never newly frozen from auto/config values, so
+deleting a choice later sees auto again.
 
 ## Smithay is a library we never patch
 
@@ -1939,8 +1960,11 @@ without the global fails it (checked, 2026-10-01).
 Smithay's virtual keyboard (zwp_virtual_keyboard_v1, what `wtype` speaks). Every virtual event
 goes through the same calls as a real device (`pointer_moved_to`, `pointer_button`, the seat's
 axis), so focus, hit-testing and grabs treat it as one. Absolute motion without a bound output
-spans every output together (wlroots' rule). Gating is the helpers' (Settings → AI), as on
-Hyprland, which also lets any local client create one — except a sandboxed one here (below). The helpers read the compositor
+spans every output together (wlroots' rule). Gating is the helpers' (Settings → AI) **and the
+compositor's**: the virtual-pointer/keyboard globals themselves are consent-gated at bind
+time (below), so a client that skips the helpers — a bare `wtype` — still needs
+`allow-computer-control` on. Hyprland lets any local client create one; here a sandboxed
+client never sees the globals at all. The helpers read the compositor
 through `bin/veltrix-wm` (state-and-ipc.md → the computer-use layer). Verified nested
 (2026-10-01): veltrix-click clicks a button and an entry, veltrix-type types into it, a
 not-focused app is refused.
@@ -1959,6 +1983,23 @@ everything an application needs.
 - 🔑 **A NEW privileged global gets the filter in the same change.** Nothing fails if it does not:
   the global is simply offered to every Flatpak app. Add its interface name to `hidden[]` in
   `scripts/ci/hyalo-sandbox-probe.c` too.
+- **Consent gating on top of the sandbox filter** (`sandbox.rs` `capture_allowed`/
+  `control_allowed`, same `org.veltrix.ai` toggles the IPC socket checks, watched live):
+  the globals that watch or drive the desktop are only advertised to a client that may use
+  them — **capture** (screencopy, image-copy-capture and its sources, foreign-toplevel-list)
+  needs `allow-screenshot` (or a Capture role, so the shell's thumbnails keep working with
+  the toggle off); **synthetic input and unfocused clipboard access** (virtual pointer,
+  virtual keyboard, data-control) need `allow-computer-control`, and no role holds those by
+  itself. So with the toggles **off**, external tools are blocked at the compositor, not
+  just by helper policy: `grim`/`wf-recorder`/the portal cannot capture, `wl-paste`/
+  cliphist cannot read the clipboard unfocused, `wtype` cannot type. The filter is
+  bind-time — revoking consent hides the global from new binds — and the capture paths
+  re-check per frame/copy, so an already-bound recorder stops too. Known residual: the
+  virtual keyboard and data-control are Smithay-dispatched with no per-request hook, so a
+  client bound **before** revocation (or before locking) keeps that object until it
+  disconnects. Deliberately **not** consent-gated: layer-shell, material, layers,
+  window-controls, drag-feedback, focus-grab — how the shell and ordinary apps draw;
+  gating them on AI consent would break the desktop to restrain the Assistant.
 - CI: the Hyalo smoke runs the probe, which creates a context the way Flatpak does, connects
   through it, and compares the two registries. Its control is built in — every hidden global must
   be offered OUTSIDE — and taking the filter away makes all nine fail (checked, 2026-10-01).

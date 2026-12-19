@@ -163,6 +163,46 @@ function sameApp(a, b) {
     return x.length > 2 && y.length > 2 && (x.includes(y) || y.includes(x))
 }
 
+// ── protected identities: Veltrix's own shell/Settings are NEVER a
+// computer-use target (A9) ────────────────────────────────────────────────────
+// The consent toggles that gate this very layer live in Settings → AI. If
+// perception/action could reach the Settings (or shell) tree, an agent with
+// perception+control on but config-write/screenshot OFF could flip its own
+// gates. So every helper refuses Veltrix-owned identities outright — by
+// app-id/class, process/comm name, and AT-SPI application name — and, just
+// as important, excludes protected CANDIDATES when a generic filter
+// ("settings") would otherwise match them through sameApp(). KEEP IDENTICAL
+// in veltrix-a11y, veltrix-act, veltrix-click and veltrix-type.
+const PROTECTED_IDENTITIES = new Set([
+    "org.veltrix.desktop", "org.veltrix.settings", "org.veltrix.settingsnative",
+    "org.veltrix.settingslegacy", "org.veltrix.shell", "org.veltrix.greeter",
+    "org.veltrix.lock", "org.veltrix.installer", "org.veltrix.dock",
+    "veltrix-settings", "veltrix-setting", "veltrix-settings-legacy",
+    "veltrix-shell", "veltrix-greeter", "veltrix-lock", "veltrix-installer",
+    "veltrix-install", "veltrix-about", "veltrix-dock", "nk-settings",
+    "veltrix-display-selector", "veltrix-settings-ime",
+])
+function isProtectedIdentity(name) {
+    if (!name) return false
+    const n = String(name).trim().toLowerCase()
+    if (!n) return false
+    if (n === "org.veltrix" || n.startsWith("org.veltrix.")) return true
+    if (PROTECTED_IDENTITIES.has(n)) return true
+    // AT-SPI application names are human strings ("Veltrix Settings",
+    // "VELTRIX", "Veltrix Lock Screen"): any name whose first token claims
+    // the Veltrix identity is treated as ours. A bare "settings" is NOT
+    // protected by itself — the candidate check below is what stops it
+    // matching the real Settings app through sameApp().
+    return nameTokens(name)[0] === "veltrix"
+}
+function anyProtectedIdentity(names) {
+    return (names || []).some(n => isProtectedIdentity(n))
+}
+const PROTECTED_REFUSAL =
+    "refused: Veltrix's own shell/Settings windows are never a computer-use target "
+    + "(the consent toggles live there) — use query_ui / the settingsPage action to "
+    + "look at or open them, and ask the user to change a consent toggle themselves"
+
 // A miss reports the names actually on screen, exactly as veltrix-click does — the
 // two helpers are aimed by the SAME name, so a dead end in one is a dead end in
 // both. Measured 2026-07-28: `do_app_action Clocks "Hola Manola" SetFocus` missed
@@ -367,6 +407,18 @@ function findMatches(filter, nodeName, roleFilter) {
             if (matched.length) break
         }
 
+        // A9: a generic filter ("settings") matches Veltrix Settings through
+        // sameApp() — protected candidates are dropped here, before any
+        // AT-SPI walk, and a filter that ONLY matched protected apps is a
+        // refusal, not a miss.
+        const unprotected = matched.filter(cand => !anyProtectedIdentity(cand.names)
+            && !isProtectedIdentity(cand.primaryName))
+        if (matched.length && !unprotected.length) {
+            return { matches: [], apps, showing: [], appFound: false, protected: true }
+        }
+        matched.length = 0
+        matched.push(...unprotected)
+
         // Fast miss: no running application matches the filter.
         // Return immediately WITHOUT touching AT-SPI! Zero fds leaked, zero warnings.
         if (!matched.length) {
@@ -397,6 +449,12 @@ function findMatches(filter, nodeName, roleFilter) {
                     raceDetected = true
                     break
                 }
+                // Index-shift guard for the identity check too: never walk a
+                // protected app that slid into a matched candidate's slot.
+                if (isProtectedIdentity(nameOf(app))) {
+                    raceDetected = true
+                    break
+                }
                 for (const win of children(app)) visit(win, 0)
             }
             if (!raceDetected) {
@@ -421,16 +479,27 @@ function findMatches(filter, nodeName, roleFilter) {
 
     const apps = []
     const allApps = children(desktop)
-    const named = allApps.map(app => [app, nameOf(app) || "?"])
+    // A9 in the fallback too: identity is the AT-SPI name PLUS the pid's
+    // window classes / comm (an app can register a bland AT-SPI name).
+    const hyprMap = getHyprWindows()
+    const named = allApps.map(app => {
+        const appName = nameOf(app) || "?"
+        const pid = safe(() => app.get_process_id(), 0)
+        const names = pid ? appNamesForPid(pid, hyprMap) : []
+        return [app, appName, isProtectedIdentity(appName) || anyProtectedIdentity(names)]
+    })
     for (const [, appName] of named) apps.push(appName)
 
     let targets = named.filter(([, n]) => n.toLowerCase().includes(filter))
     if (!targets.length) targets = named.filter(([, n]) => sameApp(n, filter))
+    const protectedOnly = targets.length > 0 && targets.every(([, , prot]) => prot)
+    targets = targets.filter(([, , prot]) => !prot)
     const appFound = targets.length > 0
     for (const [app] of targets)
         for (const win of children(app)) visit(win, 0)
     // Prefer exact-name matches; fall back to substring matches.
-    return { matches: exact.length ? exact : partial, apps, showing: [...seen], appFound }
+    return { matches: exact.length ? exact : partial, apps, showing: [...seen], appFound,
+        ...(protectedOnly ? { protected: true } : {}) }
 }
 
 function describe(acc) {
@@ -454,8 +523,17 @@ function main() {
         emit({ error: "usage: veltrix-act <app> <node-name> <action|set-value=N> [role] [occurrence]" })
         return
     }
+    if (isProtectedIdentity(app)) {
+        emit({ error: PROTECTED_REFUSAL })
+        return
+    }
 
-    const { matches, apps, showing, appFound } = findMatches(app.toLowerCase(), nodeName, roleFilter)
+    const { matches, apps, showing, appFound, protected: protectedOnly } =
+        findMatches(app.toLowerCase(), nodeName, roleFilter)
+    if (protectedOnly) {
+        emit({ error: PROTECTED_REFUSAL })
+        return
+    }
     if (!matches.length) {
         // Two different misses, two different next questions. The app not matching
         // is the only case where a list of APPLICATIONS is the answer; once the app
