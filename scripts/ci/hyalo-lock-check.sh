@@ -3,11 +3,14 @@
 # keys through HYALO_CONTROL (the same path as a keyboard, bindings included). Run INSIDE a Hyalo
 # session started with HYALO_CONTROL (the Hyalo smoke; locally, a nested Hyalo).
 #
-#   0. a new lock comes in over the desktop: a lock client that draws 3 s late hears `locked`
-#      only at the end of Hyalo's 1 s hold (the session shown meanwhile, and nothing reachable),
-#      not at the first frame after the request — which showed the bare wallpaper (lock.rs);
-#   1. locked: the client hears `locked` within the hold, as soon as its lock surface has drawn
-#      (the other side of 0), and Hyalo says so (`msg lock`) with a lock surface;
+#   0. a new lock hides the session at once: a lock client that draws 3 s late hears `locked`
+#      promptly (well under 800 ms), at the first locked frame — the bare wallpaper, since it
+#      has no lock surface yet — and a key typed then reaches nobody. There is no anti-flash
+#      hold showing the session until the client draws: it showed the desktop after sleep was
+#      supposedly locked, on a monitor plugged in during it, and again when the client crashed
+#      inside it (lock.rs);
+#   1. locked: a client that draws at once hears `locked` within the same bound, as soon as
+#      its lock surface has drawn, and Hyalo says so (`msg lock`) with a lock surface;
 #   2. keys go to the lock screen and not to the window that had the keyboard;
 #   3. the desktop's bindings do not run (Super+2 does not switch workspace);
 #   4. a second lock request is refused while the first client holds the lock;
@@ -47,19 +50,22 @@ for _ in $(seq 1 40); do [ "$(focused)" = "lock-victim" ] && break; sleep 0.25; 
 
 slow=$(probe lock-slow lock0); pids="$pids $slow"
 wait_for "^LOCKED" lock0 || fail "the slow lock client never heard 'locked'"
-held=$(gap lock0)
-[ "$held" -ge 800 ] || fail "a lock client that had not drawn heard 'locked' after $held ms: Hyalo cut to the bare wallpaper instead of holding the session"
-[ "$held" -le 2500 ] || fail "a lock client that had not drawn heard 'locked' only after $held ms: the hold has no end"
+hid=$(gap lock0)
+[ "$hid" -lt 800 ] || fail "a lock client that had not drawn heard 'locked' only after $hid ms: Hyalo kept showing the session (the anti-flash hold) instead of hiding it at the request"
+[ "$(locked)" = "true" ] || fail "Hyalo does not say the session is locked before the slow client draws"
+[ -z "$($MSG lock | jq -r '.ok.surfaces[0] // empty')" ] || fail "the slow lock client already has a lock surface: step 0 no longer proves the session hid before it drew"
+keys 'key 30\n'
+grep -q "VICTIM" "$log/victim.log" && fail "a key typed before the lock surface drew reached the window behind the lock"
 for _ in $(seq 1 20); do [ -n "$($MSG lock | jq -r '.ok.surfaces[0] // empty')" ] && break; sleep 0.25; done
 keys 'key 24\nkey 37\n'
 wait_for UNLOCKED lock0 || fail "the slow lock client could not unlock"
 for _ in $(seq 1 20); do [ "$(focused)" = "lock-victim" ] && break; sleep 0.25; done
-echo "ok    a new lock holds the session until its client draws: 'locked' after $held ms, at the hold's end"
+echo "ok    a new lock hides the session at once: 'locked' after $hid ms, before its client drew, and a key reached nobody"
 
 first=$(probe lock lock1); pids="$pids $first"
 wait_for "^LOCKED" lock1 || fail "the lock client never heard 'locked'"
 quick=$(gap lock1)
-[ "$quick" -lt 800 ] || fail "a lock client that drew at once heard 'locked' only after $quick ms: the hold did not end at its first frame"
+[ "$quick" -lt 800 ] || fail "a lock client that drew at once heard 'locked' only after $quick ms: the lock was not confirmed at its first locked frame"
 [ "$(locked)" = "true" ] || fail "Hyalo does not say the session is locked"
 [ -n "$($MSG lock | jq -r '.ok.surfaces[0] // empty')" ] || fail "no output has a lock surface"
 echo "ok    locked: the client heard it ($quick ms, at its first frame), Hyalo says it, an output has the lock surface"

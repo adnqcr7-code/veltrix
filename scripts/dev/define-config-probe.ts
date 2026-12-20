@@ -446,11 +446,17 @@ async function run() {
     assert(GLib.file_test(`${mirrorDir}/region.json`, GLib.FileTest.EXISTS), "RegionSync writes the mirror at start")
     let regionChanges = 0
     regionConfig.connect("changed", () => regionChanges++)
-    regionConfig.setTimeFormat("12h")
-    assert(gsettingsGet("org.veltrix.region", "time-format") === "'12h'", "setTimeFormat persists")
+    // Flip from whatever is current, never a hardcoded format: the fresh scratch
+    // config reads the schema default ("12h"), and setting the value a store
+    // already holds is an intentional no-op (§1: an identical value does not
+    // notify) — so setTimeFormat("12h") persisted nothing, emitted nothing, and
+    // the gsettings read still passed on the default alone (CI #34/#40).
+    const nextTimeFormat = regionConfig.timeFormat === "12h" ? "24h" : "12h"
+    regionConfig.setTimeFormat(nextTimeFormat)
+    assert(gsettingsGet("org.veltrix.region", "time-format") === `'${nextTimeFormat}'`, "setTimeFormat persists")
     assert(regionChanges === 1, `…and emits "changed" once (${regionChanges})`)
     const [, mirrorBytes] = GLib.file_get_contents(`${mirrorDir}/region.json`)
-    assert(JSON.parse(new TextDecoder().decode(mirrorBytes)).timeFormat === "12h", "the greeter mirror follows, in the probe's own mirror dir")
+    assert(JSON.parse(new TextDecoder().decode(mirrorBytes)).timeFormat === nextTimeFormat, "the greeter mirror follows, in the probe's own mirror dir")
     gsettingsSetExternally("set org.veltrix.region show-seconds true", () => regionConfig.showSeconds)
     assert(regionConfig.showSeconds && regionChanges === 2, "an external clock change reaches RegionConfig and emits once")
     assert(!gsettingsGet("org.veltrix.region", "timezone").startsWith("'"), "the timezone is not a stored key")

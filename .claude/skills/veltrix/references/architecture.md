@@ -1835,6 +1835,12 @@ compares them at construction (and the key's type), records any disagreement in
 `saveDir`) goes in `computed`: its schema default is a placeholder, and while the user has never set
 the key the store answers with the TypeScript value. `gsettings reset` brings it back.
 
+⚠️ **A probe step that sets a key must flip from the current value, never hardcode one.**
+The probe's scratch config reads the schema default, and setting the value a store already
+holds is an intentional no-op (equality guard: no write, no notification) — so a hardcoded
+default passes its `gsettings get` read on the default alone and then fails its
+"emits changed once" assert with 0 (define-config-probe's region step, CI #34/#40).
+
 ⚠️ **A subscriber runs in EVERY process that built the store.** Updating a widget from it is right.
 A side effect that must happen once for the desktop — writing a Lua file Hyprland reads, restarting
 a daemon, pushing to the compositor, firing a user hook — must only be wired in the shell, in a

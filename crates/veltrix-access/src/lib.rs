@@ -575,6 +575,9 @@ mod tests {
         );
         // Reads are public to a live same-uid peer, not to a dead one.
         assert!(peer.authorize(Operation::Read, Consent::default()).is_err());
-        assert!(peer.authorize(Operation::Reload, Consent::default()).is_err());
+        assert!(
+            peer.authorize(Operation::Reload, Consent::default())
+                .is_err()
+        );
     }
 }

@@ -2208,13 +2208,18 @@ What holds while locked, and where:
   keyboard global is HIDDEN from new clients (`LockState::locked_flag` in its global filter) —
   Smithay's virtual keyboard sends keys straight to the keyboard focus, which is the password
   field, and `wtype` connects anew for every run.
-- **A new lock comes in over the desktop** (`LockState::draws_locked`). From the request on
-  nothing of the session is reachable, but an output keeps SHOWING it until its lock surface has
-  a buffer — at most `HOLD_SESSION` (1 s), then the wallpaper alone — and cuts straight to the
-  lock screen. Cutting at the request showed the bare wallpaper for the frames `veltrix-lock`
-  needed to draw: a flash lighter than both the desktop and the lock screen's veil (owner,
-  2026-10-02: "kitty lights up for an instant"). A RELOCK (a new client taking over a dead one's
-  lock) holds nothing: the session was hidden and stays so. So the shell no longer hides the bar,
+- **A new lock hides the session at once** (`LockState::draws_locked`). From the request on,
+  every output draws its lock surface over the wallpaper — or the wallpaper alone until the
+  surface has a buffer — and nothing of the session, on any output, however it arrived: plugged
+  in during the lock, woken from sleep, or left behind by a lock client that crashed. There used
+  to be a 1 s anti-flash hold (`HOLD_SESSION`) that kept showing the session until each lock
+  surface drew, because cutting at the request flashed the bare wallpaper for the frames
+  `veltrix-lock` needed to draw — a flash lighter than both the desktop and the lock screen's
+  veil (owner, 2026-10-02: "kitty lights up for an instant"). It was removed 2026-12-19: it also
+  showed the desktop after sleep was supposedly locked, on a monitor plugged in during that
+  second, and again when the client crashed inside it. Locked means hidden, so the hold is gone
+  and the flash is the price — still to be judged on the Dell. A RELOCK (a new client taking
+  over a dead one's lock) is the same. So the shell no longer hides the bar,
   the dock and the island before a lock on Hyalo (`lockScreen` in `ui/shell/app.ts`; it still does
   on Hyprland, which draws the session until the lock surface commits).
 - **"Locked" only when true**: the client hears `locked` once every output that shows frames
@@ -2233,8 +2238,8 @@ What holds while locked, and where:
   after the grace, and the machine came back UNLOCKED. Now, `GUARD_AFTER` (5 s) after the ask —
   before sleep, at `SLEEP_GRACE` (3 s) — Hyalo locks the session itself (`Mode::Guard`):
   wallpaper alone, input to nobody, the client started again as for a dead one, `msg lock` says
-  `guard: true`. A client that asks later takes it over as an ordinary RELOCK (no hold: the
-  session is hidden already), and only a client can unlock. Before sleep the delay inhibitor goes
+  `guard: true`. A client that asks later takes it over as an ordinary RELOCK (the session is
+  hidden already), and only a client can unlock. Before sleep the delay inhibitor goes
   once the guard is on screen (or `GUARD_SHOWN`, 1 s, later: 4 s total, under logind's 5), and on
   the way back an output is powered only over a locked session — guarded if it somehow is not.
   ⚠️ A `veltrix-lock` that HANGS keeps every relaunch of its SESSION out (one launcher per
@@ -2255,9 +2260,12 @@ control after). The smoke's `HYALO_LOCK_RELAUNCH` is `hyalo-lock-client.sh`, whi
 named in `$LOCK_LOG/client-mode` (`lock`, `none`, `hang`). Sleep itself cannot be had in a
 container, so the guard is reached through the idle lock — the same `lock_session`; the sleep
 side (`logind.rs`) is checked only on a real machine. Seen failing: with the guard's call removed
-the check stops at step 1. Step 0 times the hold from the probe's own clock: a
-client that draws 3 s late (`lock-slow`) hears `locked` at ~1000 ms, one that draws at once well
-under 800 ms; before the hold, the late one heard it at 11 ms. Hyalo must be started with `HYALO_LOCK_RELAUNCH`
+the check stops at step 1. Step 0 times the hiding from the probe's own clock: a
+client that draws 3 s late (`lock-slow`) hears `locked` well under 800 ms — at the first locked
+(bare-wallpaper) frame, with no lock surface yet and a key reaching nobody — and one that draws
+at once within the same bound. (Until 2026-12-19 step 0 required the opposite, `locked` at
+~1000 ms at the anti-flash hold's end; CI #40 failed it at 31 ms because the check had not
+followed the hold's removal.) Hyalo must be started with `HYALO_LOCK_RELAUNCH`
 pointing at the check's probe, or its relaunch step fails.
 
 ## Idle: Hyalo does it, there is no hypridle (owner, 2026-10-02)

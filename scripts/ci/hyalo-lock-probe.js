@@ -4,7 +4,8 @@
 //                                       output: prints LOCKED / FAILED / `TYPED <text>`, and unlocks
 //                                       once "ok" has been typed into it (then UNLOCKED, and exits)
 //   gjs -m hyalo-lock-probe.js lock-slow  the same, but its lock windows draw only 3 s after the
-//                                       request: a lock client slower than Hyalo's hold
+//                                       request: the session must hide, and `locked` be heard,
+//                                       before it draws — there is no anti-flash hold (lock.rs)
 //   gjs -m hyalo-lock-probe.js hang     connects and never asks for the lock: prints HANGING and
 //                                       stays (a lock client stuck before its request)
 //   REQUESTED and LOCKED carry the monotonic clock in ms, so the check can time the gap.
