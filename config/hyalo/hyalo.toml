@@ -128,7 +128,7 @@ glass = true
 # set_family, which takes a single family, so a comma list here would name a font that does
 # not exist. Arabic in a window title is covered by Pango's per-glyph fallback instead: the
 # title layout falls back through fontconfig, and the 65-0-veltrix-noto-arabic rule pins that
-# fallback to Noto Sans Arabic (config/fontconfig/65-0-veltrix-noto-arabic.conf). The live
+# fallback to plain Noto Naskh Arabic (config/fontconfig/65-0-veltrix-noto-arabic.conf). The live
 # value comes from the Settings portal (AppearanceSync syncTitleFont), not from this file —
 # this is the shipped default only.
 [windows.title_bar]

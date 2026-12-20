@@ -1319,7 +1319,9 @@ minimize and close (48×24), a dialog maximize and close or close alone, About c
   (SIGUSR2; SIGHUP undoes it); a rule's `controls = ["close"]` on a new window of the app; close
   asks the window to close; the ink (SIGWINCH → `set_ink`): over the probe's 0x404040 window the
   brightest pixel of the controls is above 150 with light ink and at most 70 with dark, read
-  from a raw PPM with od. Controls, each seen failing nested: a Hyalo without the protocol
+  from a raw PPM with od — the sample box scaled by the output's scale, since `msg windows`
+  speaks logical px and the PPM physical px (unscaled, it sampled the wallpaper on any output
+  whose auto scale is not 1: CI #41, brightest 85). Controls, each seen failing nested: a Hyalo without the protocol
   prints NO_CONTROLS; the one before #724 (no minimize) tells 48 at once; one that ignores
   `set_buttons` still tells 72. Minimizing itself: "Minimizing" above.
 

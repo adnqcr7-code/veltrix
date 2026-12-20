@@ -154,11 +154,11 @@ const strings = {
   ar: {
     password:           "كلمة المرور",
     unlock:             "فتح القفل",
-    unlocking:          "جارٍ التحقق…",
+    unlocking:          "جاري التحقق…",
     wrongPassword:      "كلمة مرور خاطئة",
     accountUnavailable: "الحساب غير متاح",
     passwordExpired:    "انتهت صلاحية كلمة المرور",
-    passwordExpiredHow: "غيّرها عند تسجيل الدخول التالي.",
+    passwordExpiredHow: "غيرها عند تسجيل الدخول التالي.",
     suspend:            "سكون",
     restart:            "إعادة التشغيل",
     shutdown:           "إيقاف التشغيل",

@@ -52,7 +52,7 @@
   // render Arabic — the password prompt, the locale bar, the unlock card —
   // and Inter has no Arabic glyphs, so without this the fallback is whatever
   // fontconfig picks. (Bilingual feature, 2026-11-12.)
-  font-family: "Inter", "Noto Sans Arabic", "Noto Sans", sans-serif;
+  font-family: "Inter", "Noto Naskh Arabic", "Noto Sans Arabic", "Noto Sans", sans-serif;
 
   @include radius-vars;
 

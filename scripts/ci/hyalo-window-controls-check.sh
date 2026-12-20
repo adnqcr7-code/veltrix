@@ -106,16 +106,22 @@ echo "ok    close alone when the user chooses it, when the app asks for it, and 
 # 5b. The ink. The brightest and the darkest pixel inside the controls, from a raw PPM (P6:
 # "P6\nW H\n255\n", then RGB; read with od — GdkPixbuf's loaders run in a bwrap sandbox that a
 # CI container refuses). The probe's window is 0x404040: white glyphs read well above it, dark
-# ones leave nothing above it.
+# ones leave nothing above it. The controls' box and the output's position are LOGICAL px and
+# the PPM is PHYSICAL px, so the box is scaled by the output's scale before sampling (as
+# hyalo-window-look-check.sh and hyalo-controls-glass-check.py do): unscaled, on an output
+# whose auto scale is not 1 the sample lands off the capsule entirely and reads the wallpaper
+# (CI #41: brightest 85, no glyph in the sample at all).
 span() {
     $MSG screenshot "$log/ink.ppm" >/dev/null
     origin=$($MSG outputs | jq -r '.ok.outputs[0].position | "\(.[0]) \(.[1])"')
+    scale=$($MSG outputs | jq -r '.ok.outputs[0].scale')
     box=$(win | jq -r '.controls | map(floor) | join(" ")')
     width=$(head -n 2 "$log/ink.ppm" | tail -n 1 | cut -d' ' -f1)
     header=$(head -n 3 "$log/ink.ppm" | wc -c)
     od -An -v -tu1 -j "$header" "$log/ink.ppm" | tr -s ' ' '\n' | grep -v '^$' | awk \
-        -v W="$width" -v O="$origin" -v B="$box" 'BEGIN { split(O, o, " "); split(B, b, " ");
-            x0 = b[1] - o[1] + 2; y0 = b[2] - o[2] + 2; x1 = x0 + b[3] - 4; y1 = y0 + b[4] - 4; lo = 999; hi = -1 }
+        -v W="$width" -v O="$origin" -v B="$box" -v S="$scale" 'BEGIN { split(O, o, " "); split(B, b, " ");
+            x0 = (b[1] - o[1] + 2) * S; y0 = (b[2] - o[2] + 2) * S;
+            x1 = (b[1] - o[1] + b[3] - 2) * S; y1 = (b[2] - o[2] + b[4] - 2) * S; lo = 999; hi = -1 }
         { i = int((NR - 1) / 3); c = (NR - 1) % 3; s += $1
           if (c == 2) { x = i % W; y = int(i / W)
             if (x >= x0 && x < x1 && y >= y0 && y < y1) { v = s / 3; if (v < lo) lo = v; if (v > hi) hi = v }

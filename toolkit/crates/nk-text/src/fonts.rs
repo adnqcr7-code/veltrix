@@ -25,8 +25,10 @@ impl FontSet {
         let mut files = Vec::new();
         for family in [
             "Noto Sans",
-            "Noto Sans Arabic",
+            // Plain Naskh leads for Arabic (owner 2026-12-20: never Nastaliq,
+            // Sans Arabic only as weight/coverage fallback).
             "Noto Naskh Arabic",
+            "Noto Sans Arabic",
             "Noto Sans Hebrew",
             "Noto Sans Devanagari",
             "Noto Sans CJK JP",

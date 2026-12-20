@@ -55,7 +55,7 @@ pkgname=(veltrix veltrix-kit veltrix-installer veltrix-hyalo)
 # v1.0 archive. No epoch: 2.2 is newer than every pkgver ever shipped, so
 # pacman needs no epoch to see the upgrade; add epoch=1 only if the version
 # scheme ever resets to a lower number than a shipped pkgver.
-pkgver=2.3
+pkgver=2.3.1
 pkgrel=1
 # The kit's API version (tech-debt #108) — NOT the release's. It must equal
 # ui/lib/veltrix-kit/package.json's "version": package_veltrix-kit() refuses to
@@ -189,12 +189,12 @@ depends=(
   ttf-jetbrains-mono ttf-nerd-fonts-symbols-mono
   inter-font noto-fonts noto-fonts-emoji noto-fonts-cjk
   # Arabic: there is NO `noto-fonts-arabic` in the Arch repos (verified
-  # 2026-11-12 — no archlinux.org page, and the ArchWiki Fonts Arabic section
-  # lists only AUR fonts). The Arabic faces (Noto Sans Arabic, Noto Kufi
-  # Arabic, Noto Naskh Arabic) ship in the noto-fonts split package
-  # `noto-fonts-extra` (Extra, "additional variants" — every non-CJK,
-  # non-emoji script). Without it the Bismillah, prayer times and Hijri dates
-  # render as tofu. Do NOT "fix" this to the nonexistent -arabic name: an
+  # 2026-11-12). Base `noto-fonts` above already carries the Arabic faces
+  # (Noto Naskh Arabic, Noto Sans Arabic, Noto Kufi Arabic — and Noto
+  # Nastaliq Urdu, which config/fontconfig/65-0-veltrix-noto-arabic.conf
+  # exists to keep Arabic text OFF: plain Naskh, any locale, owner
+  # 2026-12-20). `noto-fonts-extra` adds the extra weights/variants Arabic
+  # UI semibold uses. Do NOT "fix" this to the nonexistent -arabic name: an
   # unresolvable dep breaks `pacman -S veltrix` outright.
   # Provenance of the render proof, docs/bismillah-test.png (1600x260,
   # 2026-11-12): Noto Naskh Arabic Regular at 96 px, PIL + raqm/HarfBuzz,

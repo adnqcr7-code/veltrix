@@ -314,7 +314,7 @@ class ThemeManager extends GObject.Object {
             // months, and the only trace was this log line saying `sans-serif`).
             // Nothing warned because falling back is what the code did on purpose.
             const family = Pango.FontDescription.from_string(fontName).get_family() || "sans-serif"
-            const fontCss = `* { font-family: "${family}", "Symbols Nerd Font", sans-serif; }`
+            const fontCss = `* { font-family: "${family}", "Noto Naskh Arabic", "Noto Sans Arabic", "Symbols Nerd Font", sans-serif; }`
 
             this.ensureProvidersLinked()
             this.fontProvider.load_from_string(fontCss)

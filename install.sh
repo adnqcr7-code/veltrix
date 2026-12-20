@@ -1988,10 +1988,11 @@ sudo mkdir -p /usr/share/fontconfig/conf.avail /etc/fonts/conf.d
 sudo install -Dm644 "$REPO_DIR/config/fontconfig/65-0-veltrix-noto-cjk.conf" /usr/share/fontconfig/conf.avail/65-0-veltrix-noto-cjk.conf
 sudo ln -sf /usr/share/fontconfig/conf.avail/65-0-veltrix-noto-cjk.conf /etc/fonts/conf.d/65-0-veltrix-noto-cjk.conf
 
-# fontconfig: per-language Arabic faces (Noto Sans Arabic for UI, Noto Naskh
-# Arabic for Quranic/serif). Same 65-0- rule, same reason. (Bilingual feature,
-# 2026-11-12. Shared file: config/fontconfig/, also shipped by the veltrix
-# pacman package — keep ONE source.)
+# fontconfig: plain Noto Naskh Arabic for Arabic text in ANY locale (never
+# Nastaliq — owner 2026-12-20; the old lang=ar gate let English sessions fall
+# through generic fallback). Same 65-0- rule. (Shared file:
+# config/fontconfig/, also shipped by the veltrix pacman package — keep ONE
+# source.)
 sudo install -Dm644 "$REPO_DIR/config/fontconfig/65-0-veltrix-noto-arabic.conf" /usr/share/fontconfig/conf.avail/65-0-veltrix-noto-arabic.conf
 sudo ln -sf /usr/share/fontconfig/conf.avail/65-0-veltrix-noto-arabic.conf /etc/fonts/conf.d/65-0-veltrix-noto-arabic.conf
 

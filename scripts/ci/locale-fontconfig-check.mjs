@@ -97,7 +97,12 @@ const samePairs = (a, b) =>
 // ── 1. Fontconfig ────────────────────────────────────────────────────────────
 const CONF = "config/fontconfig/65-0-veltrix-noto-arabic.conf"
 const conf = read(CONF)
-const EXPECTED_FAMILIES = ["Noto Sans Arabic", "Noto Naskh Arabic"]
+// Plain Naskh only, prepended before sans-serif/serif/monospace with NO
+// lang gate: the lang=ar gate was the 2026-12-20 "Arabic renders
+// Nastaliq" bug (English locale -> generic fallback -> Nastaliq Urdu,
+// which Arch noto-fonts ships). Three matches, one family, no <test
+// name="lang"> anywhere — that absence is the fix, guard it.
+const EXPECTED_FAMILIES = ["Noto Naskh Arabic", "Noto Naskh Arabic", "Noto Naskh Arabic"]
 
 for (const [pattern, what] of [
     [/<include\b/i, "<include>"],
@@ -117,8 +122,10 @@ if (!familiesOk) {
     pass(`${CONF} names only ${EXPECTED_FAMILIES.join(" + ")}`)
 }
 const matchCount = (conf.match(/<match\b/g) || []).length
-if (matchCount !== 2) fail(`${CONF} has ${matchCount} <match> blocks, expected 2`)
-else pass(`${CONF} has exactly 2 <match> blocks`)
+if (matchCount !== 3) fail(`${CONF} has ${matchCount} <match> blocks, expected 3`)
+else pass(`${CONF} has exactly 3 <match> blocks`)
+if (/<test[^>]*name=["']lang["']/.test(conf)) fail(`${CONF} gates on pattern lang — Arabic in an English locale falls through to Nastaliq (2026-12-20)`)
+else pass(`${CONF} has no lang gate`)
 // Every <edit> must be exactly mode="prepend" binding="strong": the
 // forbidden shapes above catch "assign", but a silent weakening to
 // "append" (faces land after the generic family) or a dropped binding
@@ -131,7 +138,7 @@ const editAttr = (tag, name) => {
     return m ? m[1] : null
 }
 const badEdits = editTags.filter((tag) => editAttr(tag, "mode") !== "prepend" || editAttr(tag, "binding") !== "strong")
-if (editTags.length === 0) fail(`${CONF} has no <edit> elements, expected 2`)
+if (editTags.length === 0) fail(`${CONF} has no <edit> elements, expected 3`)
 else if (badEdits.length > 0) fail(`${CONF} has ${badEdits.length} <edit> not exactly mode="prepend" binding="strong": ${badEdits.join(" ")}`)
 else pass(`${CONF} has ${editTags.length} <edit> elements, all mode="prepend" binding="strong"`)
 

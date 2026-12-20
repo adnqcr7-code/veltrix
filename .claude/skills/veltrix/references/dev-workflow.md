@@ -2753,7 +2753,15 @@ the table; a PR that leaves it non-zero is a PR that re-opened the backlog, and 
 loud rather than let the ledger absorb it.
 
 English, Spanish and Arabic are the three **working** languages — written first and by hand, never
-machine-passed. The maintainer runs the shell in Spanish, so an `en`-only key shows stray English
+machine-passed. **Arabic is plain Gulf-leaning wording with NO tashkeel/diacritics** (owner,
+2026-12-20: formal MSA with marks was unreadable to him; Quran verse text stays verbatim), and
+Arabic glyphs render in **plain Noto Naskh Arabic in ANY session locale, never Nastaliq**:
+`config/fontconfig/65-0-veltrix-noto-arabic.conf` prepends Naskh before every generic family
+with **no `lang=ar` gate** — the gate was the bug (Pango takes pattern language from the locale,
+so an English session's Arabic content fell through generic fallback; Arch `noto-fonts` ships
+Noto Nastaliq Urdu). Every font stack names Naskh first for Arabic (ThemeManager `*`, bar,
+greeter/lock, installer, nk-text required fonts). Guarded by
+`scripts/ci/locale-fontconfig-check.mjs` (3 matches, Naskh only, no lang test). The maintainer runs the shell in Spanish, so an `en`-only key shows stray English
 (runtime fallback is `es → en → key`), and writing es beside en validates the wording immediately.
 The other ten are translated to that finished wording.
 

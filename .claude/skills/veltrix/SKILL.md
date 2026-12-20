@@ -64,6 +64,10 @@ Daemon icon reads validate against `session/daemon/src/applications/icon_view.rs
 the atomically published icon metadata; do not put their pre/post-decode checks
 back on `Store::call`, behind synchronous catalogue refresh. Actor effects publish
 before reply; override writes withdraw/re-publish, and actor exit retires the view.
+Cold SVG decode loads the system font database only when the SVG bears text
+(`icons::svg_needs_fonts`): `load_system_fonts` parses every installed font
+(~0.6–1.2 s cold) behind a `OnceLock`, so shapes-only icons paying it starved
+the first decodes after daemon start and timed out CI #41's held-actor test.
 The TS conventions below still apply to the remaining
 TS applications and frozen Hyprland source.
 

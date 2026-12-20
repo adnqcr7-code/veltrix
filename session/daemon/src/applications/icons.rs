@@ -411,6 +411,43 @@ fn themed(
     }
     None
 }
+/// Whether an SVG can draw glyphs, and so needs the system font database.
+/// Loading it parses every installed font file (seconds on a cold cache in a
+/// debug build, ~0.6-1.2 s measured for ~2,000 fonts), and the `OnceLock`
+/// below makes every concurrent cold decode queue behind that one scan while
+/// holding a decode permit — the first icons after daemon start starved
+/// behind a font scan most of them never use. Only text elements consult
+/// fontdb in usvg, so a shapes-only icon skips it entirely. The scan is
+/// deliberately conservative: a `<text` inside a comment or metadata still
+/// counts (a needless scan, never a missing glyph), while a tag merely
+/// starting with those letters (`<texture>`) does not.
+fn svg_needs_fonts(bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    while let Some(at) = rest.iter().position(|b| *b == b'<') {
+        rest = &rest[at + 1..];
+        rest = rest.strip_prefix(b"/").unwrap_or(rest);
+        let name_end = rest
+            .iter()
+            .position(|b| !(b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.')))
+            .unwrap_or(rest.len());
+        let name = &rest[..name_end];
+        // A namespace prefix (`<svg:text>`) is not part of the element name.
+        let local = match name.iter().rposition(|b| *b == b':') {
+            Some(colon) => &name[colon + 1..],
+            None => name,
+        };
+        if local.eq_ignore_ascii_case(b"text")
+            || local.eq_ignore_ascii_case(b"tspan")
+            || local.eq_ignore_ascii_case(b"textPath")
+            || local.eq_ignore_ascii_case(b"tref")
+            || local.eq_ignore_ascii_case(b"altGlyph")
+        {
+            return true;
+        }
+        rest = &rest[name_end..];
+    }
+    false
+}
 pub fn decode(bytes: &[u8], side: u32) -> Result<Pixels, Error> {
     if bytes.len() > 16 * 1024 * 1024 || !(1..=1024).contains(&side) {
         return Err(Error::Invalid("icon size budget".into()));
@@ -422,13 +459,17 @@ pub fn decode(bytes: &[u8], side: u32) -> Result<Pixels, Error> {
     });
     if svg {
         static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-        let fonts = FONTS
-            .get_or_init(|| {
-                let mut f = usvg::fontdb::Database::new();
-                f.load_system_fonts();
-                Arc::new(f)
-            })
-            .clone();
+        let fonts = if svg_needs_fonts(bytes) {
+            FONTS
+                .get_or_init(|| {
+                    let mut f = usvg::fontdb::Database::new();
+                    f.load_system_fonts();
+                    Arc::new(f)
+                })
+                .clone()
+        } else {
+            Arc::new(usvg::fontdb::Database::new())
+        };
         let embedded = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let rejected = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let data_rejected = rejected.clone();
@@ -652,6 +693,40 @@ mod tests {
         );
         assert!(lookup("missing", 32).is_none());
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn only_text_bearing_svgs_need_the_system_fonts() {
+        // Shapes-only icons must not pay the system font scan (the cold
+        // decode that timed out in CI #41 was a single <path>).
+        assert!(!svg_needs_fonts(
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h16v16H0z"/></svg>"#
+        ));
+        assert!(!svg_needs_fonts(include_bytes!("fallback.svg")));
+        assert!(!svg_needs_fonts(b"<svg><texture/><textured/></svg>"));
+        assert!(!svg_needs_fonts(b"<svg><path fill='red'/></svg>"));
+        for text in [
+            &b"<svg><text x='1'>A</text></svg>"[..],
+            b"<svg><text>A</text></svg>",
+            b"<svg><tspan>A</tspan></svg>",
+            b"<svg><textPath href='#p'>A</textPath></svg>",
+            b"<svg><svg:text>A</svg:text></svg>",
+            b"<svg><defs><text id='t'>A</text></defs><use href='#t'/></svg>",
+            // Conservative: a mention in a comment still scans, never the
+            // reverse (a missed glyph).
+            b"<svg><!-- <text> --><path d='M0 0'/></svg>",
+        ] {
+            assert!(svg_needs_fonts(text), "{}", String::from_utf8_lossy(text));
+        }
+        // And a shapes-only decode still draws, with no font database.
+        let (_, _, p) = decode(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path fill="#ff0000" d="M0 0h16v16H0z"/></svg>"##,
+            64,
+        )
+        .unwrap();
+        assert_eq!(
+            &p[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4],
+            &[255, 0, 0, 255]
+        );
     }
     #[test]
     fn colours_alpha_and_legacy_keys() {

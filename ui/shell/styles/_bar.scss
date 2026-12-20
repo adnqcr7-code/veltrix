@@ -38,7 +38,7 @@
        carrying it; it is NOT a dependency — removed 2026-11-12, bilingual
        feature. Do not re-add it without a side-by-side render proving it
        better than Naskh. */
-    font-family: "Inter", "Noto Sans Arabic", "Noto Naskh Arabic", "Noto Sans", sans-serif;
+    font-family: "Inter", "Noto Naskh Arabic", "Noto Sans Arabic", "Noto Sans", sans-serif;
 }
 
 /* The invisible exclusive-zone reservor (see Bar.tsx "Zone reservor"). Transparent

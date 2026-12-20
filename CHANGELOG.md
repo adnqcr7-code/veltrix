@@ -14,6 +14,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.1] — 2026-12-20
+
+### Fixed
+
+- **Arabic reads plain now.** Arabic text rendered cursive/Nastaliq-like in
+  an English session: the fontconfig rule was gated on the session locale
+  being Arabic, so Arabic content fell through generic fallback to whatever
+  Arabic-script face won (Arch's noto-fonts ships Noto Nastaliq Urdu).
+  Plain Noto Naskh Arabic is now pinned before every generic family in any
+  locale, every shell/greeter/installer/native-Settings font stack names
+  Naskh first, and the Arabic UI catalogs carry no tashkeel/diacritics and
+  plainer Gulf-leaning wording (Quran verse text stays verbatim).
+- **CI #41's two failures.** Session daemon cold icon decode no longer
+  loads the whole system font database for shapes-only SVGs (first icons
+  after start starved behind a ~1 s font scan); the Hyalo window-controls
+  CI check samples screenshot pixels at physical scale.
+
 ## [2.3] — 2026-12-19
 
 ### Fixed
