@@ -1962,9 +1962,14 @@ without the global fails it (checked, 2026-10-01).
 Smithay's virtual keyboard (zwp_virtual_keyboard_v1, what `wtype` speaks). Every virtual event
 goes through the same calls as a real device (`pointer_moved_to`, `pointer_button`, the seat's
 axis), so focus, hit-testing and grabs treat it as one. Absolute motion without a bound output
-spans every output together (wlroots' rule). Gating is the helpers' (Settings → AI) **and the
-compositor's**: the virtual-pointer/keyboard globals themselves are consent-gated at bind
-time (below), so a client that skips the helpers — a bare `wtype` — still needs
+spans every output together (wlroots' rule). Its mapping multiplies before it divides
+(`absolute()`): `(x / x_extent) * area` rounds twice and lands an ulp under the pixel asked
+for at some sizes (123 of 1920 → 122.99999999999999, floored to 122 by `veltrix-wm
+cursorpos` — CI #42, once auto-display put vkms at 1920x1080 scale 1); multiply-first is
+exact when the extent is the area's own size, which is what `veltrix-input` passes. Gating
+is the helpers' (Settings → AI) **and the compositor's**: the virtual-pointer/keyboard
+globals themselves are consent-gated at bind time (below), so a client that skips the
+helpers — a bare `wtype` — still needs
 `allow-computer-control` on. Hyprland lets any local client create one; here a sandboxed
 client never sees the globals at all. The helpers read the compositor
 through `bin/veltrix-wm` (state-and-ipc.md → the computer-use layer). Verified nested
