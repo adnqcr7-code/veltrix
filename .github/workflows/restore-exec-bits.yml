@@ -1,0 +1,47 @@
+# Temporary: snapshot pushes through the GitHub API reset file modes to
+# 100644. This restores the executable bit on scripts that must stay
+# executable after the CI #41 fix push. Remove once done.
+name: restore-exec-bits
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  restore:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Restore executable bits
+        run: |
+          for f in \
+            bin/veltrix-a11y bin/veltrix-act bin/veltrix-agent \
+            bin/veltrix-anonymity bin/veltrix-click bin/veltrix-doctor \
+            bin/veltrix-mcp bin/veltrix-setup bin/veltrix-type \
+            bin/veltrix-update bin/veltrix-update-helper \
+            bootstrap.sh install.sh \
+            hyalo/scripts/check-observe-headless.sh \
+            hyalo/scripts/headless-shell.sh hyalo/scripts/headless-shot.sh \
+            hyalo/scripts/install-preview.sh hyalo/scripts/measure-session.sh \
+            hyalo/scripts/sandboxed-shell.sh \
+            hyalo/session/restore-wallpaper hyalo/session/start-shell \
+            scripts/ci/agent-loop-test.py scripts/ci/apt.sh \
+            scripts/ci/hyalo-lock-check.sh \
+            scripts/ci/hyalo-window-controls-check.sh \
+            scripts/ci/load-vkms.sh \
+            scripts/dev/update-bootstrap-probe.sh \
+            scripts/dev/update-helper-probe.sh \
+            scripts/dev/update-install-probe.sh \
+            scripts/dev/update-terminal-probe.sh; do
+            [ -e "$f" ] && chmod +x "$f"
+          done
+          if git diff --quiet; then
+            echo "modes already correct"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Restore executable bits stripped by snapshot push"
+          git push
