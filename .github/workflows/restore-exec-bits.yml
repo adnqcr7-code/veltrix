@@ -1,0 +1,33 @@
+name: restore-exec-bits
+on:
+  push:
+    paths:
+      - ".github/workflows/restore-exec-bits.yml"
+permissions:
+  contents: write
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore executable bits stripped by snapshot push
+        run: |
+          for f in \
+            bin/veltrix-setup \
+            bin/veltrix-doctor \
+            scripts/ci/hyalo-motion-check.sh \
+            scripts/ci/hyalo-window-controls-check.sh \
+            install.sh \
+            bootstrap.sh \
+            bin/veltrix-mcp; do
+            if [ -e "$f" ]; then chmod +x "$f"; fi
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No mode changes needed"
+          else
+            git commit -m "Restore executable bits stripped by snapshot push"
+            git push
+          fi
