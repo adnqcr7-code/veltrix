@@ -45,15 +45,34 @@ type Dispose = () => void
 // so the cast is deliberate and the only one in this file.
 
 let _client: NM.Client | null = null
-let _clientTried = false
+let _clientTriedAt = 0
+let _clientFailureLogged = false
+
+// A FAILED first attempt must not latch for the session. NM.Client.new()
+// throws when the daemon is not on the bus yet — a slow boot, or the shell
+// restarted by an update while NetworkManager itself was mid-upgrade — and
+// the old one-shot flag turned that moment into "Wi-Fi is gone": empty scan,
+// manual join rejecting instantly (connectAp needs _wifiDevice), until the
+// next login, even though NM came up seconds later (2.3.1 field report,
+// 2026-12-21). Retry instead, throttled so a machine with no NM at all does
+// not pay a synchronous D-Bus round-trip per getter; ensureResolved() below
+// polls on the same cadence and tells the surfaces when NM appears.
+const CLIENT_RETRY_MS = 3000
 
 function client(): NM.Client | null {
-    if (_clientTried) return _client
-    _clientTried = true
+    if (_client) return _client
+    const now = GLib.get_monotonic_time() / 1000
+    if (_clientTriedAt && now - _clientTriedAt < CLIENT_RETRY_MS) return null
+    _clientTriedAt = now
     try {
         _client = (NM.Client as any).new(null) as NM.Client
     } catch (e) {
-        console.error("[Network] NetworkManager is unavailable:", e)
+        // Once: a machine with NM disabled retries forever, and a line every
+        // 3 s is ~28k journal lines a day saying the same thing.
+        if (!_clientFailureLogged) {
+            _clientFailureLogged = true
+            console.error("[Network] NetworkManager is unavailable (will retry):", e)
+        }
         _client = null
     }
     return _client
@@ -163,14 +182,39 @@ function resolve(): boolean {
     return true
 }
 
+let _clientRetryArmed = false
+
 function ensureResolved(): void {
     if (_resolved) return
-    _resolved = true
 
     const c = client()
-    if (!c) return
-
-    resolve()
+    if (!c) {
+        // NM is not up (yet). Do NOT latch _resolved: poll until the daemon
+        // appears, then wire up exactly as if it had been there at boot and
+        // notify — watchDevices firing is what re-arms every other watcher
+        // (rebindable) and rebuilds the surfaces. One timer, shell lifetime.
+        if (!_clientRetryArmed) {
+            _clientRetryArmed = true
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, CLIENT_RETRY_MS, () => {
+                if (_resolved) return GLib.SOURCE_REMOVE
+                ensureResolved()
+                return _resolved ? GLib.SOURCE_REMOVE : GLib.SOURCE_CONTINUE
+            })
+        }
+        return
+    }
+    const lateArrival = _clientRetryArmed
+    try {
+        resolve()
+    } catch (e) {
+        // Daemon died mid-handshake: do not latch, the poll retries.
+        console.error("[Network] device resolve failed (will retry):", e)
+        _client = null
+        _clientRetryArmed = false
+        ensureResolved()
+        return
+    }
+    _resolved = true
 
     const onChange = () => {
         if (!resolve()) return
@@ -181,12 +225,26 @@ function ensureResolved(): void {
     // Shell-lifetime subscriptions on the client singleton — never disposed.
     c.connect("device-added", onChange)
     c.connect("device-removed", onChange)
+
+    // Surfaces that already asked (and were told "no NM / no adapter") must
+    // re-ask now that NM exists — on the late-arrival path this is the only
+    // signal they get. Deferred a tick so a listener registered by the very
+    // call that first resolved us is not fired inside its own registration.
+    // A normal boot (NM already up) does not fire: watchDevices' contract is
+    // "the selection changed", and nothing had been told otherwise yet.
+    if (lateArrival) GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        for (const cb of [...deviceListeners]) {
+            try { cb() } catch (e) { console.error("[Network] device listener failed:", e) }
+        }
+        return GLib.SOURCE_REMOVE
+    })
 }
 
 /**
  * False when NetworkManager itself could not be reached (not installed, not
- * running). Distinct from "no adapter": with no NM there is nothing to watch and
- * no question worth re-asking, so surfaces say so once and stop.
+ * running — yet). Distinct from "no adapter", and NOT a permanent answer:
+ * ensureResolved() keeps retrying and fires watchDevices when NM appears, so
+ * a surface that said "no service" must subscribe and re-ask, not stop.
  */
 export function available(): boolean {
     ensureResolved()

@@ -55,7 +55,7 @@ pkgname=(veltrix veltrix-kit veltrix-installer veltrix-hyalo)
 # v1.0 archive. No epoch: 2.2 is newer than every pkgver ever shipped, so
 # pacman needs no epoch to see the upgrade; add epoch=1 only if the version
 # scheme ever resets to a lower number than a shipped pkgver.
-pkgver=2.3.1
+pkgver=2.3.2
 pkgrel=1
 # The kit's API version (tech-debt #108) — NOT the release's. It must equal
 # ui/lib/veltrix-kit/package.json's "version": package_veltrix-kit() refuses to

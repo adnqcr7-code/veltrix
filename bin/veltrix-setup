@@ -1216,6 +1216,37 @@ if command -v rfkill >/dev/null 2>&1; then
     sudo rfkill unblock wifi 2>/dev/null || true
 fi
 sudo systemctl enable --now NetworkManager.service 2>/dev/null || true
+# enable --now is a no-op on an already-running NM, so a conf.d drop-in the
+# package just installed (10-veltrix.conf: powersave/stable-ssid) would stay
+# inert until the next reboot — the update looked applied and was not.
+# `general reload conf` re-reads conf.d without dropping any connection.
+if command -v nmcli >/dev/null 2>&1; then
+    sudo nmcli general reload conf 2>/dev/null || true
+fi
+# Regulatory domain: the installer writes the chosen country for NEW installs
+# (plan.ts), but an install that predates that — or was updated into it — stays
+# on cfg80211's world domain, which forbids whole channel ranges: a home AP on
+# a DFS 5 GHz channel or 2.4 GHz ch 12/13 simply never appears in a scan while
+# neighbours on allowed channels do (field report 2026-12-21: own SSID
+# invisible in raw nmcli, neighbour's 5 GHz visible). If no regdomain file
+# exists, derive the country from the system timezone (zone1970.tab, the same
+# mapping the installer uses) and apply it live + persistently. An existing
+# file is the user's/installer's choice and is never touched.
+if [ ! -e /etc/modprobe.d/veltrix-regdomain.conf ]; then
+    _tz="$(readlink -f /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||')"
+    _cc=""
+    if [ -n "$_tz" ] && [ -r /usr/share/zoneinfo/zone1970.tab ]; then
+        _cc="$(awk -v tz="$_tz" '$3 == tz { split($1, c, ","); print c[1]; exit }' /usr/share/zoneinfo/zone1970.tab)"
+    fi
+    if printf '%s' "$_cc" | grep -Eq '^[A-Z]{2}$'; then
+        echo "  Setting Wi-Fi regulatory domain to $_cc (from timezone $_tz)..."
+        sudo mkdir -p /etc/modprobe.d 2>/dev/null || true
+        printf 'options cfg80211 ieee80211_regdom=%s\n' "$_cc" | sudo tee /etc/modprobe.d/veltrix-regdomain.conf >/dev/null 2>&1 || true
+        if command -v iw >/dev/null 2>&1; then
+            sudo iw reg set "$_cc" 2>/dev/null || true
+        fi
+    fi
+fi
 # The is-active warn only where systemd is PID 1: in the installer chroot
 # `enable` writes the symlink but nothing can be active yet, and warning
 # there put a scary false [WARN] in every fresh install's log.

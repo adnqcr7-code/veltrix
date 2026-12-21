@@ -171,8 +171,11 @@ multimonitor/lid/EDID acceptance. Keep that distinction in reviews.
 below the largest advertised size, a 4K TV preferring 1080p, in which case the largest
 size is native) at the **highest refresh rate** offered for that size; interlaced modes
 never beat a progressive mode of the same size. Scale follows **real DPI** from the EDID
-physical size (floor to the quarter step of `dpi/96`, clamped, and capped by diagonal so a
-lying TV EDID cannot produce a living-room desktop at a huge scale); a missing/implausible
+physical size (floor to the quarter step of `dpi/reference`, clamped, and capped by diagonal so a
+lying TV EDID cannot produce a living-room desktop at a huge scale). The reference is
+96 DPI external but **140 internal**: at 96 a plain 14" 1080p laptop auto-scaled to 1.5
+(1280×720 logical, owner-reported "doesn't fit" after 2.3); at 140 internal 1080p is 1.0,
+14" 2880×1800 is 1.5, 15.6" 4K is 2.0, external unchanged. A missing/implausible
 physical size (aspect or H/V DPI disagreeing with the mode) falls back to a resolution
 heuristic instead of trusting it. Resolution is **per field**, in tier order: Settings
 profile > remembered per-display choice > settings file > user `hyalo.toml` > auto >
@@ -1321,7 +1324,12 @@ minimize and close (48×24), a dialog maximize and close or close alone, About c
   brightest pixel of the controls is above 150 with light ink and at most 70 with dark, read
   from a raw PPM with od — the sample box scaled by the output's scale, since `msg windows`
   speaks logical px and the PPM physical px (unscaled, it sampled the wallpaper on any output
-  whose auto scale is not 1: CI #41, brightest 85). Controls, each seen failing nested: a Hyalo without the protocol
+  whose auto scale is not 1: CI #41, brightest 85). The rule step writes the rule into the
+  settings-layer FILE (`$HYALO_SETTINGS`) and `msg reload`s: a `settings` patch may not carry
+  `rules` (`validate_settings_patch`, #6), and the check patching one in died silently under
+  `set -e` — six steps ok, no FAIL line (CI #43, the first run to reach that step; #41 died at
+  the ink, #42 at the virtual pointer). Every settings patch in the check now fails by name.
+  Controls, each seen failing nested: a Hyalo without the protocol
   prints NO_CONTROLS; the one before #724 (no minimize) tells 48 at once; one that ignores
   `set_buttons` still tells 72. Minimizing itself: "Minimizing" above.
 

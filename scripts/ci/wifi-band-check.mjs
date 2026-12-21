@@ -51,6 +51,16 @@ c.eq(preferAp(ap(G24, 40), ap(G5, 40)).frequency, G5, "equal strength: faster ba
 c.eq(preferAp(ap(G5, 40), ap(G24, 40)).frequency, G5, "…in either argument order")
 c.eq(preferAp(ap(2412, 60), ap(G24, 60)).frequency, G24, "same-band tie keeps the incumbent")
 
+// Degenerate inputs can never make a network vanish (2.3.1 "scan shows
+// nothing" hunt, 2026-12-21): selection always returns one of its inputs,
+// whatever NM reports — unknown/zero frequency reads as 2.4 GHz rank,
+// strength extremes still pick somebody, a 2.4-only world is untouched.
+c.eq(preferAp(ap(0, 50), ap(G24, 60)).strength, 60, "unknown freq (0): stronger wins, nobody dropped")
+c.eq(preferAp(ap(0, 90), ap(G5, 70)).frequency, G5, "unknown freq vs decent 5 GHz: 5 GHz offered")
+c.eq(preferAp(ap(G24, 0), ap(G5, 0)).frequency, G5, "both strength 0: one is still offered")
+c.eq(preferAp(ap(G24, 100), ap(G5, 100)).frequency, G5, "both strength 100: faster band offered")
+c.eq(preferAp(ap(2412, 30), ap(2462, 31)).strength, 31, "2.4-only: stronger offered")
+
 // Control: the old strongest-wins rule picks the slow band on the audit
 // fixture — this check would have caught the bug.
 const oldRule = (a, b) => (a.strength >= b.strength ? a : b)

@@ -2761,7 +2761,7 @@ with **no `lang=ar` gate** — the gate was the bug (Pango takes pattern languag
 so an English session's Arabic content fell through generic fallback; Arch `noto-fonts` ships
 Noto Nastaliq Urdu). Every font stack names Naskh first for Arabic (ThemeManager `*`, bar,
 greeter/lock, installer, nk-text required fonts). Guarded by
-`scripts/ci/locale-fontconfig-check.mjs` (3 matches, Naskh only, no lang test). The maintainer runs the shell in Spanish, so an `en`-only key shows stray English
+`scripts/ci/locale-fontconfig-check.mjs` (3 matches, Latin companion then Naskh — Naskh alone took generic-family digits, 2026-12-21 — no lang test). The maintainer runs the shell in Spanish, so an `en`-only key shows stray English
 (runtime fallback is `es → en → key`), and writing es beside en validates the wording immediately.
 The other ten are translated to that finished wording.
 

@@ -97,12 +97,21 @@ const samePairs = (a, b) =>
 // ── 1. Fontconfig ────────────────────────────────────────────────────────────
 const CONF = "config/fontconfig/65-0-veltrix-noto-arabic.conf"
 const conf = read(CONF)
-// Plain Naskh only, prepended before sans-serif/serif/monospace with NO
+// Plain Naskh, prepended before sans-serif/serif/monospace with NO
 // lang gate: the lang=ar gate was the 2026-12-20 "Arabic renders
 // Nastaliq" bug (English locale -> generic fallback -> Nastaliq Urdu,
-// which Arch noto-fonts ships). Three matches, one family, no <test
-// name="lang"> anywhere — that absence is the fix, guard it.
-const EXPECTED_FAMILIES = ["Noto Naskh Arabic", "Noto Naskh Arabic", "Noto Naskh Arabic"]
+// which Arch noto-fonts ships). Three matches, no <test name="lang">
+// anywhere — that absence is the fix, guard it. Each match prepends a
+// Latin companion FIRST (measured: within one match the first prepend
+// lands first): Naskh covers ASCII digits and . , : !, so alone it
+// took every generic-family digit ("12:30", terminal numbers,
+// proportional in monospace) — 2026-12-21. The ORDER below is the
+// fix, so it is compared exactly, not as a set.
+const EXPECTED_FAMILIES = [
+    "Noto Sans", "Noto Naskh Arabic",
+    "Noto Serif", "Noto Naskh Arabic",
+    "Noto Sans Mono", "Noto Naskh Arabic",
+]
 
 for (const [pattern, what] of [
     [/<include\b/i, "<include>"],
@@ -115,7 +124,7 @@ for (const [pattern, what] of [
 const familyEdits = [...conf.matchAll(/<edit[^>]*name="family"[^>]*>([\s\S]*?)<\/edit>/g)]
     .flatMap((m) => [...m[1].matchAll(/<string>([^<]+)<\/string>/g)].map((s) => s[1]))
 const familiesOk = familyEdits.length === EXPECTED_FAMILIES.length &&
-    EXPECTED_FAMILIES.every((f) => familyEdits.includes(f))
+    EXPECTED_FAMILIES.every((f, i) => familyEdits[i] === f)
 if (!familiesOk) {
     fail(`${CONF} family edits are [${familyEdits.join(", ")}], expected [${EXPECTED_FAMILIES.join(", ")}]`)
 } else {
@@ -138,7 +147,7 @@ const editAttr = (tag, name) => {
     return m ? m[1] : null
 }
 const badEdits = editTags.filter((tag) => editAttr(tag, "mode") !== "prepend" || editAttr(tag, "binding") !== "strong")
-if (editTags.length === 0) fail(`${CONF} has no <edit> elements, expected 3`)
+if (editTags.length === 0) fail(`${CONF} has no <edit> elements, expected 6`)
 else if (badEdits.length > 0) fail(`${CONF} has ${badEdits.length} <edit> not exactly mode="prepend" binding="strong": ${badEdits.join(" ")}`)
 else pass(`${CONF} has ${editTags.length} <edit> elements, all mode="prepend" binding="strong"`)
 

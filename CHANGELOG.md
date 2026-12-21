@@ -14,6 +14,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.2] — 2026-12-21
+
+### Fixed
+
+- **Laptop screen fits again.** Auto-display used a 96-DPI reference for every
+  panel, so a plain 14" 1080p laptop auto-scaled to 1.5 (1280x720 logical,
+  "doesn't fit"). Internal panels now use a 140-DPI reference: 13-15.6" 1080p
+  is 1.0, 14" 2880x1800 is 1.5, 15.6" 4K is 2.0; external panels unchanged. A
+  saved Settings scale still always wins.
+- **Wi-Fi no longer disappears after an update.** If NetworkManager was not
+  on the bus when the shell restarted during an update, the shell latched
+  "no Wi-Fi" for the whole session (empty scan, manual join failing at once)
+  even after NM came up. It now retries until NM appears and rebuilds the
+  network surfaces; the Settings Network page no longer caches a dead
+  "no service" label either. Setup also reloads NM's config so the shipped
+  defaults apply without a reboot, and sets the Wi-Fi regulatory domain from
+  the system timezone when none was ever written — on the world domain a home
+  AP on a DFS/12/13 channel never appears in a scan at all.
+- **Arabic font no longer takes the digits.** The Naskh prepend also captured
+  ASCII digits in generic families (proportional in monospace contexts); a
+  Latin companion face is now prepended first, Arabic still renders plain
+  Naskh with no diacritics.
+- **Shell robustness:** a monitor whose UI build throws halfway no longer
+  stays bar-less until replug (bounded retry), and keyboard-opened panels
+  cannot silently never open if compositor/GDK monitor names diverge.
+- **CI:** Hyalo window-controls/motion checks write their window rule to the
+  settings-layer file (a settings patch carrying rules is refused by design,
+  which killed CI #43 silently after six passing steps).
+
 ## [2.3.1] — 2026-12-20
 
 ### Fixed

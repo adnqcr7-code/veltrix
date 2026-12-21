@@ -1206,7 +1206,21 @@ app.start({
       } catch { return "" }
     }
     status.panelMonitorResolver = purpose => {
-      const focused = compositor.focusedMonitor?.name ?? ""
+      // The compositor's monitor name and GDK's connector are the same
+      // DRM name today; if they ever diverge, stamping the compositor's
+      // would name a monitor no bar owns and every panel would silently
+      // never open. A name no live GDK monitor carries resolves to ""
+      // (every bar answers) instead.
+      let focused = compositor.focusedMonitor?.name ?? ""
+      if (focused) {
+        try {
+          const mons: any = Gdk.Display.get_default()?.get_monitors()
+          let known = false
+          for (let i = 0; mons && i < mons.get_n_items(); i++)
+            if (mons.get_item(i)?.get_connector() === focused) known = true
+          if (!known) focused = ""
+        } catch { focused = "" }
+      }
       return purpose === "banner"
         ? (focused || pointerMonitor())
         : (pointerMonitor() || focused)
@@ -1218,6 +1232,7 @@ app.start({
     // and dock stayed in `windows` forever, shadowing islandRect and
     // answering panel opens on a screen that no longer exists).
     const uiByMonitor = new Map<Gdk.Monitor, () => void>()
+    const uiBuildAttempts = new Map<Gdk.Monitor, number>()
 
     const createUI = (monitor: Gdk.Monitor, idx: number) => {
       if (uiByMonitor.has(monitor)) return
@@ -1275,16 +1290,19 @@ app.start({
         // common/CursorRefresh.ts. The dock is rebuilt on position/auto-hide
         // changes, so the rebuilt window gets its own controller below.
         ;(barWin as any).gdkmonitor = monitor
+        // Registered as built, not after all three: if Dock/AgentPointer
+        // throws, the teardown above finds windows by gdkmonitor in this
+        // set, and a bar built but unregistered would leak past unplug.
+        windows.add(barWin)
         bindCursorRepaintOnEnter(barWin as any)
         // The Hyalo preview can run the native dock instead (org.veltrix.dock native-preview,
         // read at login by start-shell, which starts it): then this shell draws none.
         const dockWin = nativeDockPreview ? null : Dock(monitor)
+        if (dockWin) { (dockWin as any).gdkmonitor ??= monitor; windows.add(dockWin) }
         if (dockWin) bindCursorRepaintOnEnter(dockWin as any)
         // Fake AI cursor (created UNMAPPED — zero cost until an action plays)
         const pointerWin = AgentPointer(monitor)
-
-        windows.add(barWin);
-        if (dockWin) windows.add(dockWin);
+        ;(pointerWin as any).gdkmonitor ??= monitor
         windows.add(pointerWin as any);
 
         // Dock rebuild on settings or pinned list change
@@ -1345,8 +1363,33 @@ app.start({
         // so rebuild with fresh geometry. (Debounced by scheduleDockRebuild.)
         try { geometryId = monitor.connect("notify::geometry", scheduleDockRebuild) }
         catch (e) { console.error("[UI] monitor geometry watch failed:", e) }
+        uiBuildAttempts.delete(monitor)
 
-      } catch (e) { console.error(`[UI] Error:`, e) }
+      } catch (e) {
+        console.error(`[UI] Error:`, e)
+        // A half-built monitor must not stay registered as built: the
+        // entry would make every later syncMonitors skip it, leaving
+        // that screen bar-less until replug. Tear the partial build
+        // down, drop the entry, and retry bounded — syncMonitors only
+        // runs at boot and on items-changed, so without this timer a
+        // transient throw leaves the screen bar-less; the cap keeps a
+        // deterministic throw from looping.
+        const teardown = uiByMonitor.get(monitor)
+        uiByMonitor.delete(monitor)
+        try { teardown?.() } catch { /* partial build already gone */ }
+        const attempts = (uiBuildAttempts.get(monitor) ?? 0) + 1
+        uiBuildAttempts.set(monitor, attempts)
+        if (attempts <= 3) {
+          GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2000, () => {
+            const mons: any = Gdk.Display.get_default()?.get_monitors()
+            let live = false
+            for (let i = 0; mons && i < mons.get_n_items(); i++)
+              if (mons.get_item(i) === monitor) live = true
+            if (live) createUI(monitor, idx)
+            return GLib.SOURCE_REMOVE
+          })
+        }
+      }
     }
 
     try {

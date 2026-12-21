@@ -17,7 +17,10 @@
 #   5b. the ink: white glyphs over the probe's dark window; the app asks for dark ink
 #      (set_ink) and the brightest pixel of its controls falls below its own window's grey;
 #      asked again, light again;
-#   6. a rule's `controls = ["close"]` gives a new window of the app a 24 px box;
+#   6. a rule's `controls = ["close"]` gives a new window of the app a 24 px box (the rule
+#      goes in the settings-layer FILE and is reloaded: a `settings` patch may not carry
+#      rules — config.rs validate_settings_patch, #6 — and patching one in died silently
+#      under `set -e` in CI #43, six steps ok and no FAIL line);
 #   7. close closes: the probe gets xdg_toplevel.close.
 # The controls: the same probe against a Hyalo without the protocol prints NO_CONTROLS (step 1);
 # against one that shows no minimize (before #724), the first layout is 48 wide (step 1);
@@ -33,7 +36,15 @@ mkdir -p "$log"
 out="$log/probe.log"
 fail() { echo "FAIL: $*"; cat "$out" 2>/dev/null; $MSG windows | jq -c '.ok.windows[] | select(.app_id == "hyalo-window-controls-probe")' 2>/dev/null; exit 1; }
 pids=""
-trap 'kill $pids 2>/dev/null || true; $MSG settings "{\"windows\":null,\"rules\":null}" >/dev/null 2>&1 || true' EXIT
+settings_backup=""
+trap 'kill $pids 2>/dev/null || true
+    if [ -n "$settings_backup" ] && [ -f "$settings_backup" ]; then
+        cp "$settings_backup" "$HYALO_SETTINGS" 2>/dev/null && $MSG reload >/dev/null 2>&1 || true
+    fi
+    $MSG settings "{\"windows\":null}" >/dev/null 2>&1 || true' EXIT
+# A settings patch that Hyalo refuses must say so: bare under `set -e` it exits the check
+# with no FAIL line at all (CI #43).
+patch() { $MSG settings "$1" >/dev/null || fail "Hyalo refused the settings patch $1"; }
 win() { $MSG windows | jq -c '.ok.windows[] | select(.app_id == "hyalo-window-controls-probe")'; }
 # A point in the controls: a fraction of their width, their middle. Three buttons: minimize in
 # the first third, maximize in the second, close in the last.
@@ -73,24 +84,24 @@ echo "click $(at 0.5)" >"$C"; sleep 0.8
 echo "ok    maximize maximizes and restores; the app saw no click"
 
 # 4. The left side, live, and back.
-$MSG settings '{"windows":{"controls":{"side":"left"}}}' >/dev/null
+patch '{"windows":{"controls":{"side":"left"}}}'
 wait_layout 'left 72 24' || fail "the side changed and the app was not told: '$(last_layout)'"
 sleep 0.5
 w=$(win)
 want=$(echo "$w" | jq -r '"\(.x + 12) \(.y + 12)"')
 got=$(echo "$w" | jq -r '.controls[0:2] | map(floor) | join(" ")')
 [ "$got" = "$want" ] || fail "on the left, controls at '$got', placed at '$want'"
-$MSG settings '{"windows":null}' >/dev/null
+patch '{"windows":null}'
 wait_layout 'right 72 24' || fail "back to the right, the app was not told: '$(last_layout)'"
 sleep 0.5
 echo "ok    the side switched live: the app is told, and the controls follow"
 
 # 5. Which buttons: the user's, the app's, what the window can do.
 width() { win | jq -r '.controls[2] | floor'; }
-$MSG settings '{"windows":{"controls":{"buttons":["close"]}}}' >/dev/null
+patch '{"windows":{"controls":{"buttons":["close"]}}}'
 wait_layout 'right 24 24' || fail "the user chose close alone, and the app was told '$(last_layout)'"
 sleep 0.4; [ "$(width)" = 24 ] || fail "the user chose close alone, and the controls are $(width) wide"
-$MSG settings '{"windows":null}' >/dev/null
+patch '{"windows":null}'
 wait_layout 'right 72 24' || fail "the user's buttons back, and the app was told '$(last_layout)'"
 kill -USR1 "$pid"
 wait_layout 'right 24 24' || fail "the app asked for close alone, and was told '$(last_layout)'"
@@ -131,7 +142,7 @@ span() {
 # The GLYPHS' ink, on the plain capsule: the shell's glass under it (on by default) takes the
 # light face under dark glyphs, brighter than the window by design — that face is
 # hyalo-controls-glass-check.py's to check.
-$MSG settings '{"windows":{"controls":{"glass":false}}}' >/dev/null
+patch '{"windows":{"controls":{"glass":false}}}'
 sleep 0.3
 # The pointer on maximize: its glyph at full strength, whether the window has the focus or not.
 echo "move $(at 0.5)" >"$C"; sleep 0.4
@@ -146,18 +157,32 @@ kill -WINCH "$pid"
 sleep 0.6
 set -- $(span)
 [ "$2" -gt 150 ] || fail "light ink again, and the brightest pixel is $2"
-$MSG settings '{"windows":null}' >/dev/null
+patch '{"windows":null}'
 echo "ok    the app sets the controls' ink: white over its dark header, dark when it asks"
 
-# 6. A rule: a new window of the app gets close alone.
-kill $pid 2>/dev/null; sleep 0.4
-$MSG settings '{"rules":{"probe-close-only":{"match":{"app_id":"^hyalo-window-controls-probe$"},"controls":["close"]}}}' >/dev/null
+# 6. A rule: a new window of the app gets close alone. The rule is written to the
+# settings-layer file and reloaded — a `settings` patch carrying rules is refused
+# (config.rs, #6: rules belong in the user's own file), which is what killed CI #43.
+kill $pid 2>/dev/null || true; sleep 0.4
+[ -n "${HYALO_SETTINGS:-}" ] && [ -f "$HYALO_SETTINGS" ] \
+    || fail "HYALO_SETTINGS does not name the settings layer, so the rule cannot be written where rules belong"
+settings_backup="$log/hyalo-settings.bak"
+cp "$HYALO_SETTINGS" "$settings_backup" || fail "the settings layer cannot be backed up"
+cat >>"$HYALO_SETTINGS" <<'TOML'
+
+[rules.probe-close-only]
+match = { app_id = "^hyalo-window-controls-probe$" }
+controls = ["close"]
+TOML
+$MSG reload >/dev/null || fail "Hyalo refused to reload with the probe-close-only rule"
 : >"$out"
 hyalo-window-controls-probe >"$out" 2>&1 &
 pid=$!; pids="$pids $pid"
 wait_line '^PLACED' || fail "the second probe never placed its box"
 wait_layout 'right 24 24' || fail "a rule's controls = [\"close\"], and the app was told '$(last_layout)'"
-$MSG settings '{"rules":null}' >/dev/null
+cp "$settings_backup" "$HYALO_SETTINGS" && $MSG reload >/dev/null \
+    || fail "the settings layer could not be put back after the rule"
+settings_backup=""
 echo "ok    a rule's controls = [\"close\"] gives the app's window close alone"
 
 # 7. Close.

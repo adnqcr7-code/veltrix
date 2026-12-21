@@ -392,11 +392,14 @@ function buildEthernetDetailPage(): Gtk.Widget {
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function NetworkPage(nav?: SettingsNav) {
-    // No NetworkManager at all is a different answer from "no adapter": there is
-    // nothing to watch, so the page says so once instead of switching placeholders.
-    if (!Net.available()) return new Gtk.Label({ label: t("settings.network.error.no-service") })
-
+    // No NetworkManager YET is not a build-time answer either: the daemon can
+    // arrive after this page is built (shell restarted by an update while NM
+    // was mid-upgrade — the 2.3.1 "Wi-Fi disappeared" report), and Settings
+    // caches the page for the window's lifetime. Build always; the banner
+    // below is switched by applyDevices on watchDevices, like the adapters.
     const page = pageBox("network-page")
+    const noService = new Gtk.Label({ label: t("settings.network.error.no-service") })
+    page.append(noService)
 
     // Settings builds every page once and caches it for the window's lifetime, so
     // hardware presence cannot be a build-time check — and it WAS one here until
@@ -605,12 +608,14 @@ export default function NetworkPage(nav?: SettingsNav) {
     // device-added/device-removed, so plugging a USB dongle in with this page
     // open swaps the "no adapter" group for the live one without a shell reload.
     const applyDevices = () => {
-        const hasWired = !!Net.wired()
-        const hasWifi  = !!Net.wifi()
+        const hasService = Net.available()
+        const hasWired = hasService && !!Net.wired()
+        const hasWifi  = hasService && !!Net.wifi()
 
+        noService.visible = !hasService
         ethBox.visible    = hasWired
         wifiBox.visible   = hasWifi
-        noWifiBox.visible = !hasWifi
+        noWifiBox.visible = hasService && !hasWifi
 
         if (hasWired) updateWired()
         if (hasWifi) { updateWifi(); refreshAps() }

@@ -170,6 +170,10 @@ section "Wi-Fi"
 # public issues, and neither is needed to diagnose the radio.
 codeblock sh -c '
 echo "NetworkManager: $(systemctl is-active NetworkManager.service 2>/dev/null || true)"
+# Device state is the fork in every "Wi-Fi is gone" report: unmanaged /
+# unavailable / disconnected each mean a different fix. DEVICE,TYPE,STATE
+# only — the CONNECTION column is the SSID and stays out (see above).
+nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null || echo "nmcli device status: n/a"
 rfkill list wifi 2>/dev/null || echo "rfkill: n/a"
 _found=0
 for d in /sys/class/net/*/wireless; do

@@ -30,8 +30,12 @@ log=${MOTION_LOG:-/tmp/hyalo-motion}
 mkdir -p "$log"
 out="$log/probe.log"
 pid=""
+settings_backup=""
 fail() { echo "FAIL: $*"; cat "$out" 2>/dev/null; exit 1; }
-trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; $MSG settings "{\"animations\":null,\"rules\":{\"motion-check\":null}}" >/dev/null 2>&1 || true; $MSG do workspace 1 >/dev/null 2>&1 || true' EXIT
+# A rule goes in the settings-layer FILE and is reloaded: a `settings` patch may not
+# carry rules (config.rs validate_settings_patch, #6) — patching one in is refused,
+# which killed the window-controls check silently in CI #43.
+trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; if [ -n "$settings_backup" ] && [ -f "$settings_backup" ]; then cp "$settings_backup" "$HYALO_SETTINGS" 2>/dev/null && $MSG reload >/dev/null 2>&1 || true; fi; $MSG settings "{\"animations\":null}" >/dev/null 2>&1 || true; $MSG do workspace 1 >/dev/null 2>&1 || true' EXIT
 # Captures are raw PPMs: a PNG took 4 s to write on CI, longer than these
 # animations (#891).
 probe_pixel() { gjs -m "$here/hyalo-window-look-probe.js" pixel "$@"; }
@@ -123,9 +127,20 @@ near "$now" "$was_mid" 6 && fail "killed, its middle is already what was there (
 sleep 5.6
 echo "ok    killed, it closes the same way; with reduce motion it opened at once"
 
-# 4. A rule takes the animations from it.
-$MSG settings '{"animations":{"close":null,"fade":null,"open":30000},"rules":{"motion-check":{"match":{"app_id":"^hyalo-window-controls-probe$"},"animate":false}}}' >/dev/null \
-    || fail "Hyalo refused a rule with animate = false"
+# 4. A rule takes the animations from it (written to the settings-layer file).
+$MSG settings '{"animations":{"close":null,"fade":null,"open":30000}}' >/dev/null \
+    || fail "Hyalo refused the animations patch"
+[ -n "${HYALO_SETTINGS:-}" ] && [ -f "$HYALO_SETTINGS" ] \
+    || fail "HYALO_SETTINGS does not name the settings layer, so the rule cannot be written where rules belong"
+settings_backup="$log/hyalo-settings.bak"
+cp "$HYALO_SETTINGS" "$settings_backup" || fail "the settings layer cannot be backed up"
+cat >>"$HYALO_SETTINGS" <<'TOML'
+
+[rules.motion-check]
+match = { app_id = "^hyalo-window-controls-probe$" }
+animate = false
+TOML
+$MSG reload >/dev/null || fail "Hyalo refused to reload with the motion-check rule"
 open_probe HYALO_PROBE_TIDY=1
 id=$(echo "$w" | jq -r .id)
 sleep 0.3
@@ -142,7 +157,10 @@ wait "$pid" 2>/dev/null || true; pid=""
 echo "ok    a rule's animate = false: it opens and closes at once"
 
 # 5. Another workspace: the one shown slides out sideways.
-$MSG settings '{"animations":{"open":null,"workspace":120000},"rules":{"motion-check":null}}' >/dev/null \
+cp "$settings_backup" "$HYALO_SETTINGS" && $MSG reload >/dev/null \
+    || fail "the settings layer could not be put back after the rule"
+settings_backup=""
+$MSG settings '{"animations":{"open":null,"workspace":120000}}' >/dev/null \
     || fail "Hyalo refused [animations] workspace (a Hyalo that does not slide workspaces)"
 open_probe HYALO_PROBE_TIDY=1
 sleep 1
