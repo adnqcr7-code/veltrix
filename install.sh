@@ -362,6 +362,9 @@ prune_old_backups() {
         # Only real dirs count toward the two kept; a planted symlink
         # must not push a real backup out of the keep set.
         [ -d "$_old" ] && [ ! -L "$_old" ] || continue
+        # Root-owned only: /var/tmp is world-writable, a planted tree must
+        # neither count toward keep-2 nor be rm -rf'd as root (red-team).
+        [ "$(sudo stat -c %u "$_old" 2>/dev/null)" = "0" ] || continue
         _n=$((_n + 1))
         [ "$_n" -le 2 ] && continue
         if true; then
@@ -385,7 +388,8 @@ recover_incomplete_install() {
     local _b _tree _name
     for _b in $(sudo ls -dt "$VELTRIX_BACKUP_ROOT"/veltrix-backup-* 2>/dev/null || true); do
         [ -d "$_b" ] && [ ! -L "$_b" ] || continue
-        [ -f "$_b/.incomplete" ] || continue
+        [ "$(sudo stat -c %u "$_b" 2>/dev/null)" = "0" ] || continue
+        [ -f "$_b/.incomplete" ] && [ ! -L "$_b/.incomplete" ] || continue
         echo "  [WARN] a previous install did not finish (backup $_b) — restoring the previous desktop trees first."
         for _name in veltrix veltrix-kit; do
             _tree="$_dest_root/$_name"
@@ -615,6 +619,8 @@ SYNC_PACMAN="yes"
 # sorted (LC_ALL=C) and de-duplicated, plus the two dev-only build tools,
 # space-joined; DEPS_LIST_SHA is the sha256 of that string. Sorting means
 # reordering the PKGBUILD arrays does not churn the pins.
+# _hyalo_depends IS folded in (2026-12-21): Hyalo's runtime libs must be
+# in the hash or a soname bump bypasses needs-interactive entirely.
 # _hyalo_makedepends is defined EMPTY here on purpose: makedepends splices
 # it in for makepkg, but a dev install never compiles Hyalo (see the
 # PKGBUILD note), so its expansion must resolve to nothing — deterministically,
@@ -626,10 +632,16 @@ _pkgbuild_array() {
     local -n _arr="$name" 2>/dev/null || return 1
     printf '%s\n' "${_arr[@]}"
 }
-PACMAN_DEPS="$(
-    { _pkgbuild_array depends; _pkgbuild_array makedepends; printf '%s\n' base-devel glib2-devel; } \
-        | sed 's/[<>=].*//' | grep -v '^$' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//'
+_DEPS_RAW="$(
+    { _pkgbuild_array depends; _pkgbuild_array makedepends; _pkgbuild_array _hyalo_depends; printf '%s\n' base-devel glib2-devel; } \
+        | grep -v '^$' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//'
 )"
+# Soname forms ('libfoo.so') are ABI declarations for makepkg/pacman
+# dependency resolution, NOT install targets: fed to `pacman -S` they
+# trigger virtual-provider prompts and explicit-install marking. Their
+# bare packages are already in the list; the raw forms stay in _DEPS_RAW
+# so the hash still covers them.
+PACMAN_DEPS="$(printf '%s' "$_DEPS_RAW" | tr ' ' '\n' | sed 's/[<>=].*//' | grep -v '\.so$' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')"
 # The ONLY names not derived, and both are build tools rather than dependencies:
 # the package's build() runs under makepkg, which supplies `base-devel` on its
 # own, and this script compiles the same C without makepkg — so it has to ask.
@@ -654,7 +666,9 @@ for _dep in $PACMAN_DEPS; do
             exit 1 ;;
     esac
 done
-DEPS_LIST_SHA="$(printf '%s' "$PACMAN_DEPS" | sha256sum | awk '{print $1}')"
+# Hash names AND raw constraints: a version-floor bump (hyprland>=0.56
+# -> 0.57) must force needs-interactive too (red-team 2026-12-21).
+DEPS_LIST_SHA="$(printf '%s|%s' "$PACMAN_DEPS" "$_DEPS_RAW" | sha256sum | awk '{print $1}')"
 # VELTRIX-DEPS-SHA-END
 OLD_VERSION="$(cat /usr/share/veltrix/VERSION 2>/dev/null || echo "?")"
 # `--update-apply` is the second half of `--update`, and both only ever run against
@@ -1333,8 +1347,8 @@ cd "$REPO_DIR/ui/shell"
 npm install --prefer-offline --no-audit --no-fund
 # The kit's sheet first: the shell, greeter and lock load it at runtime, in the
 # same provider as their own (tech-debt #108 phase 2, ui/lib/veltrix-kit/platform/kit-css.ts).
-npx sass --no-charset ../lib/veltrix-kit/styles/kit.scss ../lib/veltrix-kit/kit.css && sed -i '/@charset/d' ../lib/veltrix-kit/kit.css
-npx sass --no-charset style.scss style.css && sed -i '/@charset/d' style.css
+rm -f ../lib/veltrix-kit/kit.css; npx sass --no-charset ../lib/veltrix-kit/styles/kit.scss ../lib/veltrix-kit/kit.css && sed -i '/@charset/d' ../lib/veltrix-kit/kit.css
+rm -f style.css; npx sass --no-charset style.scss style.css && sed -i '/@charset/d' style.css
 # The kit's modules (#108 phase 3): the shell, greeter and lock load them at
 # runtime from /usr/share/veltrix-kit/js instead of carrying a copy each.
 node "$REPO_DIR/scripts/bundle.mjs" kit "$REPO_DIR/ui/lib/veltrix-kit/build/js"
@@ -1356,7 +1370,7 @@ fi
 
 echo "  Building Settings..."
 cd "$REPO_DIR/ui/shell"
-npx sass --no-charset ../settings/style.scss ../settings/style.css
+rm -f ../settings/style.css; npx sass --no-charset ../settings/style.scss ../settings/style.css
 cd "$REPO_DIR/ui/settings"
 mkdir -p build
 "$REPO_DIR/scripts/bundle.sh" app.ts build/veltrix-settings --native-host=veltrix-settings --kit-external=/usr/share/veltrix-kit/js
@@ -1369,7 +1383,7 @@ SASS="$REPO_DIR/ui/shell/node_modules/.bin/sass" \
 echo "  Building greeter..."
 # Use the shell bundle's sass installation for SCSS compilation
 cd "$REPO_DIR/ui/shell"
-npx sass --no-charset ../greeter/style.scss ../greeter/style.css && sed -i '/@charset/d' ../greeter/style.css
+rm -f ../greeter/style.css; npx sass --no-charset ../greeter/style.scss ../greeter/style.css && sed -i '/@charset/d' ../greeter/style.css
 cd "$REPO_DIR/ui/greeter"
 mkdir -p build
 "$REPO_DIR/scripts/bundle.sh" app.ts build/veltrix-greeter --native-host=veltrix-greeter --kit-external=/usr/share/veltrix-kit/js
@@ -2131,12 +2145,42 @@ if [ "$MODE" = "update-apply" ]; then
     fi
     # Reload the running shell so the new bundle takes effect now; greeter and
     # lockscreen pick theirs up on next use. Harmless if the session isn't ours.
-    if run_user systemctl --user is-active --quiet veltrix-rust-shell.service 2>/dev/null; then
-        run_user systemctl --user restart veltrix-rust-shell.service || true
-    elif run_user systemctl --user is-active --quiet veltrix.service 2>/dev/null; then
-        run_user systemctl --user restart veltrix.service || true
-        echo "  Shell reloaded."
-    fi
+    # Restart EVERY shell that is running, not the first found: preferring
+    # the Rust shell left a zombie pre-update TS shell drawing under it
+    # (dead dock setting + cut-off panels, owner-reported 2026-12-21).
+    # Snapshot the active set BEFORE restarting anything: the rust unit
+    # Conflicts= the TS/dock units, so restarting it first makes a lazy
+    # is-active check miss (or revive) the wrong shell. Exactly one shell
+    # owns the session — Hyprland's signature means the TS shell; the
+    # rust shell active without it means Hyalo. The other(s) are zombies
+    # from a previous session/update: stop them, never restart them
+    # (a zombie dock froze dock size at its default, 2026-12-21).
+    _active=""
+    for _unit in veltrix-rust-shell.service veltrix-dock.service veltrix.service; do
+        if run_user systemctl --user is-active --quiet "$_unit" 2>/dev/null; then
+            _active="$_active $_unit"
+        fi
+    done
+    _keep=""
+    case " $_active " in
+        *" veltrix.service "*)
+            if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then _keep=veltrix.service
+            elif [ "${_active#*veltrix-rust-shell.service}" != "$_active" ]; then _keep=veltrix-rust-shell.service
+            else _keep=veltrix.service; fi ;;
+        *" veltrix-rust-shell.service "*) _keep=veltrix-rust-shell.service ;;
+        *" veltrix-dock.service "*) _keep=veltrix-dock.service ;;
+    esac
+    _reloaded=""
+    for _unit in $_active; do
+        if [ "$_unit" = "$_keep" ]; then
+            run_user systemctl --user restart "$_unit" || true
+            _reloaded="$_reloaded $_unit"
+        else
+            run_user systemctl --user stop "$_unit" || true
+            echo "  Stopped leftover shell unit: $_unit"
+        fi
+    done
+    [ -n "$_reloaded" ] && echo "  Shell reloaded:$_reloaded"
 else
     echo "  ✓ Dev install complete"
     # Failed extra apps are NOT buried under a green "complete" (F8):

@@ -44,7 +44,7 @@ phase_deps() {
         base-devel git rust clang hyprland \
         libinput seatd libdisplay-info libxkbcommon mesa systemd dbus \
         gobject-introspection glib2-devel esbuild \
-        gtk3 gtk4 gtk-layer-shell gtk4-layer-shell libpeas-2 pam \
+        gtk4 gtk4-layer-shell gtk3 pam \
         libpulse networkmanager libnma-gtk4 bluez-libs upower libnotify \
         pipewire wireplumber libwireplumber \
         nodejs npm gjs python python-gobject at-spi2-core \
@@ -238,6 +238,11 @@ phase_package() {
         fi
         pkgfiles+=("$f")
     done
+    # Soname gate: every shipped binary's DT_NEEDED must be declared, in
+    # soname form, or a library soname bump breaks the installed binary in
+    # the loader (libdisplay-info.so.3, 2026-12-20). All four packages,
+    # installer included, before anything is installed.
+    node "$REPO/scripts/ci/soname-deps-check.mjs" "$b"/*.pkg.tar
     pacman -U --noconfirm "${pkgfiles[@]}"
     python "$REPO/scripts/ci/native-host-check.py" "$REPO/build/veltrix-host"
     log "package OK ($(pacman -Q veltrix veltrix-kit veltrix-hyalo | tr '\n' ' '))"

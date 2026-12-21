@@ -164,6 +164,7 @@ def paths():
         "curl": _env("VELTRIX_ANON_CURL", "curl"),
         "dig": _env("VELTRIX_ANON_DIG", "dig"),
         "pacman": _env("VELTRIX_ANON_PACMAN", "pacman"),
+        "conntrack": _env("VELTRIX_ANON_CONNTRACK", "conntrack"),
         "check_url": _env("VELTRIX_ANON_CHECK_URL", CHECK_URL),
         "dns_test_host": _env("VELTRIX_ANON_DNS_TEST_HOST", DNS_TEST_HOST),
     }
@@ -235,9 +236,9 @@ def generate_ruleset(uid):
     return """table inet %(table)s {
     chain output {
         type filter hook output priority 0; policy drop;
-        ct state established,related accept
         oifname "lo" accept
         meta nfproto ipv6 drop
+        ct state established,related accept
         meta skuid %(uid)d accept
         ip daddr 127.0.0.1 tcp dport %(transport)d accept
         udp dport %(dns)d ip daddr 127.0.0.1 accept
@@ -246,11 +247,15 @@ def generate_ruleset(uid):
     chain nat-output {
         type nat hook output priority -100; policy accept;
         meta skuid %(uid)d return
+        udp dport 53 ip daddr 127.0.0.1 redirect to :%(dns)d
         oifname "lo" return
         ip daddr 127.0.0.0/8 return
         meta nfproto ipv6 return
         meta l4proto tcp redirect to :%(transport)d
         udp dport 53 redirect to :%(dns)d
+    }
+    chain forward {
+        type filter hook forward priority 0; policy drop;
     }
     chain input {
         type filter hook input priority 0; policy drop;
@@ -284,6 +289,7 @@ REQUIRED_CHAIN_POLICIES = [
     ("output", "drop"),      # the kill-switch itself
     ("input", "drop"),       # not reachable from the LAN while anonymous
     ("nat-output", "accept"),
+    ("forward", "drop"),     # forwarded traffic (VM/hotspot) must not bypass
 ]
 FORBIDDEN_RULES = [
     "policy accept;",                  # an accept-by-default chain
@@ -797,7 +803,51 @@ def _stop_tor():
 
 
 def _reload_tor():
-    _systemctl("reload", "tor.service")
+    rc, _, err = _systemctl("reload", "tor.service")
+    if rc != 0:
+        return "systemctl reload tor failed: %s" % err.strip()
+    return None
+
+
+def _tor_ports_listening(timeout_s=None):
+    if timeout_s is None:
+        timeout_s = 15
+        if _test_mode():
+            timeout_s = float(os.environ.get("VELTRIX_ANON_PORT_WAIT", "15"))
+    port = TOR_TRANSPORT_PORT
+    if _test_mode() and os.environ.get("VELTRIX_ANON_TRANSPORT_PORT"):
+        port = int(os.environ["VELTRIX_ANON_TRANSPORT_PORT"])
+    """Wait until TransPort accepts on loopback. A Tor that never
+    re-read the drop-in leaves nft redirecting into a dead port: every
+    connection blackholes while `on` reports success. DNSPort is UDP
+    and cannot be probed this way; TransPort listening proves the
+    drop-in was read, which is the failure this guards."""
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port),
+                                          timeout=2):
+                return None
+        except OSError:
+            time.sleep(1)
+    return ("Tor TransPort %d is not listening — the drop-in was not "
+            "applied; refusing to redirect into a dead port" % port)
+
+
+def _flush_conntrack():
+    """Kill pre-existing flows. Fail-closed: established/related accept
+    + NAT first-packet-only means a flow open before Tor mode egresses
+    direct for its whole life if the table is not flushed — silently
+    skipping (conntrack-tools absent) kept exactly that leak."""
+    try:
+        rc, _, err = _run([paths()["conntrack"], "-F"], timeout=10)
+    except (FileNotFoundError, OSError):
+        return ("conntrack-tools is not installed, so pre-existing "
+                "connections cannot be forced through Tor; install "
+                "'conntrack-tools' and retry")
+    if rc != 0:
+        return "conntrack -F failed: %s" % err.strip()
+    return None
 
 
 def cmd_on():
@@ -850,11 +900,18 @@ def cmd_on():
             err = _start_tor()
             if err is None:
                 done["tor_started"] = True
+        else:
+            # Pre-running Tor never re-read the drop-in: TransPort/DNSPort
+            # stayed closed and nft redirected into dead ports.
+            err = _reload_tor()
+        if err is None:
+            err = _tor_ports_listening()
         if err is None:
             err = _apply_nft(ruleset)
             if err is None:
                 done["nft"] = True
-                if not _rules_loaded():
+                err = _flush_conntrack()
+                if err is None and not _rules_loaded():
                     err = "nft table applied but verification failed " \
                           "(table not listed back)"
         if err is None:
@@ -948,10 +1005,16 @@ def cmd_apply():
               file=sys.stderr)
         return EXIT_FAIL
     err = _write_torrc(p)
-    if err is None and not tor_active():
-        err = _start_tor()
+    if err is None:
+        # Already-active Tor must re-read the drop-in too (boot restore
+        # skipped this: dead-port blackhole reporting success).
+        err = _reload_tor() if tor_active() else _start_tor()
+    if err is None:
+        err = _tor_ports_listening()
     if err is None:
         err = _apply_nft(ruleset)
+    if err is None:
+        err = _flush_conntrack()
     if err is None and not _resolv_points_at_tor(p):
         err = _set_resolv_tor(p)
     if err is None and not _mac_is_randomized(p):

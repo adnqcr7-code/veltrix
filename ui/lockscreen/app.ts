@@ -1,8 +1,11 @@
 import app from "../lib/veltrix-kit/platform/host"
 import Gdk from "gi://Gdk?version=4.0"
 import GLib from "gi://GLib"
-// @ts-ignore
-import Gtk4SessionLock from "gi://Gtk4SessionLock"
+import { exit } from "system"
+// Gtk4SessionLock is loaded DYNAMICALLY inside lockMain's try (2026-12-21
+// red-team): as a static import, a missing/renamed typelib killed the
+// process during module evaluation — before the OVERLAY fallback existed —
+// and the watchdog then restored keybinds on an exposed session. Fail-open.
 import { Lock, LockOverlay } from "./widget/Lock"
 import { getLocale } from "./lib/i18n"
 import { applyLocaleDirection } from "../lib/rtl"
@@ -32,12 +35,14 @@ const cssPath = GLib.file_test("/usr/share/veltrix/ui/greeter/style.css", GLib.F
  * (hotplug) is covered when it arrives, not at the next lock.
  *
  * ⚠️ And this process does not EXIT its way out of a failed cover.
- * Exiting 0 is the unlock path; exiting non-zero makes bin/veltrix-lock's
- * watchdog relaunch five times and then restore keybinds and the shell —
- * either way the session ends up exposed, just later. Staying alive with
- * the covers it has, retrying the ones it lacks, keeps the launcher
- * waiting (keybinds off, bar hidden, flock held) and the covered
- * monitors covered. The only exit is authentication (Lock.ts).
+ * Exiting 0 is the unlock path. Staying alive with the covers it has,
+ * retrying the ones it lacks, keeps the launcher waiting (keybinds off,
+ * bar hidden, flock held) and the covered monitors covered. The only
+ * clean exit is authentication (Lock.ts). A throw BEFORE any cover
+ * exists is different: runLockMain exits non-zero and bin/veltrix-lock's
+ * watchdog relaunches forever (fail-closed, keybinds stay off) — an
+ * unhandled rejection would instead leave a live, uncovered process
+ * the watchdog never relaunches.
  */
 let fallbackStarted = false
 function startFallback(display: Gdk.Display) {
@@ -141,10 +146,17 @@ app.start({
   logDomain: "veltrix-lock",
   css: withKitSheet(cssPath),
 
-  main() { lockMain() },
+  main() { runLockMain() },
 })
 
-function lockMain() {
+function runLockMain() {
+  lockMain().catch((e) => {
+    console.error("[Lock] lockMain failed before cover — exiting for watchdog relaunch:", e)
+    exit(1)
+  })
+}
+
+async function lockMain() {
   // First: the process-wide text direction, from the session language
   // (LANG) the lockscreen resolved at module load. See ui/lib/rtl.ts.
   applyLocaleDirection(getLocale())
@@ -164,7 +176,7 @@ function lockMain() {
       if (Gdk.Display.get_default()) {
         // Re-enter main() with a display. Everything above this point
         // is idempotent setup; everything below needs the display.
-        lockMain()
+        runLockMain()
         return GLib.SOURCE_REMOVE
       }
       if (++waits % 30 === 0) console.error(`[Lock] Still no display after ${waits}s`)
@@ -186,6 +198,8 @@ function lockMain() {
   })
 
   try {
+    // @ts-ignore — dynamic gi:// load, see header note
+    const Gtk4SessionLock = (await import("gi://Gtk4SessionLock?version=1.0")).default
     const supported = Gtk4SessionLock.is_supported()
     console.log(`[Lock] ext-session-lock-v1 supported: ${supported}`)
 
@@ -251,7 +265,12 @@ function lockMain() {
 
     lockInst.connect("failed", () => {
       console.error("[Lock] Session lock failed — falling back to overlay")
-      startFallback(display)
+      try {
+        startFallback(display)
+      } catch (e) {
+        console.error("[Lock] Fallback failed — exiting for watchdog relaunch:", e)
+        exit(1)
+      }
     })
 
     lockInst.lock()

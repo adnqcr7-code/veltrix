@@ -1240,6 +1240,7 @@ app.start({
       let rebuildTimer: number | null = null
       let offDockSettings: (() => void) | null = null
       let geometryId = 0
+      let scaleId = 0
       // Registered before building, so a throw mid-build still leaves a
       // teardown that removes whatever did get built.
       uiByMonitor.set(monitor, () => {
@@ -1248,6 +1249,7 @@ app.start({
         if (rebuildTimer) { GLib.source_remove(rebuildTimer); rebuildTimer = null }
         offDockSettings?.()
         if (geometryId) { try { monitor.disconnect(geometryId) } catch { /* gone */ } }
+        if (scaleId) { try { monitor.disconnect(scaleId) } catch { /* gone */ } }
         // A panel open on the monitor that just left closes with it: its
         // bar is about to be disposed, grab and all, and leaving the state
         // open would strand it on a screen that is not there. Panels on
@@ -1361,7 +1363,7 @@ app.start({
         // them stale and the dock's centering + input-region math breaks ("goes
         // crazy"). The monitor's logical geometry changes on any scale/mode change,
         // so rebuild with fresh geometry. (Debounced by scheduleDockRebuild.)
-        try { geometryId = monitor.connect("notify::geometry", scheduleDockRebuild) }
+        try { geometryId = monitor.connect("notify::geometry", scheduleDockRebuild); scaleId = monitor.connect("notify::scale-factor", scheduleDockRebuild) }
         catch (e) { console.error("[UI] monitor geometry watch failed:", e) }
         uiBuildAttempts.delete(monitor)
 

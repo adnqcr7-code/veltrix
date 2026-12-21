@@ -70,12 +70,11 @@ while true; do
     fi
     [ "$code" -eq 0 ] && break
     attempts=$((attempts + 1))
-    if [ "$attempts" -ge 5 ]; then
-        echo "[$(date '+%H:%M:%S')] veltrix-lock: bundle crashed $attempts times (last exit $code) — giving up" | tee -a "$LOG"
-        break
-    fi
-    echo "[$(date '+%H:%M:%S')] veltrix-lock: bundle exited $code — relaunching ($attempts/5)" >> "$LOG"
-    sleep 1
+    # FAIL-CLOSED (2026-12-21 red-team): never give up and restore keybinds
+    # on an exposed session. Keep relaunching with capped backoff; only a
+    # clean exit (successful auth) leaves this loop.
+    echo "[$(date '+%H:%M:%S')] veltrix-lock: bundle exited $code — relaunching (attempt $attempts, fail-closed)" | tee -a "$LOG"
+    if [ "$attempts" -lt 5 ]; then sleep 1; else sleep 5; fi
 done
 
 # Restore everything after unlock

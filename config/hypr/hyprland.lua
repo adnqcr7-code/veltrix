@@ -87,6 +87,18 @@ end
 -- ── Monitor ───────────────────────────────────────────────────────────────────
 -- Per-monitor overrides live in veltrix-monitor.lua (sourced at the bottom).
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
+-- Internal laptop panels: scale 1, not Hyprland auto. Auto uses a ~96-DPI
+-- reference, so a 14" 1080p panel (157 DPI) lands at 1.5 / 1280x720 logical
+-- and the desktop "doesn't fit" (owner-reported 2026-12-21; Hyalo fixed this
+-- with a 140-DPI internal reference in 2.3.2, but the default session is
+-- Hyprland and never got it). A saved Settings scale in veltrix-monitor.lua
+-- is sourced after this file and still wins; HiDPI laptop owners set theirs
+-- there once.
+hl.monitor({ output = "eDP-1", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "eDP-2", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "eDP-3", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "LVDS-1", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "DSI-1", mode = "preferred", position = "auto", scale = 1 })
 -- Virtual machines (QEMU/KVM/VirtualBox): DRM advertises 640x480@144Hz, which
 -- Hyprland's "preferred" algorithm chooses because of the high refresh rate.
 -- Default virtual displays to 1920x1080@60 unless overridden by veltrix-monitor.lua.

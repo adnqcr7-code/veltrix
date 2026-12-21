@@ -55,7 +55,7 @@ pkgname=(veltrix veltrix-kit veltrix-installer veltrix-hyalo)
 # v1.0 archive. No epoch: 2.2 is newer than every pkgver ever shipped, so
 # pacman needs no epoch to see the upgrade; add epoch=1 only if the version
 # scheme ever resets to a lower number than a shipped pkgver.
-pkgver=2.3.2
+pkgver=2.3.3
 pkgrel=1
 # The kit's API version (tech-debt #108) — NOT the release's. It must equal
 # ui/lib/veltrix-kit/package.json's "version": package_veltrix-kit() refuses to
@@ -92,7 +92,8 @@ depends=(
   # for Wi-Fi only.)
   gnome-keyring libsecret
   # GTK/GJS runtime
-  gjs gtk3 gtk4 gtk-layer-shell gtk4-layer-shell libpeas-2 wayland
+  gjs gtk4 gtk4-layer-shell wayland glib2 cairo pango harfbuzz gdk-pixbuf2 graphene vulkan-icd-loader
+  'libgtk-4.so' 'libcairo.so' 'libcairo-gobject.so' 'libpango-1.0.so' 'libpangocairo-1.0.so' 'libharfbuzz.so' 'libgdk_pixbuf-2.0.so' 'libgraphene-1.0.so' 'libvulkan.so' 'libglib-2.0.so' 'libgobject-2.0.so' 'libgio-2.0.so' 'libgjs.so' 'libwayland-client.so' 'libxkbcommon.so'
   # Native projection selector: keyboard mapping, required font discovery and
   # the native image decoder linked by the Settings crate.
   libxkbcommon fontconfig dav1d
@@ -117,6 +118,11 @@ depends=(
   # `iw` is what veltrix-doctor's Wi-Fi section reads power-save/link/regdomain
   # with; nothing else pulls it in, so without this the section is all n/a.
   iw
+  # `conntrack` — veltrix-anonymity flushes the conntrack table when Tor
+  # mode turns on, or pre-existing flows keep egressing direct past the
+  # kill-switch (established accept + NAT first-packet-only). Declared:
+  # tor/nftables do not pull conntrack-tools in.
+  conntrack-tools
   # (no `cups`: nothing in the desktop talks to it — printing is system policy
   # and lives in veltrix-system, which also enables cups.socket)
   # `libwireplumber` is the same shape as `upower` above: it owns
@@ -134,7 +140,7 @@ depends=(
   # The screen shared in a call, in the Veltrix session (Hyalo): config/portal/veltrix-portals.conf.
   xdg-desktop-portal-wlr
   # tools the shell/keybinds shell out to
-  brightnessctl ddcutil pamixer playerctl jq curl slurp grim wf-recorder
+  brightnessctl ddcutil playerctl jq curl slurp grim wf-recorder
   # VAAPI drivers for wf-recorder's hardware path: RecordingConfig defaults to
   # h264_vaapi whenever /dev/dri/renderD128 exists, and without a libva driver
   # the encoder fails to initialise — every recording then fails with no file.
@@ -142,7 +148,7 @@ depends=(
   # render node alone does not mean VAAPI works.
   intel-media-driver libva-mesa-driver
   wl-clipboard cliphist wtype at-spi2-core python-gobject libnotify
-  xdg-utils gsettings-desktop-schemas lz4 mesa pam
+  xdg-utils gsettings-desktop-schemas mesa pam ffmpeg python 'libpam.so' 'libdav1d.so' 'libpipewire-0.3.so'
   # `awww` (animated-wallpaper daemon, swww fork) is AUR-only, NOT in Arch
   # extra: the session's wallpaper engine — hyprland.lua, hyprland-greeter.lua,
   # WallpaperManager.ts and veltrix-portal all shell out to `awww`/`awww-daemon`
@@ -267,6 +273,21 @@ depends=(
 _hyalo_makedepends=(
   libinput seatd libdisplay-info libxkbcommon mesa systemd-libs pango cairo
 )
+# Hyalo's RUNTIME deps as their own top-level array, spliced into
+# package_veltrix-hyalo() below. Top-level so install.sh's canonical deps
+# block can fold them into PACMAN_DEPS + the updater hash: when they lived
+# only inside package_veltrix-hyalo(), the updater was blind to them and a
+# soname bump (libdisplay-info 0.3->0.4, 2026-12-20) broke the installed
+# binary with no needs-interactive detour. Soname forms ('libfoo.so') make
+# makepkg stamp the ABI version into .PKGINFO, so pacman holds a breaking
+# library upgrade until a rebuild exists instead of breaking at exec.
+_hyalo_depends=(
+  uwsm libinput seatd libdisplay-info libxkbcommon mesa systemd-libs awww
+  pango cairo xorg-xwayland libdrm glib2 libglvnd wayland fontconfig
+  'libdisplay-info.so' 'libdrm.so' 'libinput.so' 'libseat.so' 'libudev.so'
+  'libgbm.so' 'libpango-1.0.so' 'libpangocairo-1.0.so' 'libcairo.so'
+  'libglib-2.0.so' 'libgobject-2.0.so' 'libgio-2.0.so' 'libxkbcommon.so'
+)
 # `clang`, not just `clang-libs`: libspa-sys's bindgen finds the compiler's builtin headers
 # (stdbool.h) by asking the clang BINARY; with only libclang it fails in sessiond's build.
 # The Hyalo smoke job installs clang itself, which is why CI never saw it.
@@ -327,9 +348,9 @@ build() {
   # The kit's sheet, loaded at runtime by the shell, greeter and lock in the same
   # provider as their own (tech-debt #108 phase 2). The installer still compiles
   # its own copy in until the ISO is published.
-  npx sass --no-charset ../lib/veltrix-kit/styles/kit.scss ../lib/veltrix-kit/kit.css
+  rm -f ../lib/veltrix-kit/kit.css; npx sass --no-charset ../lib/veltrix-kit/styles/kit.scss ../lib/veltrix-kit/kit.css
   sed -i '/@charset/d' ../lib/veltrix-kit/kit.css
-  npx sass --no-charset style.scss style.css
+  rm -f style.css; npx sass --no-charset style.scss style.css
   sed -i '/@charset/d' style.css
   # The kit's modules (#108 phase 3): shell, greeter and lock import them at
   # runtime from /usr/share/veltrix-kit/js. The installer does NOT (below).
@@ -338,7 +359,7 @@ build() {
   ../../scripts/bundle.sh app.ts build/veltrix --native-host=veltrix-shell --kit-external=/usr/share/veltrix-kit/js
 
   # Settings is a separate application, sharing the kit at runtime.
-  npx sass --no-charset ../settings/style.scss ../settings/style.css
+  rm -f ../settings/style.css; npx sass --no-charset ../settings/style.scss ../settings/style.css
   sed -i '/@charset/d' ../settings/style.css
   ( cd ../settings; mkdir -p build; ../../scripts/bundle.sh app.ts build/veltrix-settings --native-host=veltrix-settings --kit-external=/usr/share/veltrix-kit/js )
   # What the native Settings reads besides Config1 (toolkit/PHASE1.md D4): its pages, strings
@@ -349,13 +370,13 @@ build() {
     node --experimental-strip-types ../../scripts/export-tokens.mjs ../../build/settings-data
 
   # Greeter (reuses the shell's sass install; no npm tree of its own)
-  npx sass --no-charset ../greeter/style.scss ../greeter/style.css
+  rm -f ../greeter/style.css; npx sass --no-charset ../greeter/style.scss ../greeter/style.css
   sed -i '/@charset/d' ../greeter/style.css
 
   # Installer — same arrangement, its own sheet. Built on every build: makepkg
   # runs every package_*() (pacman 7 has no `--pkg`), and install.sh picks the
   # packages it installs by name; it costs one sass call and one esbuild.
-  npx sass --no-charset ../installer/style.scss ../installer/style.css
+  rm -f ../installer/style.css; npx sass --no-charset ../installer/style.scss ../installer/style.css
   sed -i '/@charset/d' ../installer/style.css
   cd ../greeter
   mkdir -p build
@@ -749,7 +770,10 @@ package_veltrix-kit() {
 # is a bundle of the desktop's toolkit. See nidara-iso/INSTALLER.md.
 package_veltrix-installer() {
   pkgdesc="Veltrix's graphical installer (live medium only)"
-  depends=(veltrix archinstall)
+  # gjs/glib2 + sonames: the installer's native host links them directly;
+  # the soname gate checks this package standalone (veltrix is not installed
+  # yet when it runs, so closure-through-veltrix proves nothing).
+  depends=(veltrix archinstall gjs glib2 'libgjs.so' 'libglib-2.0.so' 'libgobject-2.0.so' 'libgio-2.0.so')
   # VELTRIX fork (Phase 0): migrates a stock Nidara install the same way
   # package_veltrix() does (see its note there).
   provides=(nidara-installer)
@@ -792,8 +816,7 @@ package_veltrix-hyalo() {
   # and most games — with Hyalo as their window manager (xwayland.rs, #683).
   # `awww` here is the same AUR-only dep as in depends=() above (see its note
   # there) — it is not in Arch extra.
-  depends=("veltrix=$pkgver-$pkgrel" uwsm libinput seatd libdisplay-info libxkbcommon mesa
-           systemd-libs awww pango cairo xorg-xwayland)
+  depends=("veltrix=$pkgver-$pkgrel" "${_hyalo_depends[@]}")
 
   cd "$srcdir/veltrix-$pkgver"
   install -Dm755 hyalo/target/release/veltrix-hyalo "$pkgdir/usr/bin/veltrix-hyalo"

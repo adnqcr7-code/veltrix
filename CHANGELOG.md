@@ -14,6 +14,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.3] — 2026-12-21
+
+### Fixed
+
+- **Laptop screen fits in the default session too.** 2.3.2's scale fix was
+  Hyalo-only; the Hyprland session still auto-scaled a 14" 1080p panel to
+  1.5. Internal panels (eDP) now default to scale 1; a saved Settings scale
+  still wins.
+- **A library soname bump can no longer silently break Hyalo.**
+  libdisplay-info 0.3->0.4 removed .so.3 under the installed binary, whose
+  depends named the bare package. Directly-linked libraries are now
+  declared in soname form (makepkg stamps the ABI, pacman holds breaking
+  upgrades), Hyalo's runtime deps live in a top-level array the updater
+  hash covers (a dep change now forces the interactive path), unused deps
+  dropped (pamixer, lz4, gtk-layer-shell, libpeas-2), missing ones declared
+  (ffmpeg, python, glib2/cairo/pango stack), and CI gains a soname gate:
+  every shipped binary's DT_NEEDED must be declared, in soname form.
+- **Hyalo session failure is visible** instead of a silent bounce to the
+  greeter, with the loader error logged.
+- **Dock rebuilds on scale-factor changes**, not only geometry changes.
+- **Lock screen fails closed.** A missing Gtk4SessionLock typelib no longer
+  kills the lock process before its overlay fallback exists (which restored
+  keybinds on an exposed session); the watchdog relaunches forever instead
+  of giving up, and a pre-cover throw exits into that watchdog.
+- **Tor mode cannot silently leak.** Turning it on flushes pre-existing
+  connections (conntrack-tools now declared; failure rolls back instead of
+  leaving old flows direct), reloads an already-running Tor so it reads the
+  drop-in, and verifies TransPort is listening before redirecting into it.
+- **Computer-use consent tightened:** external callers need both
+  allow-computer-use and allow-control, and spawn/power/outputs/app-launch/
+  night-light are never grantable externally; one-letter app filters no
+  longer match arbitrary windows.
+
+### Added
+
+- **Master-stack tiling layout** (`[layout] tiling = "master"`): master
+  takes half by default (exact half/half for two apps), stack shares the
+  rest; own implementation, unit-tested.
+- **Frame-time percentiles** (p50/p95/p99) in Hyalo stats — the smoothness
+  numbers avg/max hid.
+
 ## [2.3.2] — 2026-12-21
 
 ### Fixed

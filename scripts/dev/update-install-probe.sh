@@ -16,7 +16,13 @@ trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 
-sudo() { "$@"; }
+# Fixture backups are runner-owned; install.sh only touches root-owned
+# ones (red-team). Fake the ownership stat so the probe exercises the
+# real prune/recover paths unprivileged (CI runs it without sudo).
+sudo() {
+    if [ "${1:-}" = stat ]; then echo 0; return 0; fi
+    "$@"
+}
 export VELTRIX_BACKUP_ROOT="$T/backups"
 mkdir -p "$VELTRIX_BACKUP_ROOT"
 # Extract the real function block from install.sh.

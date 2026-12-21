@@ -181,7 +181,10 @@ export const nameTokens = (s: string): string[] => (s || "")
 export function sameApp(a: string, b: string): boolean {
     const la = (a || "").toLowerCase(), lb = (b || "").toLowerCase()
     if (!la || !lb) return false
-    if (la === lb || la.includes(lb) || lb.includes(la)) return true
+    if (la === lb) return true
+    // Substring only with a meaningful needle: "e" must not match Firefox
+    // (red-team 2026-12-21 — one-letter filters defeated the focus gate).
+    if (Math.min(la.length, lb.length) >= 4 && (la.includes(lb) || lb.includes(la))) return true
     const ta = nameTokens(a), tb = nameTokens(b)
     if (ta.length && tb.length) {
         const [small, big] = ta.length <= tb.length ? [ta, tb] : [tb, ta]
@@ -190,7 +193,7 @@ export function sameApp(a: string, b: string): boolean {
     }
     const bare = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "")
     const x = bare(a), y = bare(b)
-    return x.length > 2 && y.length > 2 && (x.includes(y) || y.includes(x))
+    return x.length > 3 && y.length > 3 && (x.includes(y) || y.includes(x))
 }
 
 /**

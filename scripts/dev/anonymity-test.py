@@ -16,6 +16,7 @@ to do — not on what it claims in its own state file.
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -82,6 +83,12 @@ CURL_STUB = """#!/bin/bash
 printf '%s\\n' "$FAKE_CURL_JSON"
 """
 
+CONNTRACK_STUB = """#!/bin/bash
+echo "conntrack $@" >> "$FAKE_STATE/conntrack.log"
+[ -n "$FAKE_CONNTRACK_FAIL" ] && exit 1
+exit 0
+"""
+
 DIG_STUB = """#!/bin/bash
 # Fake dig: prints one answer line, like a successful Tor DNS lookup.
 printf '93.184.216.34\\n'
@@ -107,6 +114,7 @@ class AnonymityTest(unittest.TestCase):
                            ("nft", NFT_STUB),
                            ("nmcli", NMCLI_STUB),
                            ("curl", CURL_STUB),
+                           ("conntrack", CONNTRACK_STUB),
                            ("dig", DIG_STUB)):
             path = os.path.join(self.bindir, name)
             with open(path, "w", encoding="utf-8") as f:
@@ -117,6 +125,12 @@ class AnonymityTest(unittest.TestCase):
         with open(tor, "w", encoding="utf-8") as f:
             f.write("#!/bin/bash\nexit 0\n")
         os.chmod(tor, 0o755)
+        # A real listener standing in for Tor's TransPort: `on` verifies
+        # it accepts before redirecting traffic into it.
+        self.transport = socket.socket()
+        self.transport.bind(("127.0.0.1", 0))
+        self.transport.listen(5)
+        self.addCleanup(self.transport.close)
         self.env = dict(os.environ)
         self.env.update({
             "VELTRIX_ANON_TEST_MODE": "1",
@@ -136,6 +150,10 @@ class AnonymityTest(unittest.TestCase):
             "VELTRIX_ANON_CURL": os.path.join(self.bindir, "curl"),
             "VELTRIX_ANON_DIG": os.path.join(self.bindir, "dig"),
             "VELTRIX_ANON_PACMAN": os.path.join(self.bindir, "pacman"),
+            "VELTRIX_ANON_CONNTRACK": os.path.join(self.bindir, "conntrack"),
+            "VELTRIX_ANON_TRANSPORT_PORT": str(
+                self.transport.getsockname()[1]),
+            "VELTRIX_ANON_PORT_WAIT": "2",
             "FAKE_STATE": self.state,
             "FAKE_CURL_JSON": '{"IsTor": true, "IP": "1.2.3.4"}',
         })
@@ -383,6 +401,24 @@ class AnonymityTest(unittest.TestCase):
         self.assertFalse(data["tor"])
         self.assertEqual(data["exit_ip"], "9.9.9.9")
 
+
+    def test_on_fails_closed_when_conntrack_flush_fails(self):
+        self.env["FAKE_CONNTRACK_FAIL"] = "1"
+        proc = self.run_cli("on")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("conntrack", proc.stderr)
+
+    def test_on_fails_closed_when_transport_dead(self):
+        # Point at a port nothing listens on (the transport listener's
+        # neighbour is not guaranteed free, so bind+close one).
+        dead = socket.socket()
+        dead.bind(("127.0.0.1", 0))
+        port = dead.getsockname()[1]
+        dead.close()
+        self.env["VELTRIX_ANON_TRANSPORT_PORT"] = str(port)
+        proc = self.run_cli("on")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not listening", proc.stderr)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -9,14 +9,12 @@
     "prebuild": "node ../../scripts/gen-widget-index.mjs",
     "build": "mkdir -p build && sass --no-charset ../lib/veltrix-kit/styles/kit.scss ../lib/veltrix-kit/kit.css && sed -i '/@charset/d' ../lib/veltrix-kit/kit.css && sass --no-charset style.scss style.css && sed -i '/@charset/d' style.css && node ../../scripts/bundle.mjs kit ../lib/veltrix-kit/build/js && ../../lib/veltrix-host/build.sh && ../../scripts/bundle.sh app.ts build/veltrix --native-host=veltrix-shell --kit-external=/usr/share/veltrix-kit/js"
   },
-  "dependencies": {
-    "sass": "^1.97.3"
-  },
   "prettier": {
     "semi": false,
     "tabWidth": 2
   },
   "devDependencies": {
-    "lucide-static": "1.46.0"
+    "lucide-static": "1.46.0",
+    "sass": "^1.97.3"
   }
 }

@@ -556,7 +556,10 @@ const nameTokens = (s) => (s || "")
 function sameApp(a, b) {
     const la = (a || "").toLowerCase(), lb = (b || "").toLowerCase()
     if (!la || !lb) return false
-    if (la === lb || la.includes(lb) || lb.includes(la)) return true
+    if (la === lb) return true
+    // Substring only with a meaningful needle: "e" must not match Firefox
+    // (red-team 2026-12-21 — one-letter filters defeated the focus gate).
+    if (Math.min(la.length, lb.length) >= 4 && (la.includes(lb) || lb.includes(la))) return true
     // Tokenize the ORIGINAL strings, never the lowercased ones: the word breaks of
     // "WidgetFactory" live in its capitals, and lowercasing first is exactly the
     // bug this function exists to kill (it fused "widgetfactory" into one token).
@@ -568,10 +571,10 @@ function sameApp(a, b) {
     }
     // Last resort for a side that reaches us already lowercased — Hyprland's class
     // does — where the camelCase seams are gone for good: drop digits and
-    // separators and compare bare letters. >2 chars so noise cannot match.
+    // separators and compare bare letters. >3 chars, same floor as the substring rule above.
     const bare = (s) => s.toLowerCase().replace(/[^a-z]/g, "")
     const x = bare(a), y = bare(b)
-    return x.length > 2 && y.length > 2 && (x.includes(y) || y.includes(x))
+    return x.length > 3 && y.length > 3 && (x.includes(y) || y.includes(x))
 }
 
 // ── protected identities: Veltrix's own shell/Settings are NEVER a

@@ -1765,9 +1765,10 @@ headers, the title centred. `render/title_bar.rs`.
 ## The window manager
 
 Hyalo is **dual** (owner, 2026-10-01): each workspace is floating or tiling, floating by
-default, exactly as `WorkspaceModes` (#513) made it on Hyprland. **No tab groups, and dwindle is
-the only tiling layout** — groups and `master` existed because Hyprland had them; the owner
-dropped groups and kept the door open for more layouts. That door is `wm/layout/`: a `Layout`
+default, exactly as `WorkspaceModes` (#513) made it on Hyprland. **No tab groups. Dwindle is the default tiling layout; master-stack
+(`tiling = "master"`, own implementation, mfact 0.5 = exact half/half) joined
+2026-12-21** — groups existed because Hyprland had them; the owner dropped
+groups and kept the door open for more layouts. That door is `wm/layout/`: a `Layout`
 trait that only knows window ids and rectangles, so a new layout is a file plus a line in
 `layout::new`, tested on its own. A new layout never touches the window manager.
 

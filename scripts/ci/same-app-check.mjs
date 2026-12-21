@@ -49,11 +49,11 @@ function extractSameApp(filePath) {
     }
 
     // Find the end of function sameApp
-    const endMatch = src.indexOf("return x.length > 2 && y.length > 2 && (x.includes(y) || y.includes(x))\n}", sameAppStart)
+    const endMatch = src.indexOf("return x.length > 3 && y.length > 3 && (x.includes(y) || y.includes(x))\n}", sameAppStart)
     if (endMatch === -1) {
         throw new Error(`Could not find end of sameApp in ${filePath}`)
     }
-    const endIdx = endMatch + "return x.length > 2 && y.length > 2 && (x.includes(y) || y.includes(x))\n}".length
+    const endIdx = endMatch + "return x.length > 3 && y.length > 3 && (x.includes(y) || y.includes(x))\n}".length
 
     const fullBlock = src.slice(noiseStart, endIdx)
     const execCode = `
@@ -77,11 +77,11 @@ function extractAppSearchModule() {
     if (noiseStart === -1) {
         throw new Error(`Could not find NAME_NOISE declaration in ${APP_SEARCH_FILE}`)
     }
-    const endMatch = src.indexOf("return x.length > 2 && y.length > 2 && (x.includes(y) || y.includes(x))\n}", noiseStart)
+    const endMatch = src.indexOf("return x.length > 3 && y.length > 3 && (x.includes(y) || y.includes(x))\n}", noiseStart)
     if (endMatch === -1) {
         throw new Error(`Could not find end of sameApp in ${APP_SEARCH_FILE}`)
     }
-    const endIdx = endMatch + "return x.length > 2 && y.length > 2 && (x.includes(y) || y.includes(x))\n}".length
+    const endIdx = endMatch + "return x.length > 3 && y.length > 3 && (x.includes(y) || y.includes(x))\n}".length
 
     const block = src.slice(noiseStart, endIdx)
     const jsBlock = block

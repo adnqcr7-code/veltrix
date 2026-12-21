@@ -102,7 +102,7 @@ section "Versions"
     echo '```'
     echo "veltrix: $ver"
     echo "hyprland:      $(hyprctl version 2>/dev/null | head -1 || echo n/a)"
-    echo "hyalo:         $(veltrix-hyalo --version 2>/dev/null || echo n/a)"
+    echo "hyalo:         $(veltrix-hyalo --version 2>&1 | head -1 || echo n/a)"
     echo "gjs:           $(gjs --version 2>/dev/null || echo n/a)"
     echo "esbuild:       $(esbuild --version 2>/dev/null || echo n/a)"
     echo "gtk4:          $(pacman -Q gtk4 2>/dev/null || echo n/a)"
@@ -148,6 +148,11 @@ if command -v veltrix-hyalo >/dev/null 2>&1; then
     fi
     hyalo_crashes="${XDG_STATE_HOME:-$HOME/.local/state}/veltrix/hyalo"
     hyalo_last="$(ls -1 "$hyalo_crashes"/crash-*.txt 2>/dev/null | sort | tail -1)"
+    hyalo_load_err="${XDG_RUNTIME_DIR:-}/veltrix-hyalo-load-error.log"
+    if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -s "$hyalo_load_err" ]; then
+        section "Hyalo: session load error ($hyalo_load_err)"
+        codeblock cat "$hyalo_load_err"
+    fi
     if [ -n "$hyalo_last" ]; then
         section "Hyalo: latest crash report ($(ls -1 "$hyalo_crashes"/crash-*.txt | wc -l) kept, $hyalo_last)"
         codeblock head -60 "$hyalo_last"

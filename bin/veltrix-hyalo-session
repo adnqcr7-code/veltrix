@@ -10,6 +10,20 @@
 # parity (#680).
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Loader failures (missing soname after a library bump) must be VISIBLE, not
+# a silent bounce to the greeter: check the binary loads before exec, and
+# leave the reason in a log veltrix-doctor reads. The check runs with the
+# same LD_LIBRARY_PATH the session exports below, and the log lives in the
+# runtime dir (never a predictable /tmp name another user can plant); a
+# log that cannot be written must not itself block the session.
+export LD_LIBRARY_PATH="/usr/lib:/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+_hyalo_log="${XDG_RUNTIME_DIR:-}/veltrix-hyalo-load-error.log"
+[ -n "${XDG_RUNTIME_DIR:-}" ] && : > "$_hyalo_log" 2>/dev/null || _hyalo_log=/dev/null
+if ! veltrix-hyalo --version >/dev/null 2>"$_hyalo_log"; then
+    echo "veltrix-hyalo cannot start: $(cat "$_hyalo_log" 2>/dev/null)" >&2
+    echo "Try: sudo pacman -Syu (a library soname bump needs a rebuilt veltrix-hyalo)" >&2
+    exit 1
+fi
 exec 1>/dev/null 2>&1
 
 export GDK_BACKEND=wayland,x11
@@ -26,8 +40,6 @@ export QT_IM_MODULE=fcitx
 export XMODIFIERS=@im=fcitx
 export SDL_IM_MODULE=fcitx
 export GI_TYPELIB_PATH="/usr/lib/girepository-1.0:/usr/local/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
-export LD_LIBRARY_PATH="/usr/lib:/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-
 # First-login seeding, as in bin/veltrix.
 if [ ! -d "$HOME/.config/veltrix" ] && command -v veltrix-setup >/dev/null 2>&1; then
     veltrix-setup --user > "${XDG_RUNTIME_DIR:-/tmp}/veltrix-first-login.log" 2>&1 || true

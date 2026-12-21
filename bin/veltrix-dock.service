@@ -2,6 +2,9 @@
 Description=Veltrix native dock (Hyalo preview)
 Documentation=https://github.com/adnqcr7-code/veltrix
 PartOf=graphical-session.target
+# Never draw over the TS shell's dock on the Hyprland session: a leftover
+# unit here froze dock size at its default while Settings wrote elsewhere.
+Conflicts=veltrix.service
 Wants=veltrix-sessiond.service
 After=graphical-session.target veltrix-sessiond.service
 StartLimitIntervalSec=30
