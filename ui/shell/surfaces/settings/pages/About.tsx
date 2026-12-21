@@ -304,7 +304,12 @@ export default function AboutPage() {
                 } else {
                     downloadFailed = true
                 }
-                setUpdateState("failed", t("settings.about.update.download-failed"))
+                // Show the downloader's real reason (status.json carries
+                // it): "check your connection" alone hid rate limits,
+                // HTTP errors and hash mismatches behind one guess.
+                setUpdateState("failed", st.reason
+                    ? `${t("settings.about.update.download-failed")} (${st.reason})`
+                    : t("settings.about.update.download-failed"))
                 break
             case "needs-interactive":
                 setUpdateState("needs-interactive", t("settings.about.update.needs-interactive"))

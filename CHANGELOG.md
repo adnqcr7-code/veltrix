@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Update download survives a network blip.** The downloader made one
+  attempt: a Wi-Fi reconnect, timeout, 429/5xx or mid-stream drop became
+  "Download failed — check your connection" even with the connection
+  back (and a mid-stream drop escaped as a traceback, leaving status
+  stuck on "downloading"). Transient failures now retry 3x with
+  backoff, and Settings → About shows the downloader's real reason.
+
 - **Plugging in a display no longer resizes the existing one.** The
   hotplug seed carried only position/enabled/primary, so auto re-decided
   the existing panel's scale/mode — invisible while auto matched the

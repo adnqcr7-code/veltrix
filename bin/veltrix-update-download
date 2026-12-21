@@ -101,6 +101,12 @@ class UpdateError(Exception):
     """A failure the caller should see as a status, not a traceback."""
 
 
+class TransientError(UpdateError):
+    """A network failure worth retrying (offline blip, timeout, 429/5xx).
+    A single attempt used to turn a Wi-Fi reconnect mid-check into a
+    permanent-looking "Download failed" until the user tapped retry."""
+
+
 class Cancelled(Exception):
     """The user cancelled the download (the cancel flag file appeared)."""
 
@@ -254,6 +260,28 @@ def download_base():
     return _test_override("VELTRIX_UPDATE_DOWNLOAD_BASE") or DOWNLOAD_BASE
 
 
+RETRY_ATTEMPTS = 3
+RETRY_BACKOFF_S = (2, 5)
+
+
+def _with_retry(fn):
+    """Run fn, retrying TransientError with backoff. Non-transient
+    UpdateErrors (404, bad JSON, hash mismatch) fail at once."""
+    for attempt in range(RETRY_ATTEMPTS):
+        try:
+            return fn()
+        except TransientError:
+            if attempt == RETRY_ATTEMPTS - 1:
+                raise
+            time.sleep(RETRY_BACKOFF_S[min(attempt, len(RETRY_BACKOFF_S) - 1)])
+
+
+def _http_error(prefix, url, e):
+    if e.code == 429 or e.code >= 500:
+        return TransientError("%s %s: HTTP %d" % (prefix, url, e.code))
+    return UpdateError("%s %s: HTTP %d" % (prefix, url, e.code))
+
+
 def _get_json(url):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
                                               "Accept": "application/vnd.github+json"})
@@ -261,11 +289,11 @@ def _get_json(url):
         with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
-        raise UpdateError("GitHub API %s: HTTP %d" % (url, e.code))
+        raise _http_error("GitHub API", url, e)
     except urllib.error.URLError as e:
-        raise UpdateError("cannot reach GitHub (%s) — offline?" % e.reason)
+        raise TransientError("cannot reach GitHub (%s) — offline?" % e.reason)
     except (ValueError, TimeoutError, OSError) as e:
-        raise UpdateError("GitHub API %s failed: %s" % (url, e))
+        raise TransientError("GitHub API %s failed: %s" % (url, e))
 
 
 def _get_text(url):
@@ -274,15 +302,15 @@ def _get_text(url):
         with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as r:
             return r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        raise UpdateError("sidecar %s: HTTP %d" % (url, e.code))
+        raise _http_error("sidecar", url, e)
     except urllib.error.URLError as e:
-        raise UpdateError("cannot fetch sidecar (%s)" % e.reason)
+        raise TransientError("cannot fetch sidecar (%s)" % e.reason)
     except (TimeoutError, OSError) as e:
-        raise UpdateError("sidecar fetch failed: %s" % e)
+        raise TransientError("sidecar fetch failed: %s" % e)
 
 
 def fetch_latest_release():
-    rel = _get_json(api_url())
+    rel = _with_retry(lambda: _get_json(api_url()))
     if not isinstance(rel, dict) or not rel.get("tag_name"):
         raise UpdateError("GitHub releases/latest returned no tag_name")
     tag = rel["tag_name"]
@@ -308,7 +336,7 @@ def sidecar_digest(tag, asset_name):
     """Fetch <asset>.sha256 from the release's download page. The sidecar
     is a one-line file: "<sha256>  <filename>"."""
     url = "%s/%s/%s.sha256" % (download_base(), tag, asset_name)
-    text = _get_text(url)
+    text = _with_retry(lambda: _get_text(url))
     first = text.strip().split()[0] if text.strip() else ""
     if SHA256_RE.match(first):
         return first
@@ -331,7 +359,7 @@ def pick_assets(version, tag, assets, current):
 
 # ── Download ──────────────────────────────────────────────────────────────
 
-def download_file(url, dest, expected_size, on_progress, cancel_file=None):
+def _download_once(url, dest, expected_size, on_progress, cancel_file=None):
     """Stream to dest (a .tmp path), reporting (downloaded, total) through
     on_progress. Verifies the byte count at the end. If cancel_file is
     given and appears mid-download, raises Cancelled (the caller cleans
@@ -340,18 +368,25 @@ def download_file(url, dest, expected_size, on_progress, cancel_file=None):
     try:
         resp = urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S)
     except urllib.error.HTTPError as e:
-        raise UpdateError("download %s: HTTP %d" % (url, e.code))
+        raise _http_error("download", url, e)
     except urllib.error.URLError as e:
-        raise UpdateError("download failed (%s) — offline?" % e.reason)
+        raise TransientError("download failed (%s) — offline?" % e.reason)
     except (TimeoutError, OSError) as e:
-        raise UpdateError("download failed: %s" % e)
+        raise TransientError("download failed: %s" % e)
     sha = hashlib.sha256()
     downloaded = 0
     with resp, open(dest, "wb") as f:
         while True:
             if cancel_file is not None and os.path.exists(cancel_file):
                 raise Cancelled("cancelled by the user")
-            chunk = resp.read(1 << 20)
+            try:
+                chunk = resp.read(1 << 20)
+            except Exception as e:
+                # Mid-stream socket drop / IncompleteRead: without this it
+                # escaped as a traceback and status.json stayed
+                # "downloading" forever.
+                raise TransientError(
+                    "download interrupted after %d bytes: %s" % (downloaded, e))
             if not chunk:
                 break
             f.write(chunk)
@@ -359,9 +394,17 @@ def download_file(url, dest, expected_size, on_progress, cancel_file=None):
             downloaded += len(chunk)
             on_progress(downloaded, expected_size)
     if expected_size is not None and downloaded != expected_size:
-        raise UpdateError("downloaded %d bytes, expected %d — truncated?"
-                          % (downloaded, expected_size))
+        raise TransientError("downloaded %d bytes, expected %d — truncated?"
+                             % (downloaded, expected_size))
     return sha.hexdigest(), downloaded
+
+
+def download_file(url, dest, expected_size, on_progress, cancel_file=None):
+    """_download_once with bounded retry on transient network failure.
+    Each attempt restarts the file from zero (no Range resume: the
+    tarball is ~18 MB and a partial-prefix hash would need re-reading)."""
+    return _with_retry(lambda: _download_once(
+        url, dest, expected_size, on_progress, cancel_file))
 
 
 def _asset_size(asset):
