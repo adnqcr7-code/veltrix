@@ -185,7 +185,12 @@ never blocks auto. **Auto never writes user files**: its values are resolved at 
 logged with their provenance (`display resolved`, per-field sources over IPC), and a
 confirmed preview freezes only the fields the user actually changed — untouched fields
 keep their previous provenance and are never newly frozen from auto/config values, so
-deleting a choice later sees auto again.
+deleting a choice later sees auto again. On a topology change the previous layout seeds
+resolution (`Seed` in `display/model.rs`, consumed once): the existing display's whole
+in-force setting — mode/scale/transform/vrr, not just position — stands under the explicit
+tiers, so plugging in a second display never resizes the first. Seeding position alone let
+auto re-decide scale on hotplug; invisible while auto equalled the in-force scale, exposed
+by the 140-DPI internal reference (CI #45/#46, 2026-12-21).
 
 ## Smithay is a library we never patch
 

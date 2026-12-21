@@ -138,8 +138,9 @@ fn permitted(role: Role, op: Operation, consent: Consent) -> bool {
         }
         return match op {
             WindowControl | MinimizeTargets => true,
-            Configure | ConfigureDock | EditPins | AppIcon | AppAutostart
-            | AppAcknowledge => consent.config,
+            Configure | ConfigureDock | EditPins | AppIcon | AppAutostart | AppAcknowledge => {
+                consent.config
+            }
             Capture => consent.capture,
             CloseWindow => consent.close,
             _ => false,
@@ -324,7 +325,8 @@ fn installed(path: &Path, running: &File) -> io::Result<bool> {
 fn publish(settings: &gio::Settings, schema: &gio::SettingsSchema, bits: &AtomicU8) {
     let c = Consent::from_settings(settings, schema);
     bits.store(
-        u8::from(c.control) | u8::from(c.use_) << 4
+        u8::from(c.control)
+            | u8::from(c.use_) << 4
             | u8::from(c.config) << 1
             | u8::from(c.capture) << 2
             | u8::from(c.close) << 3,
@@ -474,7 +476,11 @@ mod tests {
         assert!(permitted(Role::External, Operation::WindowControl, yes));
         assert!(!permitted(Role::External, Operation::Spawn, yes));
         // Perception revoked = control authority gone, even if control stays on.
-        assert!(!permitted(Role::External, Operation::WindowControl, Consent { use_: false, ..yes }));
+        assert!(!permitted(
+            Role::External,
+            Operation::WindowControl,
+            Consent { use_: false, ..yes }
+        ));
         assert!(!permitted(Role::External, Operation::EndSession, yes));
         assert!(!permitted(Role::Shell, Operation::EndSession, yes));
         assert!(!permitted(

@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Plugging in a display no longer resizes the existing one.** The
+  hotplug seed carried only position/enabled/primary, so auto re-decided
+  the existing panel's scale/mode — invisible while auto matched the
+  in-force scale, exposed by 2.3.2's 140-DPI internal reference (CI
+  #45/#46). The seed now carries the whole in-force setting; explicit
+  Settings/hyalo.toml choices still win per field.
+
 ## [2.3.3] — 2026-12-21
 
 ### Fixed

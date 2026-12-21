@@ -219,7 +219,7 @@ phase_package() {
     # tree it builds in. Not .git: the runner's own cleanup writes there after this job.
     chown ci "$REPO" && chown -R ci "$b"
     find "$REPO" -mindepth 1 -maxdepth 1 ! -name .git -exec chown -R ci {} +
-    runuser -u ci -- env CARGO_HOME="$CARGO_HOME" CARGO_INCREMENTAL=0 PKGEXT=.pkg.tar \
+    runuser -u ci -- env CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" CARGO_INCREMENTAL=0 PKGEXT=.pkg.tar \
         bash -c "cd '$b' && makepkg -e -f --nodeps --noconfirm --noprogressbar"
     # The desktop, its kit and Hyalo; not the installer, which only a live medium carries.
     # Names are the PKGBUILD's pkgname entries (veltrix, veltrix-kit, veltrix-hyalo) —
@@ -229,19 +229,30 @@ phase_package() {
     # (install.sh's pattern) and list the directory if one is missing, so a rename
     # fails here naming what makepkg actually produced.
     local pkgfiles=() want f
-    for want in veltrix veltrix-kit veltrix-hyalo; do
-        f="$(ls -t "$b/$want-$pkgver"-*.pkg.tar 2>/dev/null | head -1)"
+    # The installer is resolved too — the soname gate below claims all four
+    # packages — but not installed: only a live medium carries it.
+    for want in veltrix veltrix-kit veltrix-hyalo veltrix-installer; do
+        # `|| true`: under pipefail a no-match ls kills the assignment (and
+        # set -e the script) before the diagnostic below can run — verified
+        # 2026-12-21, silent exit 2 exactly when the message matters.
+        f="$(ls -t "$b/$want-$pkgver"-*.pkg.tar 2>/dev/null | head -1)" || true
         if [ -z "$f" ]; then
             log "FAIL: makepkg produced no $want-$pkgver package in $b; it produced:"
             ls -la "$b"
             exit 1
         fi
-        pkgfiles+=("$f")
+        [ "$want" = veltrix-installer ] || pkgfiles+=("$f")
     done
     # Soname gate: every shipped binary's DT_NEEDED must be declared, in
     # soname form, or a library soname bump breaks the installed binary in
     # the loader (libdisplay-info.so.3, 2026-12-20). All four packages,
-    # installer included, before anything is installed.
+    # installer included, before anything is installed. The self-test first:
+    # a gate that cannot fail proves nothing, and its absence from the log
+    # is how "the gate ran" stays distinguishable from "an earlier phase
+    # aborted" (set -e: deps, clippy, tests, probes and makepkg all run
+    # before this point).
+    log "soname gate: self-test, then every package's DT_NEEDED vs declared depends…"
+    node "$REPO/scripts/ci/soname-deps-check.mjs" --self-test
     node "$REPO/scripts/ci/soname-deps-check.mjs" "$b"/*.pkg.tar
     pacman -U --noconfirm "${pkgfiles[@]}"
     python "$REPO/scripts/ci/native-host-check.py" "$REPO/build/veltrix-host"
