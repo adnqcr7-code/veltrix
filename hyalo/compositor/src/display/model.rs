@@ -316,8 +316,8 @@ pub struct AutoChoice {
 /// 14" 1080p laptop (157 DPI) auto-scaled to 1.5, a 1280x720 desktop that
 /// "doesn't fit" (2.3 regression, owner-reported). At 140 internal 13-15.6"
 /// 1080p lands at 1.0, 14" 2880x1800 at 1.5, 15.6" 4K at 2.0; external
-/// numbers are unchanged: 27" 4K at 1.5 (2560x1440 logical), 32" 4K at 1.25,
-/// 24" 1080p and a 55" 4K TV at 1.0. Very large panels are
+/// examples include 27" 4K at 1.5 (2560x1440 logical), 32" 4K at 1.25,
+/// 24" 1080p at 1.0 and a 55" 4K TV at 1.5. Very large panels are
 /// viewed from across the room, so the scale is capped by diagonal (a lying
 /// EDID on a TV must not produce a 3.0 living-room desktop).
 ///
@@ -364,6 +364,14 @@ pub fn auto_scale(
                 // The epsilon keeps an exact step (192 dpi = 2.0) from flooring below.
                 let mut scale = ((dpi / reference_dpi * 4.0 + 1e-9).floor() / 4.0).clamp(1.0, 3.0);
                 let diagonal_mm = f64::from(physical_width_mm).hypot(f64::from(physical_height_mm));
+                // At TV viewing distances, use a 2560x1440 workspace on UHD panels.
+                if !internal
+                    && diagonal_mm >= 1300.0
+                    && mode_width.max(mode_height) == 3840
+                    && mode_width.min(mode_height) == 2160
+                {
+                    return (1.5, Some(dpi), "large external UHD display");
+                }
                 let cap = if diagonal_mm >= 1300.0 {
                     1.25
                 } else if diagonal_mm >= 1000.0 {
@@ -1431,8 +1439,10 @@ pub(super) mod tests {
             ("14in 2880x1800 laptop", 2880, 1800, 302, 189, true, 1.5),
             ("15.6in 4K laptop", 3840, 2160, 345, 194, true, 2.0),
             ("34in ultrawide", 3440, 1440, 797, 334, false, 1.0),
-            ("55in 4K TV", 3840, 2160, 1218, 685, false, 1.0),
-            ("65in 4K TV", 3840, 2160, 1439, 809, false, 1.0),
+            ("55in 4K TV", 3840, 2160, 1218, 685, false, 1.5),
+            ("Westinghouse UHD", 3840, 2160, 1270, 720, false, 1.5),
+            ("Westinghouse 1080p", 1920, 1080, 1270, 720, false, 1.0),
+            ("65in 4K TV", 3840, 2160, 1439, 809, false, 1.5),
             ("43in 1080p TV", 1920, 1080, 952, 535, false, 1.0),
             ("192 dpi class", 2880, 1800, 381, 238, false, 2.0),
         ] {
@@ -1559,7 +1569,7 @@ pub(super) mod tests {
         let baseline = resolve(&outputs, None, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new()).0;
         let mut chosen = baseline.clone();
         // The user only swaps the arrangement in Settings.
-        chosen.outputs[0].x = 3840;
+        chosen.outputs[0].x = 2560;
         chosen.outputs[1].x = 0;
         let mut profiles = Profiles::default();
         profiles.remember(&outputs, &chosen, &baseline, None, false);
@@ -1574,6 +1584,7 @@ pub(super) mod tests {
         let tv = layout.outputs.iter().find(|s| s.id == "b").unwrap();
         assert_eq!(tv.mode, "3840x2160@120000");
         assert_eq!(tv.x, 0);
+        assert_eq!(tv.scale, 1.5);
         assert_eq!(sources["b"]["mode"], "auto");
         assert_eq!(sources["b"]["position"], "profile");
     }
@@ -1602,11 +1613,12 @@ pub(super) mod tests {
     fn bogus_edid_and_portrait_panels_get_sane_scales() {
         // TV reporting 0 mm, and one reporting a size from another model.
         assert_eq!(auto_scale(3840, 2160, 0, 0, false).0, 1.25);
-        assert_eq!(auto_scale(3840, 2160, 1600, 900, false).0, 1.0);
+        assert_eq!(auto_scale(3840, 2160, 1600, 900, false).0, 1.5);
         // Portrait 27in 1440p panel (native portrait mode + mm).
         assert_eq!(auto_scale(1440, 2560, 338, 600, false).0, 1.0);
-        // Lying small size on a huge panel is capped, not 3.0.
-        assert_eq!(auto_scale(3840, 2160, 1218, 685, false).0, 1.0);
+        assert_eq!(auto_scale(2160, 3840, 1270, 720, false).0, 1.5);
+        assert_eq!(auto_scale(3840, 2160, 1270, 720, true).0, 1.0);
+        assert_eq!(auto_scale(3840, 2160, 1218, 685, false).0, 1.5);
         let (scale, _, reason) = auto_scale(7680, 4320, 1218, 685, false);
         assert_eq!(scale, 1.25);
         assert!(reason.contains("capped"));

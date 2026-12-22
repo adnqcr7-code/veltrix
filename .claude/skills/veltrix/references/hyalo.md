@@ -175,7 +175,8 @@ physical size (floor to the quarter step of `dpi/reference`, clamped, and capped
 lying TV EDID cannot produce a living-room desktop at a huge scale). The reference is
 96 DPI external but **140 internal**: at 96 a plain 14" 1080p laptop auto-scaled to 1.5
 (1280×720 logical, owner-reported "doesn't fit" after 2.3); at 140 internal 1080p is 1.0,
-14" 2880×1800 is 1.5, 15.6" 4K is 2.0, external unchanged. A missing/implausible
+14" 2880×1800 is 1.5, 15.6" 4K is 2.0. External 3840×2160 panels in either orientation
+with a valid diagonal of at least 1300 mm use 1.5 for a 2560×1440 workspace. A missing/implausible
 physical size (aspect or H/V DPI disagreeing with the mode) falls back to a resolution
 heuristic instead of trusting it. Resolution is **per field**, in tier order: Settings
 profile > remembered per-display choice > settings file > user `hyalo.toml` > auto >
