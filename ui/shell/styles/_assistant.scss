@@ -371,3 +371,23 @@
         color: var(--veltrix-text-secondary);
     }
 }
+
+#veltrix-bar, .veltrix-bar-window {
+    button.agent-mic {
+        min-height: 32px;
+        min-width: 32px;
+        padding: 0 5px;
+        border-radius: 16px;
+        color: var(--veltrix-text);
+        background: var(--veltrix-surface-active);
+        &:hover { background: var(--veltrix-accent-30); }
+    }
+    button.agent-mic.listening, .agent-emergency-stop {
+        background: var(--veltrix-danger);
+        color: white;
+        border-radius: 14px;
+        font-size: 12px;
+        font-weight: 700;
+        padding: 3px 10px;
+    }
+}

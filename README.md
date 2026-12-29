@@ -644,3 +644,23 @@ affiliation with, the Veltrix project. (Same model as Firefox, GNOME and many
 other open-source projects: the code is free, the brand identifies the project.)
 
 See [`NOTICE`](NOTICE) for attribution details.
+
+### Optional offline English dictation
+
+The Assistant microphone uses PipeWire (`pw-record`) and a local Vosk model.
+Run these commands once as your desktop user with Python, curl and unzip installed.
+
+```bash
+(
+  set -e
+  dir="${XDG_DATA_HOME:-$HOME/.local/share}/veltrix/dictation"
+  python3 -m venv "$dir"
+  "$dir/bin/python" -m pip install vosk==0.3.45
+  cd "$dir"
+  curl -fLO https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+  echo '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498  vosk-model-small-en-us-0.15.zip' | sha256sum -c -
+  unzip -n vosk-model-small-en-us-0.15.zip
+)
+```
+
+Click the microphone to start. Choose Done to review the transcript before sending, or press Escape to discard it.

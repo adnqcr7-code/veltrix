@@ -21,6 +21,8 @@ import widgetConfig from "../../core/WidgetConfig"
 import regionConfig from "../../core/RegionConfig"
 import hijriService from "../../core/HijriService"
 import { SHELL_ROOT } from "../../core/Paths"
+import agentService from "../../core/AgentService"
+import agentConfig from "../../core/AgentConfig"
 import { notifications, watchNotified, watchResolved } from "../../core/NotifService"
 import registry, { widgetAvailable, watchWidgetAvailability } from "../../widgets/index"
 import Tray from "./Tray"
@@ -1504,17 +1506,10 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
           : compositor.clients.find(c => c.workspace?.id === compositor.focusedWorkspaceId && compositor.isRealFullscreen(c))
       if (target) compositor.toggleFullscreen(target.address)
   }
-  // Close the focused window (kitty, Spotify, any app): the compositor's
-  // close-the-focused-window — the same no-arg call Super+Q makes, so no
-  // address is resolved here and there is no selector to get wrong.
-  // (v1.2.1: the button used to resolve the focused address and hand it
-  // back as a selector, and to hang its click on a separately-attached
-  // GestureClick on "released" instead of barItem's onClick like every
-  // other bar control — on the Dell the click did nothing for the
-  // terminal. Both differences are gone: the wiring is barItem's now,
-  // and the action is the focused close.)
+  // Keep both buttons tied to the window represented by the bar.
   const closeFocusedWindow = () => {
-      compositor.closeFocusedWindow()
+      const client = compositor.focusedClient
+      if (client) compositor.closeWindow(client.address).catch(console.error)
   }
   const exitFullscreenItem = barItem({
       child: new Gtk.Label({ label: t("bar.fullscreen.exit"), css_classes: ["bar-app-name"], margin_start: BAR_TEXT_PAD, margin_end: BAR_TEXT_PAD }),
@@ -1539,6 +1534,19 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   })
   barTooltip(minimizeItem, () => t("bar.window-menu.minimize"))
   left.append(minimizeItem)
+  const floatIcon = new Gtk.Image({ icon_name: "window-restore-symbolic", pixel_size: BAR_ICON_SIZE,
+      margin_start: BAR_ITEM_PAD, margin_end: BAR_ITEM_PAD, css_classes: ["nd-icon"] })
+  const floatItem = barItem({
+      child: floatIcon,
+      onClick: () => {
+          const client = compositor.focusedClient
+          if (client && !client.fullscreen) compositor.floatWindow(client.address).catch(console.error)
+      },
+  })
+  barTooltip(floatItem, () => compositor.focusedClient?.floating
+      ? "Tile window · Super + drag to move, right-drag to resize"
+      : "Float window to move it freely")
+  left.append(floatItem)
   left.append(closeWindowItem)
   // Both buttons' visibility follows the state that decides it: fullscreen + the bar
   // revealed over it for the exit, a focused window for the close. Called from
@@ -1547,7 +1555,10 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   const syncBarWindowButtons = () => {
       exitFullscreenItem.set_visible(barFullscreenMode && barOverlayActive)
       minimizeItem.set_visible(!!compositor.focusedClient)
-      closeWindowItem.set_visible(!!compositor.focusedClient)
+      const focused = compositor.focusedClient
+      floatItem.set_visible(!!focused && !focused.fullscreen)
+      floatIcon.set_from_icon_name(focused?.floating ? "window-maximize-symbolic" : "window-restore-symbolic")
+      closeWindowItem.set_visible(!!focused)
   }
 
   // What the island covers on this window: its row (capsule + chips) and whichever
@@ -2034,6 +2045,20 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   syncCCIcon()
   const ccItem = barItem({ child: ccIcon.widget, onClick: () => status.toggleCC(), ...barOpen(() => status.cc_open && mine()) })
   barTooltip(ccItem, () => t("bar.tooltip.control-center"))
+  const haltLabel = new Gtk.Label({ label: "Stop AI", css_classes: ["agent-emergency-stop"] })
+  const haltItem = barItem({ child: haltLabel, onClick: () => {
+      agentConfig.setAllowComputerControl(false)
+      agentService.cancel()
+  } })
+  barTooltip(haltItem, () => "Stop the assistant and turn off computer control · Super+Shift+Esc")
+  const syncHalt = () => {
+      haltItem.visible = agentConfig.allowComputerControl || agentService.busy
+      haltLabel.label = agentService.busy || agentConfig.computerActing ? "Stop AI" : "Control on · Stop"
+  }
+  subs.add(agentConfig.onChange(syncHalt))
+  subs.add(agentService.subscribe(syncHalt))
+  syncHalt()
+  right.append(haltItem)
   right.append(ccItem)
   const clockItem = barItem({ child: timeContent, onClick: () => status.toggleNC(), ...barOpen(() => status.nc_open && mine()) })
   // The clock's tooltip is the whole date, year included, whatever date format the
@@ -2082,7 +2107,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     // The fullscreen-exit and close buttons share the left group: when visible they
     // take room the title cannot have (measured 0 while hidden, so a hidden button
     // costs nothing here).
-    const windowButtonsW = [exitFullscreenItem, minimizeItem, closeWindowItem].reduce((s, w) => s + (w.get_visible() ? ((w.measure(Gtk.Orientation.HORIZONTAL, -1)[1] || 0) + BAR_ITEM_GAP) : 0), 0)
+    const windowButtonsW = [exitFullscreenItem, minimizeItem, floatItem, closeWindowItem].reduce((s, w) => s + (w.get_visible() ? ((w.measure(Gtk.Orientation.HORIZONTAL, -1)[1] || 0) + BAR_ITEM_GAP) : 0), 0)
     // The title shares the left group's glass with the system menu: what it costs
     // besides the menu item is the group's own padding at both ends and the gap
     // between the two items.
@@ -2129,7 +2154,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     // Every item costs its own width plus the gap before it (BAR_ITEM_GAP), and the
     // group's glass costs its padding once, charged with the fixed items — whose first
     // one has no gap before it.
-    const fixedItems: Gtk.Widget[] = [ccItem, clockItem]
+    const fixedItems: Gtk.Widget[] = [ccItem, clockItem, ...(haltItem.visible ? [haltItem] : [])]
     const fixedW = 2 * BAR_GROUP_PAD - BAR_ITEM_GAP
         + fixedItems.reduce((s, w) => s + (w.get_visible() ? natW(w) + BAR_ITEM_GAP : 0), 0)
     overflowItem.set_visible(true)
@@ -2156,7 +2181,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     // edge, so no BAR_MARGIN term); the folded budget above charges the right
     // flank's own BAR_END_PAD the same way, so the island keeps its ISLAND_GAP
     // on both sides instead of lending it 8px to the overflow count.
-    const leftFixedW = [...appMenus, exitFullscreenItem, minimizeItem, closeWindowItem]
+    const leftFixedW = [...appMenus, exitFullscreenItem, minimizeItem, floatItem, closeWindowItem]
       .reduce((sum, item) => sum + (item.get_visible() ? natW(item) + BAR_ITEM_GAP : 0), 0)
     const unfoldedBudget = stripWidth() - (sysMenuW + leftFixedW + 2 * BAR_END_PAD) - ISLAND_GAP - fixedW - overflowW
     fitUnfolded = fitFromClock(unfoldedBudget)
@@ -2428,6 +2453,26 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
           syncBarWindowButtons()
       } catch (e) { console.error("[Bar] setBarOverlayMode failed:", e) }
   }
+  // Preserve a manually raised bar. Only lower an overlay we raised ourselves.
+  let assistantRaised = false
+  const syncAssistantBar = () => {
+      if (!barFullscreenMode) { assistantRaised = false; return }
+      const needed = agentService.busy || agentConfig.computerActing ||
+          (status.island_mode === "agent" && mine())
+      if (needed && !barOverlayActive) {
+          assistantRaised = true
+          ;(win as any).setBarOverlayMode(true)
+          updateInputRegion()
+      } else if (!needed && assistantRaised && !status.island_mode) {
+          assistantRaised = false
+          ;(win as any).setBarOverlayMode(false)
+          updateInputRegion()
+      }
+  }
+  subs.connect(status, "notify::island-mode", syncAssistantBar)
+  subs.connect(compositor, "changed", syncAssistantBar)
+  subs.add(agentService.subscribe(syncAssistantBar))
+  subs.add(agentConfig.onChange(syncAssistantBar))
   // ── The overflow, unfolded in line ────────────────────────────────────────
   // Order matters on the way OUT: the row grows first and the title gives way in
   // the same frame, then the island's capsule rises out of the row — so for the

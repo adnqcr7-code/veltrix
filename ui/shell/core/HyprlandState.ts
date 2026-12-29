@@ -853,15 +853,7 @@ export class HyprlandStateClass extends GObject.Object implements Compositor {
         return this._dispatch(`hl.dsp.window.close({ ${this._winSel(address)} })`)
     }
 
-    /** Close the focused window, without naming it: `hl.dsp.window.close()`
-     *  with no selector — the exact call Super+Q is bound to
-     *  (config/hypr/hyprland.lua). The bar's close button is defined as
-     *  "close the focused window", so it takes the compositor's own answer
-     *  to that question instead of re-resolving the focused address and
-     *  handing it back as a selector (a second answer that can only
-     *  disagree — and a selector the dispatcher ignores falls back to the
-     *  focused window anyway, so this changes no behaviour for a correct
-     *  selector; it removes the resolution step that could be wrong). */
+    /** Same untargeted close as Super+Q. */
     closeFocusedWindow() {
         return this._dispatch("hl.dsp.window.close()")
     }
@@ -888,7 +880,8 @@ export class HyprlandStateClass extends GObject.Object implements Compositor {
             if (isDockParked(client)) return Promise.resolve()
             rememberOrigin(client)
         }
-        return this.sendToSpecial(DOCK_HIDDEN_SPECIAL, address)
+        // Following the move would immediately reveal the parked windows.
+        return this._dispatch(`hl.dsp.window.move({ workspace = 'special:${DOCK_HIDDEN_SPECIAL}', follow = false, ${this._winSel(address)} })`)
     }
     setMinimizeTargets() { /* caps.minimize: nothing to aim at */ }
 

@@ -1,3 +1,5 @@
+import Gio from "gi://Gio"
+import { SHELL_ROOT } from "../../core/Paths"
 import Gtk from "gi://Gtk?version=4.0"
 import Gdk from "gi://Gdk?version=4.0"
 import GLib from "gi://GLib"
@@ -340,7 +342,63 @@ export default function AgentIsland() {
     const entry = new Gtk.Text({ placeholder_text: t("island.agent.placeholder"), css_classes: ["agent-entry"], hexpand: true, valign: Gtk.Align.CENTER })
     const sendBtn = new Gtk.Button({ css_classes: ["agent-send", "nd-icon-button"], valign: Gtk.Align.CENTER })
     sendBtn.set_child(new Gtk.Image({ gicon: uiIcon("nd-pan-up"), pixel_size: 16, css_classes: ["nd-icon"] }))
+    const voice = new Gtk.Button({ css_classes: ["agent-mic"], valign: Gtk.Align.CENTER,
+        tooltip_text: "Dictate in English on this device" })
+    const voiceIcon = new Gtk.Image({ gicon: uiIcon("nd-audio-input-microphone"), pixel_size: 17, css_classes: ["nd-icon"] })
+    voice.set_child(voiceIcon)
+    const voiceHint = new Gtk.Label({ visible: false, xalign: 0, wrap: true, css_classes: ["veltrix-row-subtitle"] })
+    let recorder: Gio.Subprocess | null = null
+    const voiceState = (text: string) => {
+        voiceHint.label = text
+        voiceHint.visible = !!text
+        voice.set_child(recorder ? new Gtk.Label({ label: "Done" }) : voiceIcon)
+        voice.tooltip_text = recorder ? "Finish dictation" : "Dictate in English on this device"
+        voice.sensitive = !svc.busy
+        sendBtn.sensitive = !recorder
+        if (recorder) voice.add_css_class("listening")
+        else voice.remove_css_class("listening")
+    }
+    const discardVoice = () => {
+        if (!recorder) return
+        recorder.send_signal(15)
+        recorder = null
+        voiceState("")
+    }
+    voice.connect("unmap", discardVoice)
+    voice.connect("clicked", () => {
+        if (recorder) {
+            recorder.send_signal(2)
+            voice.sensitive = false
+            voiceHint.label = "Finishing dictation…"
+            return
+        }
+        if (svc.busy) return
+        const python = GLib.get_user_data_dir() + "/veltrix/dictation/bin/python"
+        const localHelper = GLib.canonicalize_filename(SHELL_ROOT + "/../../bin/veltrix-dictate", null)
+        const helper = GLib.file_test(localHelper, GLib.FileTest.IS_REGULAR) ? localHelper : "/usr/bin/veltrix-dictate"
+        try {
+            const proc = Gio.Subprocess.new([python, helper], Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+            recorder = proc
+            voiceState("Listening locally · 45 s max · Esc discards")
+            proc.communicate_utf8_async(null, null, (_source, result) => {
+                if (proc !== recorder) return
+                recorder = null
+                try {
+                    const [, output] = proc.communicate_utf8_finish(result)
+                    if (!proc.get_successful()) { voiceState("Check the microphone and local speech model."); return }
+                    const words = (output ?? "").trim()
+                    if (!words) { voiceState("No speech detected. Try again."); return }
+                    entry.set_text([entry.get_text(), words].filter(Boolean).join(" "))
+                    entry.set_position(-1)
+                    entry.grab_focus()
+                    voiceState("Review your draft before sending.")
+                } catch { voiceState("Dictation stopped.") }
+            })
+        } catch { voiceState("Local dictation is unavailable.") }
+    })
     const doSend = () => {
+        if (recorder) return
+        voiceState("")
         const text = entry.get_text().trim()
         if (!text || svc.busy) return
         entry.set_text("")
@@ -358,6 +416,7 @@ export default function AgentIsland() {
     stopBtn.connect("clicked", () => svc.cancel())
     const entryBox = new Gtk.Box({ css_classes: ["agent-entry-box"], spacing: 8, margin_end: LANE })
     entryBox.append(entry)
+    entryBox.append(voice)
     entryBox.append(sendBtn)
     entryBox.append(stopBtn)
 
@@ -381,11 +440,20 @@ export default function AgentIsland() {
     // starting points. They vanish once a conversation exists.
     const suggestBox = new Gtk.Box({ spacing: 8, margin_end: LANE, css_classes: ["agent-suggest-row"] })
     for (const key of ["island.agent.suggest.help", "island.agent.suggest.windows",
-                       "island.agent.suggest.dark", "island.agent.suggest.settings"] as const) {
+                       "island.agent.suggest.settings"] as const) {
         const chip = VeltrixButton({ label: t(key), pill: true })
         chip.connect("clicked", () => { if (!svc.busy) svc.send(t(key)) })
         suggestBox.append(chip)
     }
+
+    const widgetPrompt = VeltrixButton({ label: "Make a widget", pill: true })
+    widgetPrompt.connect("clicked", () => {
+        if (svc.busy || recorder) return
+        if (!entry.get_text()) entry.set_text("Add a medium text widget that says ")
+        entry.set_position(-1)
+        entry.grab_focus()
+    })
+    suggestBox.append(widgetPrompt)
 
     // Confirmation card: destructive actions + per-session computer-use
     // grant. The daemon waits on this answer (STOP/Esc = no).
@@ -410,6 +478,7 @@ export default function AgentIsland() {
     chatBox.append(scrollerWidget)
     chatBox.append(confirmBox)
     chatBox.append(suggestBox)
+    chatBox.append(voiceHint)
     chatBox.append(entryBox)
 
     // ── History sidebar (macOS-style list, left of the chat) ────────────────
@@ -643,6 +712,8 @@ export default function AgentIsland() {
         const pc = svc.pendingConfirm
         confirmBox.visible = !!pc
         if (pc) { confirmTitle.label = pc.title; confirmDetail.label = pc.detail }
+        if (svc.busy) discardVoice()
+        voice.visible = !svc.busy
         sendBtn.visible = !svc.busy
         stopBtn.visible = svc.busy
         stopBtn.sensitive = !svc.stopping
@@ -695,7 +766,11 @@ export default function AgentIsland() {
     })
     const windowContent = new Gtk.Box({ halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER, hexpand: true, vexpand: true })
     windowContent.append(squircle)
-    subscriptionBag(windowContent).add(offReconcile)
+    const lifetime = subscriptionBag(windowContent)
+    lifetime.add(offReconcile)
+    lifetime.connect(status, "notify::island-mode", () => {
+        if (status.island_mode !== ISLAND_AGENT) discardVoice()
+    })
 
     // Morph handles (no morphArt — the sparkles compact dissolves via the source
     // twin, it doesn't fly a slot into the panel).
@@ -725,6 +800,7 @@ export default function AgentIsland() {
             status.island_mode = ""; return true
         }
         if (keyval === Gdk.KEY_Escape) {
+            if (recorder) { discardVoice(); return true }
             // Esc halts first: deny an open card, stop a running turn;
             // only an idle panel closes. (Global kill switch stays
             // Super+Shift+Esc — plain Esc belongs to apps when closed.)

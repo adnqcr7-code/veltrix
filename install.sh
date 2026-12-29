@@ -1621,6 +1621,7 @@ sudo install -Dm755 "$REPO_DIR/bin/veltrix-portal"    /usr/bin/veltrix-portal
 sudo install -Dm755 "$REPO_DIR/bin/veltrix-share-chooser" /usr/bin/veltrix-share-chooser
 sudo install -Dm755 "$REPO_DIR/bin/veltrix-mcp" /usr/bin/veltrix-mcp
 sudo install -Dm755 "$REPO_DIR/bin/veltrix-agent" /usr/bin/veltrix-agent
+sudo install -Dm755 "$REPO_DIR/bin/veltrix-dictate" /usr/bin/veltrix-dictate
 sudo install -Dm755 "$REPO_DIR/bin/veltrix-a11y"      /usr/bin/veltrix-a11y
 sudo install -Dm755 "$REPO_DIR/bin/veltrix-act"       /usr/bin/veltrix-act
 sudo install -Dm755 "$REPO_DIR/bin/veltrix-type"      /usr/bin/veltrix-type

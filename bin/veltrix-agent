@@ -1466,6 +1466,20 @@ async function helperResult(name, argv) {
     try {
         const parsed = JSON.parse(r.out)
         failed = parsed?.error != null || parsed?.ok === false
+        // Accessibility actions do not inject pointer events. Show their reported
+        // widget centre only if the focused app and bounds can be verified.
+        if (!failed && name === "veltrix-act" && parsed?.node?.bounds) {
+            try {
+                const b = parsed.node.bounds
+                const win = JSON.parse(await agsRequestAsync(["listWindows"])).find(w => w.focused)
+                const same = win && [win.class, win.title].some(s => s && s.toLowerCase() === String(argv[0]).toLowerCase())
+                const x = Math.round(b.x + b.w / 2), y = Math.round(b.y + b.h / 2)
+                if (same && b.w > 0 && b.h > 0 && x >= 0 && y >= 0 && x < win.size[0] && y < win.size[1]) {
+                    await agsRequestAsync(["agentPointer", "move", String(win.at[0]+x), String(win.at[1]+y), "label", "AI action"])
+                    await agsRequestAsync(["agentPointer", "confirm"])
+                }
+            } catch { /* Visual feedback must never replay a completed action. */ }
+        }
     } catch {
         // Not JSON at all: the helper is broken or something else answered.
         // Treat it as a failure rather than feeding the model an opaque blob.
@@ -2340,6 +2354,7 @@ function buildSystemPrompt(provider = "") {
         // lists every action name + summary, so the model picks one and calls it in
         // ONE step — no discovery lookup. Settings keep their own tools because that
         // schema is large and guessing a key is the costly mistake.
+        "- For a desktop widget use run_action add_desktop_widget with args [kind, size] or [text, size, message]. Kinds: clock, calendar, battery, cpu_memory, weather, notes, text. Size S/M/L. Use text for a custom message (160 characters max). Never invent a live data source. Respect the settings permission.",
         "- To do something on the desktop, call run_action with an action name from the list in its description, plus any positional arguments it needs. The list is complete — pick a name from it, never invent one, and never look actions up.",
         "- Settings are the exception: call describe_settings once before your first set_config or targeted get_config, then use the keys it returns. Never guess a setting key.",
         "- If a tool call fails, read the error and correct the call — do not repeat it unchanged. After acting, verify with dump_state/get_config when useful, then briefly confirm what changed.",

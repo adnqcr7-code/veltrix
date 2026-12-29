@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""One bounded offline utterance. SIGINT finishes, SIGTERM discards."""
+import json, os, select, signal, subprocess, sys, time
+from pathlib import Path
+
+def main():
+    parent = os.getppid()
+    state = [None]
+    def finish(sig, frame):
+        state[0] = sig
+    signal.signal(signal.SIGINT, finish)
+    signal.signal(signal.SIGTERM, finish)
+    from vosk import Model, KaldiRecognizer, SetLogLevel
+    SetLogLevel(-1)
+    model = Model(str(Path(sys.prefix) / "vosk-model-small-en-us-0.15"))
+    rec = KaldiRecognizer(model, 16000)
+    if state[0] or parent != os.getppid():
+        return
+    chunks = []
+    stream = subprocess.Popen(["pw-record","--raw","--rate=16000","--channels=1","--format=s16","-"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic()+45
+        while not state[0] and time.monotonic()<deadline and os.getppid()==parent:
+            if not select.select([stream.stdout],[],[],.15)[0]:
+                continue
+            data = os.read(stream.stdout.fileno(),4000)
+            if not data:
+                raise RuntimeError("Microphone disconnected")
+            if rec.AcceptWaveform(data):
+                chunks.append(json.loads(rec.Result())["text"])
+    finally:
+        stream.terminate()
+        try:
+            stream.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            stream.kill()
+            stream.wait()
+    if state[0]!=signal.SIGTERM and os.getppid()==parent:
+        chunks.append(json.loads(rec.FinalResult())["text"])
+        print(" ".join(chunks).strip())
+if __name__=="__main__":
+    main()

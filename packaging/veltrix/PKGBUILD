@@ -517,7 +517,7 @@ package_veltrix() {
   local b
   for b in veltrix veltrix-ui veltrix-settings veltrix-greeter veltrix-greeter-session veltrix-lock veltrix-before-sleep \
            veltrix-after-sleep veltrix-display-brightness veltrix-power-key veltrix-kbd-light veltrix-media-key veltrix-doctor veltrix-bug-report veltrix-portal veltrix-share-chooser \
-           veltrix-mcp veltrix-agent veltrix-a11y veltrix-act veltrix-type veltrix-click veltrix-wm \
+           veltrix-mcp veltrix-agent veltrix-dictate veltrix-a11y veltrix-act veltrix-type veltrix-click veltrix-wm \
            veltrix-hook veltrix-update veltrix-update-download veltrix-update-helper veltrix-setup veltrix-migrate veltrix-language veltrix-hijri-date veltrix-prayer-times veltrix-prayer-lock veltrix-weather veltrix-content-safety veltrix-anonymity veltrix-halal-audio veltrix-cloud veltrix-regdomain veltrix-depth-mask; do
     install -Dm755 "bin/$b" "$pkgdir/usr/bin/$b"
   done

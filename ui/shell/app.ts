@@ -448,6 +448,7 @@ const IPC_COMMANDS: Record<string, IpcCommand> = {
     desc: "Kill switch: revoke agent computer-control instantly (same as clicking the bar indicator or Super+Shift+Esc). Leaves perception untouched.",
     run: () => {
       agentConfig.setAllowComputerControl(false)
+      agentService.cancel()
       return "computer-control disabled"
     },
   },
