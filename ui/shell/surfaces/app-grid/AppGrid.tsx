@@ -7,24 +7,20 @@ import GLib from "gi://GLib"
 import Pango from "gi://Pango"
 import Gio from "gi://Gio"
 import GObject from "gi://GObject"
-import compositor from "../../core/CompositorState"
 import appService, { type AppData } from "../../core/AppService"
 import { pinnedState, savePinned, dragBus } from "../dock/state"
 import { t } from "../../core/i18n"
 import { uiIcon } from "../../core/Icons"
-import { ScaleRevealer, OVERLAY_POP } from "../../common/ScaleRevealer"
+import { ScaleRevealer } from "../../common/ScaleRevealer"
 import SquircleContainer from "../../common/SquircleContainer"
 import { RADIUS } from "../../../lib/veltrix-kit/platform/tokens"
 import Theme from "../../core/ThemeManager"
 import Cairo from "gi://cairo"
 import shellActions from "../../core/ShellActions"
-import { createSchematicMap } from "../../common/WorkspaceSchematic"
-import { safeDisconnect } from "../../core/signals"
 import { attachTooltip, GlassBubbleMenu } from "../../../lib/veltrix-kit"
 import { renderMenuModel } from "../../common/VeltrixMenu"
 import { trackFluidCrystal, trackGlassPiece } from "../../../lib/veltrix-kit/platform/material"
 import { clearChildren, subscriptionBag } from "../../common/dispose"
-import { bindWhileRealized } from "../../../lib/veltrix-kit/lifetime"
 
 // Extract just the desktop basename, stripping path and .desktop extension
 const normId = (s: string) => {
@@ -49,9 +45,9 @@ export interface AppGridPanelHandle {
 export default function AppGridPanel(
     monitor: Gdk.Monitor,
     onClose: () => void,
-    /** Switch workspace WITHOUT this surface's focus grab undoing it — the dock owns
-     *  the grab, `HyprlandState.focusWorkspaceFromShell` owns the order. Never call
-     *  `compositor.focusWorkspace` directly from here. */
+    /** Kept for host compatibility (Bar.tsx passes it): Launchpad no longer
+     *  carries a workspace strip — Spaces live in Mission Control now — so
+     *  nothing here switches workspace. */
     switchWorkspace: (id: number) => void,
 ): AppGridPanelHandle {
     // ── Search bar ─────────────────────────────────────────────────────────
@@ -63,10 +59,12 @@ export default function AppGridPanel(
     })
     const searchBox = new Gtk.Box({
         css_classes: ["app-grid-search-box"],
-        spacing: 12,
-        hexpand: true,
+        spacing: 8,
+        hexpand: false,
+        width_request: 320,
+        halign: Gtk.Align.CENTER,
     })
-    searchBox.append(new Gtk.Image({ gicon: uiIcon("nd-system-search"), pixel_size: 18, css_classes: ["app-grid-search-icon", "nd-icon"] }))
+    searchBox.append(new Gtk.Image({ gicon: uiIcon("nd-system-search"), pixel_size: 16, css_classes: ["app-grid-search-icon", "nd-icon"] }))
     searchBox.append(searchEntry)
 
     // Typing reaches the grid's WINDOW-level key handler, not the entry — the focus
@@ -96,124 +94,39 @@ export default function AppGridPanel(
     })
     searchBox.add_controller(searchBoxClick)
 
-    // ── Workspace strip ────────────────────────────────────────────────────
-    const WS_STRIP_WIDTH = 150
+    // ── Launchpad geometry ─────────────────────────────────────────────────
+    // macOS Launchpad: full-screen blurred wallpaper, a 7x5 paged grid of
+    // big icons, search pill top-centre, page dots at the bottom. The glass
+    // squircle is the compositor blur; `.launchpad-root`'s dark scrim dims
+    // it like Launchpad dims the wallpaper. Sizes are solved from the
+    // monitor: 5 rows must fit between the search pill and the dots on any
+    // screen, so the icon plate is what gives.
+    const monitorGeo = monitor.get_geometry()
+    const GRID_COLS = 7
+    const GRID_ROWS = 5
+    const PAGE_SIZE = GRID_COLS * GRID_ROWS
+    const LP_EDGE = 8
+    const LP_PAD_X = 72
+    const innerWidth = Math.max(760, monitorGeo.width - 2 * LP_EDGE - 2 * LP_PAD_X)
+    const gridHeight = Math.max(420, monitorGeo.height - 28 - 118 - 64)
+    const ROW_H = Math.floor(gridHeight / GRID_ROWS)
+    // Plate + label (2 lines) + spacing + button padding = one row.
+    const PLATE = Math.max(76, Math.min(124, ROW_H - 64))
+    const ICON_PX = Math.round(PLATE * 0.94) // hairline black rim, icon is the tile (design3: icon quality)
+    const scrollHeight = gridHeight
 
-    const wsStrip = new Gtk.Box({
-        css_classes: ["ws-strip"],
-        orientation: Gtk.Orientation.HORIZONTAL,
-        spacing: 8,
-        hexpand: true,
-        margin_bottom: 12,
-    })
-
-    interface WsSlot {
-        itemBox: Gtk.Box
-        label: Gtk.Label
-        sync: () => void
-    }
-    const wsSlots = new Map<number, WsSlot>()
-    // 0 = not in strip; 1-5 = keyboard-focused slot
-    let wsNav = 0
-
-    const syncWsStrip = () => {
-        try {
-            const focusedId = compositor.focusedWorkspaceId || 1
-            wsSlots.forEach(({ itemBox, label, sync }, i) => {
-                const isActive = focusedId === i
-                const isNav    = wsNav === i
-                if (isActive) itemBox.add_css_class("active")
-                else          itemBox.remove_css_class("active")
-                if (isNav)    itemBox.add_css_class("keyboard-focus")
-                else          itemBox.remove_css_class("keyboard-focus")
-                if (isActive) label.add_css_class("active")
-                else          label.remove_css_class("active")
-                sync()
-            })
-        } catch (e) {
-            console.error(`[WsStrip] sync failed: ${e}`)
-        }
-    }
-
-    // Keyboard-focus a specific slot (1-5); clears app-grid selection
-    const focusWsSlot = (wsId: number) => {
-        wsNav = Math.max(1, Math.min(wsId, 5))
-        syncWsStrip()
-        searchBox.remove_css_class("search-active")
-        // Drop the top-result ring: while the strip holds the cursor, Enter
-        // switches workspace, so a ringed app would be advertising the wrong key.
-        flowbox.unselect_all()
-    }
-
-    const clearWsNav = () => {
-        if (wsNav === 0) return
-        wsNav = 0
-        syncWsStrip()
-    }
-
-    for (let i = 1; i <= 5; i++) {
-        const { wrapper, sync } = createSchematicMap(i, WS_STRIP_WIDTH)
-        const wsLabel = new Gtk.Label({
-            label: `${i}`,
-            css_classes: ["ws-strip-label"],
-            halign: Gtk.Align.CENTER,
-        })
-        const itemBox = new Gtk.Box({
-            css_classes: ["ws-strip-item"],
-            orientation: Gtk.Orientation.VERTICAL,
-            spacing: 4,
-            hexpand: true,
-            halign: Gtk.Align.FILL,
-        })
-        itemBox.append(wrapper)
-        itemBox.append(wsLabel)
-
-        // Hover highlight
-        const motion = new Gtk.EventControllerMotion()
-        motion.connect("enter", () => itemBox.add_css_class("hover"))
-        motion.connect("leave", () => itemBox.remove_css_class("hover"))
-        itemBox.add_controller(motion)
-
-        // Click: switch workspace and move keyboard focus here
-        const click = new Gtk.GestureClick()
-        click.connect("released", () => {
-            switchWorkspace(i)
-            focusWsSlot(i)
-        })
-        itemBox.add_controller(click)
-
-        wsSlots.set(i, { itemBox, label: wsLabel, sync })
-        wsStrip.append(itemBox)
-    }
-
-    // bindWhileRealized, not one-shot unrealize (A11): the grid is hidden
-    // and re-shown, and a dead strip subscription froze the schematics.
-    bindWhileRealized(wsStrip, () => {
-        const id = compositor.connect("changed", () => {
-            if (wsNav > 0) wsNav = compositor.focusedWorkspaceId || 1
-            syncWsStrip()
-        })
-        syncWsStrip()
-        return () => safeDisconnect(compositor, id)
-    })
-    // hs emits "changed" in its constructor before AppGrid connects — do an
-    // initial sync on the next idle tick so schematics are populated immediately.
-    GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { syncWsStrip(); return GLib.SOURCE_REMOVE })
-
-    // ── FlowBox ────────────────────────────────────────────────────────────
-    const GRID_COLS = 6
     const flowbox = new Gtk.FlowBox({
         name: "app-grid-flowbox",
         halign: Gtk.Align.CENTER,
         valign: Gtk.Align.START,
         hexpand: true,
         max_children_per_line: GRID_COLS,
-        min_children_per_line: 3,
+        min_children_per_line: GRID_COLS,
         selection_mode: Gtk.SelectionMode.SINGLE,
-        column_spacing: 8,
-        row_spacing: 8,
-        margin_top: 8,
-        margin_bottom: 8,
+        column_spacing: 24,
+        row_spacing: 6,
+        margin_top: 4,
+        margin_bottom: 4,
         css_classes: ["app-grid-flow"],
         can_focus: true,
         homogeneous: true,
@@ -240,11 +153,6 @@ export default function AppGridPanel(
     noResults.append(noResultsIcon)
     noResults.append(noResultsLabel)
 
-    const monitorGeo = monitor.get_geometry()
-    const innerWidth = Math.max(920, Math.min(Math.round(monitorGeo.width * 0.50), 950))
-    const GRID_ROWS = 3
-    const ROW_H    = 163
-    const scrollHeight = GRID_ROWS * ROW_H + (GRID_ROWS - 1) * 8 + 16
 
     // The flowbox centres its tiles in the full width, so nothing lives at the right
     // edge for the bar to cover — no lane to reserve here.
@@ -291,15 +199,31 @@ export default function AppGridPanel(
     // area instead of clinging to the top of a short panel.
     gridArea.append(noResults)
 
+    // Page dots (macOS Launchpad): one per page, click to jump. Rebuilt by
+    // updateDots() whenever the page or the app count changes.
+    const dotsRow = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 14,
+        halign: Gtk.Align.CENTER,
+        css_classes: ["launchpad-dots"],
+        margin_top: 10,
+        margin_bottom: 6,
+        height_request: 18,
+    })
+
     const contentBox = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL,
         hexpand: false,
         vexpand: false,
         width_request: innerWidth,
+        css_classes: ["launchpad-root"],
+        spacing: 22,
     })
-    contentBox.append(wsStrip)
-    contentBox.append(searchBox)
+    const searchWrap = new Gtk.Box({ halign: Gtk.Align.CENTER, hexpand: true })
+    searchWrap.append(searchBox)
+    contentBox.append(searchWrap)
     contentBox.append(gridArea)
+    contentBox.append(dotsRow)
 
     const squirclePanel = SquircleContainer({
         child: contentBox,
@@ -315,15 +239,46 @@ export default function AppGridPanel(
     trackFluidCrystal(squirclePanel, "launcher")
     // A large panel: the reference's large floating glass (the glass material's `TONES`).
     trackGlassPiece(squirclePanel, "panel")
-    // Shared overlay pop — same grow+fade as CC/NC/Prism. The docks call
-    // setVisible() instead of toggling .visible directly so it animates.
-    const panelPop = new ScaleRevealer(squirclePanel, { ...OVERLAY_POP, pivot: "center" })
+    // Launchpad zoom: grows from 94% over ~350ms (Apple easing inside
+    // ScaleRevealer), shrinks back faster — the macOS open/close feel,
+    // deeper and slower than the small overlay pop.
+    const panelPop = new ScaleRevealer(squirclePanel, {
+        scaleFrom: 0.94, durationIn: 350, durationOut: 260,
+        animateLayout: false, pivot: "center",
+    })
     const setVisible = (open: boolean, onDone?: () => void) => panelPop.reveal(open, onDone)
-    // From the glass (28 · 32 · 4 from the box until #762, whose glass was 2 px inside it).
-    contentBox.margin_top    = 26
-    contentBox.margin_start  = 30
-    contentBox.margin_end    = 30
-    contentBox.margin_bottom = 2
+    contentBox.margin_top    = 40
+    contentBox.margin_start  = LP_PAD_X
+    contentBox.margin_end    = LP_PAD_X
+    contentBox.margin_bottom = 20
+
+    // Click-out to close: a press on the blurred backdrop (outside the
+    // search pill, the grid and the dots) dismisses Launchpad, like macOS.
+    const backdropClick = new Gtk.GestureClick()
+    backdropClick.connect("pressed", (_g: any, x: number, y: number) => {
+        for (const w of [searchBox, flowbox, dotsRow] as Gtk.Widget[]) {
+            const [ok, tx, ty] = (contentBox as any).translate_coordinates(w, x, y)
+            if (ok && tx >= 0 && ty >= 0 && tx <= w.get_width() && ty <= w.get_height()) return
+        }
+        onClose()
+    })
+    contentBox.add_controller(backdropClick)
+
+    // Wheel / trackpad scroll flips pages (throttled; search results scroll
+    // normally instead — paging only applies to the unfiltered grid).
+    let lastPageFlip = 0
+    const pageScroll = new Gtk.EventControllerScroll({
+        flags: Gtk.EventControllerScrollFlags.VERTICAL,
+    })
+    pageScroll.connect("scroll", (_c: any, _dx: number, dy: number) => {
+        if (currentQuery) return false
+        const now = Date.now()
+        if (now - lastPageFlip < 280 || Math.abs(dy) < 0.4) return true
+        lastPageFlip = now
+        setPage(page + (dy > 0 ? 1 : -1))
+        return true
+    })
+    contentBox.add_controller(pageScroll)
     panelPop.halign = Gtk.Align.CENTER
     panelPop.valign = Gtk.Align.CENTER
 
@@ -334,11 +289,42 @@ export default function AppGridPanel(
     let currentQuery = ""
     let currentMatchIds: Set<string> | null = null
     const sortOrder = new Map<string, number>()
+    // Launchpad paging: `_lpIndex` is each app's alphabetical rank (assigned
+    // in initCache); the unfiltered grid shows one PAGE_SIZE slice of it.
+    let page = 0
+    const pageCount = () => Math.max(1, Math.ceil(widgetCache.size / PAGE_SIZE))
+    const updateDots = () => {
+        clearChildren(dotsRow)
+        const n = currentQuery ? 0 : pageCount()
+        dotsRow.visible = n > 1
+        for (let i = 0; i < n; i++) {
+            const dot = new Gtk.Button({
+                css_classes: ["launchpad-dot", i === page ? "active" : ""],
+                width_request: 9,
+                height_request: 9,
+            })
+            dot.set_focus_on_click(false)
+            const target = i
+            dot.connect("clicked", () => setPage(target))
+            dotsRow.append(dot)
+        }
+    }
+    const setPage = (next: number) => {
+        const clamped = Math.max(0, Math.min(next, pageCount() - 1))
+        if (clamped === page && !currentQuery) { updateDots(); return }
+        page = clamped
+        navIdx = -1
+        flowbox.unselect_all()
+        flowbox.invalidate_filter()
+        adj.set_value(0)
+        updateDots()
+    }
 
     flowbox.set_filter_func((child) => {
-        if (!currentMatchIds) return true
-        const appId: string = (child.get_child() as any)?._appId || ""
-        return currentMatchIds.has(appId)
+        const btn = child.get_child() as any
+        if (currentMatchIds) return currentMatchIds.has(btn?._appId || "")
+        const idx: number = btn?._lpIndex ?? 0
+        return idx >= page * PAGE_SIZE && idx < (page + 1) * PAGE_SIZE
     })
 
     flowbox.set_sort_func((childA, childB) => {
@@ -364,7 +350,7 @@ export default function AppGridPanel(
         const iconName = app.rawIcon || "application-x-executable"
 
         const icon = new Gtk.Image({
-            pixel_size: 72,
+            pixel_size: ICON_PX,
             halign: Gtk.Align.CENTER,
             valign: Gtk.Align.CENTER,
             hexpand: true,
@@ -382,8 +368,8 @@ export default function AppGridPanel(
 
         const plate = new Gtk.Box({
             css_classes: ["app-grid-plate"],
-            width_request: 96,
-            height_request: 96,
+            width_request: PLATE,
+            height_request: PLATE,
             halign: Gtk.Align.CENTER,
             valign: Gtk.Align.CENTER,
         })
@@ -394,7 +380,7 @@ export default function AppGridPanel(
             css_classes: ["app-grid-label"],
             halign: Gtk.Align.CENTER,
             justify: Gtk.Justification.CENTER,
-            max_width_chars: 13,
+            max_width_chars: 16,
             wrap: true,
             // WORD (not WORD_CHAR): a single-word app name ("Files", "Firefox") must
             // never split mid-word. WORD_CHAR lets the wrapping label report a ~1-char
@@ -409,7 +395,7 @@ export default function AppGridPanel(
 
         const item = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
-            spacing: 12,
+            spacing: 9,
             css_classes: ["app-grid-item"],
             halign: Gtk.Align.CENTER,
             valign: Gtk.Align.START,
@@ -582,15 +568,22 @@ export default function AppGridPanel(
 
     const initCache = () => {
         if (cacheInitialized) return
-        appService.listApps().forEach(app => {
+        // Alphabetical, matching the flowbox sort, so _lpIndex (the paging
+        // rank) and the painted order are the same order.
+        const apps = [...appService.listApps()]
+            .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+        apps.forEach(app => {
             const id = normId(app.id)
             if (id && !widgetCache.has(id)) {
                 const widget = createAppWidget(app)
+                ;(widget as any)._lpIndex = widgetCache.size
                 widgetCache.set(id, widget)
                 flowbox.append(widget)
             }
         })
         cacheInitialized = true
+        if (page > pageCount() - 1) page = pageCount() - 1
+        updateDots()
     }
 
     // ── Filter + sort ──────────────────────────────────────────────────────
@@ -662,10 +655,11 @@ export default function AppGridPanel(
             })
         }
 
+        if (!currentQuery) page = 0
         flowbox.invalidate_filter()
         flowbox.invalidate_sort()
         updateNoResults()
-        if (currentQuery) clearWsNav()
+        updateDots()
         // Both invalidations apply synchronously, so the top result is already in
         // place by here — that is also why `focusAt(0)` works on the keystroke
         // right after typing.
@@ -677,19 +671,15 @@ export default function AppGridPanel(
     // ── Keyboard navigation ────────────────────────────────────────────────
     const returnToSearch = () => {
         navIdx = -1
-        clearWsNav()
         flowbox.unselect_all()
         searchBox.add_css_class("search-active")
         searchEntry.grab_focus()
         // Leaving the grid is not leaving the QUERY: put the top-result ring back
-        // (a no-op when the search box is empty). Callers that go on to edit the
-        // buffer re-run this through `filterApps`; the ws-strip Backspace path
-        // does not, and without this it would strand a query with no hit marked.
+        // (a no-op when the search box is empty).
         highlightTopResult()
     }
 
     const focusAt = (idx: number) => {
-        clearWsNav()
         const children = getVisibleChildren()
         if (!children.length) return
         navIdx = Math.max(0, Math.min(idx, children.length - 1))
@@ -698,7 +688,7 @@ export default function AppGridPanel(
         children[navIdx].grab_focus()
         GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
             const row    = Math.floor(navIdx / GRID_COLS)
-            const rowTop = 8 + row * (ROW_H + 8)
+            const rowTop = 4 + row * (ROW_H + 4)
             const rowBot = rowTop + ROW_H
             const cur    = adj.get_value()
             const page   = adj.get_page_size()
@@ -727,13 +717,14 @@ export default function AppGridPanel(
 
         onShow() {
             navIdx = -1
-            wsNav = 0
+            page = 0
             flowbox.unselect_all()
             searchEntry.get_buffer().set_text("", -1)
             searchEntry.set_position(-1)   // same reason as searchInsert: the buffer has no caret
             filterApps()
-            searchBox.remove_css_class("search-active")
-            focusWsSlot(compositor.focusedWorkspaceId || 1)
+            // Launchpad opens ready to type: search pill focused, first page up.
+            searchBox.add_css_class("search-active")
+            searchEntry.grab_focus()
         },
 
         handleKey(keyval: number): boolean {
@@ -741,51 +732,16 @@ export default function AppGridPanel(
                 onClose(); return true
             }
 
-            // ── Workspace strip navigation ──────────────────────────────
-            if (wsNav > 0) {
-                if (keyval === Gdk.KEY_Left) {
-                    if (wsNav > 1) focusWsSlot(wsNav - 1)
-                    return true
-                }
-                if (keyval === Gdk.KEY_Right) {
-                    if (wsNav < 5) focusWsSlot(wsNav + 1)
-                    return true
-                }
-                if (keyval === Gdk.KEY_Up) {
-                    // top of the UI, do nothing
-                    return true
-                }
-                if (keyval === Gdk.KEY_Down) {
-                    clearWsNav()
-                    focusAt(0)
-                    return true
-                }
-                if (keyval === Gdk.KEY_Return || keyval === Gdk.KEY_KP_Enter) {
-                    switchWorkspace(wsNav)
-                    return true
-                }
-                // Backspace / printable char → back to search
-                if (keyval === Gdk.KEY_BackSpace) {
-                    returnToSearch(); return true
-                }
-                if (keyval >= Gdk.KEY_space && keyval <= Gdk.KEY_asciitilde) {
-                    returnToSearch()
-                    searchInsert(String.fromCharCode(keyval))
-                    return true
-                }
-                return false
-            }
+            // ── Paging ──────────────────────────────────────────────────
+            if (keyval === Gdk.KEY_Page_Down) { if (!currentQuery) setPage(page + 1); return true }
+            if (keyval === Gdk.KEY_Page_Up)   { if (!currentQuery) setPage(page - 1); return true }
 
             // ── App grid / search navigation ────────────────────────────
             if (keyval === Gdk.KEY_Down) {
                 focusAt(navIdx < 0 ? 0 : navIdx + GRID_COLS); return true
             }
             if (keyval === Gdk.KEY_Up) {
-                if (navIdx < 0) {
-                    focusWsSlot(compositor.focusedWorkspaceId || 1)
-                    return true
-                }
-                if (navIdx < GRID_COLS) { focusWsSlot(compositor.focusedWorkspaceId || 1) }
+                if (navIdx < GRID_COLS) { returnToSearch() }
                 else { focusAt(navIdx - GRID_COLS) }
                 return true
             }

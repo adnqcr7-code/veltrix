@@ -249,9 +249,31 @@
        .veltrix-atomic-scale-native was deleted (2026-08-16) — it suppressed a Gtk.Scale
        background and there has been no Gtk.Scale for months.) */
 
+    // Empty-cell slots in edit mode. This was `background:
+    // var(--veltrix-surface-strong)` (white at 30%) on an empty box — every
+    // empty cell painted as a solid cream circle, indistinguishable from a
+    // broken widget (owner photo, 2026-12-28). Now: resting edit mode shows
+    // ONE dashed "+" add-slot (opens the gallery); a live drag outlines the
+    // empty cells as faint drop targets. Neither is ever a solid disc.
     .cc-slot-placeholder {
-        background: var(--veltrix-surface-strong);
+        background-color: transparent;
         border-radius: var(--veltrix-radius-pill);
+    }
+    .cc-slot-add {
+        background-color: var(--mac-fill-quaternary);
+        border: 1.5px dashed var(--mac-label-tertiary);
+    }
+    .cc-slot-add:hover {
+        background-color: var(--mac-fill-secondary);
+        border-color: var(--mac-label-secondary);
+    }
+    .cc-slot-plus {
+        font-size: 28px;
+        font-weight: 300;
+        color: var(--mac-label-secondary);
+    }
+    .cc-slot-drop {
+        border: 1.5px dashed var(--mac-separator);
     }
 
     .cc-drag-source {
@@ -509,6 +531,11 @@
     /* Focus timer detail (widgets/focus.ts): the countdown is the hero,
        tabular so the ticking digits do not jitter — the recording clock's
        recipe at detail size. */
+    .focus-progress {
+        trough, progress { min-height: 5px; border-radius: 5px; }
+        trough { background-color: var(--veltrix-accent-10); }
+        progress { background-color: var(--veltrix-accent); }
+    }
     .focus-countdown {
         font-size: $fs-title-1;
         font-weight: $fw-semibold;
@@ -748,4 +775,95 @@
 
     // (Removed dead .veltrix-media-progress GTK-scale rules — the media progress bar is a
     // Cairo-drawn slider via makeHSlider, so these never applied.)
+}
+
+/* ==========================================================================
+   CONTROL CENTER — design2 (2026-12-28)
+   What was ugly: a flat muddy grey-purple slab, cards the same value as the
+   panel (no depth), 14px BOLD tile titles shouting over same-size subtitles,
+   white active circles that read as holes, centred-looking label columns.
+   Direction: navy-glass panel, cards one step lighter than the panel with a
+   top rim, macOS type (13 semibold / 12 secondary, left-aligned), active =
+   logo-blue circle with a white glyph. Tile glass + sliders are Cairo; CSS
+   owns the panel, the type and the icon circles. Padding stays CC_PANEL_PAD
+   (16, ControlCenter.tsx) — keep the two in step.
+   ========================================================================== */
+#veltrix-bar, .veltrix-bar-window {
+    .cc-window-root {
+        /* Navy-tinted material in both modes: tint the mode-aware popover
+           token toward the logo navy instead of hardcoding a dark slab
+           (light mode gets a pale blue-grey panel, not a black one). */
+        background-color: color-mix(in srgb, var(--veltrix-popover-bg) 86%, #0a1e40 14%);
+        border: 0.5px solid var(--mac-edge-border, rgba(0, 0, 0, 0.35));
+        border-radius: 26px;
+        box-shadow: 0 18px 50px rgba(2, 8, 24, 0.50), 0 3px 12px rgba(2, 8, 24, 0.32),
+                    inset 0 0.5px 0 var(--mac-edge-highlight, rgba(255, 255, 255, 0.14));
+        padding: 16px;
+    }
+
+    /* Tile type: title 13 semibold, subtitle 12 regular secondary. The old
+       14 bold / 14 regular pair had no hierarchy — both lines fought. */
+    .veltrix-atomic-label-bold {
+        font-size: 13px;
+        font-weight: $fw-semibold;
+        letter-spacing: -0.01em;
+        color: var(--veltrix-text);
+    }
+    .veltrix-atomic-label-sub {
+        font-size: 12px;
+        font-weight: $fw-regular;
+        color: var(--veltrix-text-secondary);
+    }
+
+    /* Icon circles: resting = white-10 fill, glyph at label strength.
+       Active = logo-blue gradient, WHITE glyph (macOS). The old white
+       circle + blue glyph read as a hole punched in the card. */
+    .veltrix-atomic-icon-circle-bg {
+        background-color: var(--mac-fill-primary, rgba(255, 255, 255, 0.10));
+        color: var(--veltrix-text);
+    }
+    .cc-island.active {
+        .veltrix-atomic-icon-circle-bg {
+            background-image: linear-gradient(to bottom,
+                rgba(var(--veltrix-accent-rgb), 1),
+                rgba(var(--veltrix-accent-rgb), 0.86));
+            background-color: var(--veltrix-accent);
+        }
+        .veltrix-atomic-icon-circle-bg image.nd-icon,
+        &.cc-size-1x1 image.nd-icon { color: #ffffff; }
+    }
+
+    /* Notification cards share the panel: body at secondary strength, title
+       semibold 13 — same ladder as the tiles, one system. */
+    .nc-notif-body { font-size: 12px; color: var(--veltrix-text-secondary); }
+    .nc-group-header-name { font-size: 12px; font-weight: $fw-semibold; }
+    .nc-item-time { font-size: 11px; font-weight: $fw-medium; color: var(--veltrix-text-dim); }
+}
+
+/* ==========================================================================
+   CONTROL CENTER — design3 (2026-12-28, vs desktop-concept.webp)
+   Gap closed: panel was an opaque flat slab; concept glass is translucent
+   navy with a bright top rim, deep soft shadow, bigger type and glowing
+   active circles. Cairo tiles/sliders unchanged; CSS owns panel+type+circles.
+   ========================================================================== */
+#veltrix-bar, .veltrix-bar-window {
+    .cc-window-root {
+        background-color: color-mix(in srgb, var(--veltrix-popover-bg) 76%, #0a1e40 24%);
+        border: 0.5px solid var(--mac-separator, rgba(150, 195, 255, 0.18));
+        border-radius: 28px;
+        box-shadow: 0 24px 64px rgba(2, 8, 24, 0.58), 0 4px 16px rgba(2, 8, 24, 0.36),
+                    inset 0 1px 0 var(--mac-edge-highlight, rgba(210, 232, 255, 0.30));
+        padding: 18px;
+    }
+    .veltrix-atomic-label-bold { font-size: 14px; }
+    .veltrix-atomic-label-sub { font-size: 12.5px; }
+    .veltrix-atomic-icon-circle-bg {
+        box-shadow: inset 0 0.5px 0 rgba(210, 232, 255, 0.22);
+    }
+    .cc-island.active .veltrix-atomic-icon-circle-bg {
+        box-shadow: 0 2px 12px rgba(var(--veltrix-accent-rgb), 0.50),
+                    inset 0 0.5px 0 rgba(255, 255, 255, 0.45);
+    }
+    .nc-group-header-name { font-size: 13px; }
+    .nc-notif-body { font-size: 12.5px; }
 }

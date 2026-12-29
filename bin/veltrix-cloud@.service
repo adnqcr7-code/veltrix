@@ -1,0 +1,26 @@
+[Unit]
+Description=Veltrix cloud storage mount (%i)
+Documentation=https://github.com/adnqcr7-code/veltrix
+# A cloud mount is useless before the network, and harmful to retry-storm
+# while offline: order after network-online and let Restart back off.
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# %i is the rclone remote name (veltrix-cloud validates it: no slashes).
+# The mount folder must exist before rclone starts.
+ExecStartPre=/usr/bin/mkdir -p %h/Cloud/%i
+ExecStart=/usr/bin/rclone mount %i: %h/Cloud/%i --vfs-cache-mode writes
+# Clean unmount on stop; "-" so an already-unmounted folder is not a failure.
+ExecStop=-/usr/bin/fusermount3 -u %h/Cloud/%i
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+# Per-account opt-in: systemctl --user enable veltrix-cloud@<name>.service
+# mounts that account at login. veltrix-cloud mount starts it without enabling.
+WantedBy=default.target

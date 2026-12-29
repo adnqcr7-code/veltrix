@@ -26,11 +26,13 @@ export function ControlCenterWidget(monitor: Gdk.Monitor) {
         orientation: Gtk.Orientation.VERTICAL,
         css_classes: ["cc-window-root"],
         hexpand: false,
-        vexpand: true,
+        vexpand: false,   // content-sized: the painted panel hugs the tiles
         halign: Gtk.Align.END,
-        valign: Gtk.Align.FILL,
-        margin_top: CC_PANEL_PAD, margin_bottom: CC_PANEL_PAD,
-        margin_start: CC_PANEL_PAD, margin_end: CC_PANEL_PAD,
+        valign: Gtk.Align.START,
+        // No outer margin: the panel itself is painted (macOS Control Center
+        // panel, _control-center.scss .cc-window-root) and CC_PANEL_PAD is its
+        // inner padding there, so tiles sit inside the rounded panel.
+
     })
 
     // Status banner (recording / AI control) above the widgets — collapses to
@@ -38,8 +40,7 @@ export function ControlCenterWidget(monitor: Gdk.Monitor) {
     layout.append(ccStatusBanner())
     layout.append(IslandGrid(monitor.get_connector() ?? ""))
 
-    // No container under the tiles: the halo that stood there (2026-09-29/30) read as a
-    // ghost panel and was removed by the owner. The panel itself is for Increase
-    // contrast (#674).
+    // The rounded translucent panel is CSS on .cc-window-root (macOS-copy
+    // pass, 2026-12-28): one panel, cards inside it, like macOS Control Center.
     return layout
 }

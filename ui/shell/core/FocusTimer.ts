@@ -70,6 +70,15 @@ export class FocusTimer {
         return true
     }
 
+    extend(now: number): boolean {
+        if (!this.active || this.remainingMs(now) <= 0 || this.durationMs > 175 * 60_000) return false
+        const extra = 5 * 60_000
+        this.state.durationMs += extra
+        if (this.phase === "paused") this.state.remainingMs += extra
+        else this.state.endsAt += extra
+        return true
+    }
+
     pause(now: number): boolean {
         if (this.state.phase !== "running") return false
         const left = this.state.endsAt - now

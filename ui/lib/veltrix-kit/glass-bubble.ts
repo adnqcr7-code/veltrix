@@ -297,7 +297,7 @@ export const paintGlassBubble = (cr: any, w: number, h: number, side: ArrowSide,
     cr.setAntialias(2)
     rimPath()
     cr.setLineWidth(BORDER_W)
-    cr.setSource(glassRimGradient(cx, by, bh, r))
+    cr.setSource(glassRimGradient(cx, by, bh, r, kitAppearance().materialSpecular?.() ?? 1))
     cr.stroke()
     cr.restore()
 }

@@ -13,6 +13,7 @@ export const registry = {
     all: (): AtomicWidget[] => [...ALL_WIDGETS],
     barCapable: (): AtomicWidget[] => ALL_WIDGETS.filter(w => w.locations?.includes("bar")),
     ccCapable:  (): AtomicWidget[] => ALL_WIDGETS.filter(w => w.locations?.includes("cc")),
+    desktopCapable: (): AtomicWidget[] => ALL_WIDGETS.filter(w => w.locations?.includes("desktop")),
 }
 
 export default registry

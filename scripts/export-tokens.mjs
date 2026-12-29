@@ -6,7 +6,9 @@
 //                              (sass enumerates them itself, `meta.module-variables`) and
 //                              every plain-data export of `platform/tokens.ts`
 //   <out>/tokens/colors.json   the colour tokens in force for EVERY input of the token engine:
-//                              accent × dark/light × reduce transparency × window transparency.
+//                              accent × dark/light × reduce transparency × window transparency
+//                              × material (the EFFECTIVE one: liquid/glass/frosted/solid;
+//                              `auto` is resolved by the shell and served as material-effective).
 //                              In force = `_base.scss`'s compiled `*` block with the engine's
 //                              `veltrixVars` over it, which is what a GJS process loads.
 //                              A client picks its set from org.veltrix.Config1's values.
@@ -97,15 +99,18 @@ const sets = []
 for (const accent of accents)
     for (const dark of [true, false])
         for (const reduceTransparency of [false, true])
-            for (const windowBackground of ["opaque", "tinted", "translucent"]) {
-                const config = engine.withGlass({ ...engine.DEFAULT_CONFIG, accent, reduceTransparency, windowBackground })
-                const tokens = { ...starting, ...props(engine.veltrixVars(config, dark).join("\n")) }
-                sets.push({ accent, dark, reduceTransparency, windowBackground, tokens })
-            }
+            for (const windowBackground of ["opaque", "tinted", "translucent"])
+                for (const material of ["liquid", "glass", "frosted", "solid"]) {
+                    const config = engine.withGlass({ ...engine.DEFAULT_CONFIG, accent, reduceTransparency,
+                        windowBackground, material, materialEffective: material })
+                    const tokens = { ...starting, ...props(engine.veltrixVars(config, dark).join("\n")) }
+                    sets.push({ accent, dark, reduceTransparency, windowBackground, material, tokens })
+                }
 write(join(out, "tokens/colors.json"), {
     inputs: {
         accent: "appearance.accent", dark: "appearance.darkMode",
         reduceTransparency: "accessibility.reduceTransparency", windowBackground: "appearance.windowBackground",
+        material: "appearance.material (effective: org.veltrix.appearance material-effective)",
     },
     accents: Object.fromEntries(accents.map(k => [k, engine.ACCENT_PALETTE[k].color])),
     // What each swatch is called (the current Settings names its buttons so, in English).
@@ -116,10 +121,11 @@ write(join(out, "tokens/colors.json"), {
 // The shell's host in a Hyalo session (ui/shell/core/hyalo-settings.ts `blurBaseline`): the
 // material's own blur; the mode and reduce transparency are what each variant says.
 const material = await import(pathToFileURL(join(kit, "platform/glass-material.ts")).href)
-const state = { light: false, reduce: false }
+const state = { light: false, reduce: false, material: "glass" }
 const changed = []
 material.registerGlassMaterial({
     reduceTransparency: () => state.reduce,
+    material: () => state.material,
     panelBlur: () => ({ ...engine.GLASS_BLUR }),
     lightMode: () => state.light,
     onChange: cb => { changed.push(cb); return () => {} },
@@ -158,8 +164,9 @@ const controlFor = (dark, reduceTransparency) => {
 const variants = []
 const componentVariants = []
 for (const dark of [true, false])
-    for (const reduceTransparency of [false, true]) {
-        Object.assign(state, { light: !dark, reduce: reduceTransparency })
+  for (const reduceTransparency of [false, true])
+    for (const mat of ["liquid", "glass", "frosted", "solid"]) {
+        Object.assign(state, { light: !dark, reduce: reduceTransparency, material: mat })
         for (const cb of changed) cb()
         const pieces = {}
         for (const piece of Object.keys(material.GLASS_TONES)) {
@@ -175,14 +182,14 @@ for (const dark of [true, false])
         // The ink: when a pane's text turns dark (Hyalo measures the darkest point under it, WCAG
         // luminance), as the shell asks it — null with reduce transparency (no ink). The veil the
         // Control Center's panes lie on (`trackVeilRegion`) — null with reduce transparency too.
-        variants.push({ dark, reduceTransparency, glass: source.glass(null), ink: source.ink(null),
+        variants.push({ dark, reduceTransparency, material: mat, glass: source.glass(null), ink: source.ink(null),
             veil: source.veil(null), pieces })
         const pixels = key => {
             const value = Number.parseFloat(scss[key])
             if (!Number.isFinite(value)) throw new Error(`missing component geometry: ${key}`)
             return value
         }
-        componentVariants.push({ dark, reduceTransparency,
+        if (mat === "glass") componentVariants.push({ dark, reduceTransparency,
             list: variantFor(list, dark, reduceTransparency),
             choices: variantFor(choices, dark, reduceTransparency),
             range: variantFor(range, dark, reduceTransparency),
@@ -203,7 +210,8 @@ for (const dark of [true, false])
         })
     }
 write(join(out, "tokens/glass.json"), {
-    inputs: { dark: "appearance.darkMode", reduceTransparency: "accessibility.reduceTransparency" },
+    inputs: { dark: "appearance.darkMode", reduceTransparency: "accessibility.reduceTransparency",
+        material: "appearance.material (effective)" },
     blur: { panel: source.blur({}), popover: source.blur(new Gtk.Popover()) },
     variants,
 })

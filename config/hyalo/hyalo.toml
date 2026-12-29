@@ -103,8 +103,9 @@ animate = false
 # noise). Settings → Appearance → Windows switches it (`backdrop.enabled`); a rule with
 # `backdrop = false` takes it from one app.
 [windows]
-rounding = 16
-rounding_power = 3.2
+# design3: 11 here reaches ~1.5 radii on screen ≈ the 16px GTK/Hyprland corner. Do not set 16.
+rounding = 11
+rounding_power = 2.0
 
 # The window controls (close, minimize, maximize) Hyalo draws over an app's header, where the
 # app reserved room for them: `side` "right" or "left", and the `buttons` the user wants (close
@@ -115,8 +116,11 @@ rounding_power = 3.2
 # capsule on the shell's glass (a `control` pane of the token export, the face following the
 # app's ink); false draws the plain capsule.
 [windows.controls]
-side = "right"
-buttons = ["minimize", "maximize", "close"]
+# macOS traffic-light order, top-left. NOTE: the shell re-syncs side/buttons
+# from gsettings button-layout at runtime, so that key must say
+# 'close,minimize,maximize:' for this to survive a boot.
+side = "left"
+buttons = ["close", "minimize", "maximize"]
 glass = true
 
 # The title bar Hyalo draws for an app that leaves its decorations to the compositor (kitty, Qt
@@ -161,9 +165,11 @@ noise = 0.01
 # Its room is `[layout] border` (hyalo/compositor/src/render/decor.rs).
 [windows.border]
 width = 1
-active = ["#ffffff4d", "#ffffff1a"]
+# design3: navy hairline (logo #0A1E40), matching Hyprland's active/inactive
+# border — was neutral black, the one chrome surface off-brand.
+active = ["#0a1e4099", "#0a1e4099"]
 angle = 45
-inactive = "#59595933"
+inactive = "#0a1e404d"
 
 # The shadow under every window: deeper under the focused one. `range` how far it reaches past
 # the edge and `offset` how far it falls, logical px; it fades as (1 - t)^power. Not on a
@@ -171,8 +177,11 @@ inactive = "#59595933"
 [windows.shadow]
 enabled = true
 power = 2
-active = { range = 20, offset = 4, color = "#00000059" }
-inactive = { range = 12, offset = 2, color = "#00000033" }
+# design3 depth: focused ~0 28px 72px at 55% navy (the _macos.scss
+# --mac-shadow-window token), unfocused visibly shallower — that gap plus
+# the traffic lights is the focus cue. Navy-tinted, never neutral black.
+active = { range = 44, offset = 22, color = "#0208188c" }
+inactive = { range = 24, offset = 10, color = "#02081859" }
 
 # Key and pointer bindings: modifiers + key = a command (hyalo/compositor/src/binds.rs for
 # the syntax, wm/actions.rs for the commands). The same set as the Hyprland session
@@ -201,7 +210,7 @@ inactive = { range = 12, offset = 2, color = "#00000033" }
 "Super+W" = "spawn veltrix-ipc toggleOverview"
 # Apps, launched as the shell launches them (uwsm app -t service: the session's
 # environment, and a unit name the portal can identify the app by).
-"Super+E" = "spawn uwsm app -t service -- org.gnome.Nautilus.desktop"
+"Super+E" = "spawn veltrix-ipc openFinder"
 "Super+T" = "spawn uwsm app -t service -- kitty.desktop"
 # Windows.
 "Super+Q" = "close-window"
@@ -244,12 +253,19 @@ inactive = { range = 12, offset = 2, color = "#00000033" }
 "Super+Shift+3" = "move-to-workspace 3"
 "Super+Shift+4" = "move-to-workspace 4"
 "Super+Shift+5" = "move-to-workspace 5"
-"Super+WheelDown" = "workspace e+1"
-"Super+WheelUp" = "workspace e-1"
-"Super+Ctrl+Right" = "workspace e+1"
-"Super+Ctrl+Left" = "workspace e-1"
-"Super+Ctrl+Shift+Right" = "move-to-workspace e+1"
-"Super+Ctrl+Shift+Left" = "move-to-workspace e-1"
+# Relative switching routes through the shell (focusWorkspace +1): the
+# compositor's e+1/e-1 steps only among EXISTING workspaces, trapping a
+# fresh session on Desktop 1. The shell steps numerically through the
+# fixed five desktops, clamped (ui/shell/core/workspace-nav.ts).
+# Ctrl+Left/Right is the macOS Spaces chord.
+"Super+WheelDown" = "spawn veltrix-ipc focusWorkspace +1"
+"Super+WheelUp" = "spawn veltrix-ipc focusWorkspace -1"
+"Ctrl+Right" = "spawn veltrix-ipc focusWorkspace +1"
+"Ctrl+Left" = "spawn veltrix-ipc focusWorkspace -1"
+"Super+Ctrl+Right" = "spawn veltrix-ipc focusWorkspace +1"
+"Super+Ctrl+Left" = "spawn veltrix-ipc focusWorkspace -1"
+"Super+Ctrl+Shift+Right" = "spawn veltrix-ipc moveWindowToWorkspace focused +1"
+"Super+Ctrl+Shift+Left" = "spawn veltrix-ipc moveWindowToWorkspace focused -1"
 # Screenshots.
 "Print" = "spawn grim -g \"$(slurp -d)\" - | wl-copy --type image/png"
 "Shift+Print" = "spawn grim -g \"$(slurp -d)\" ~/Pictures/Screenshot_$(date +'%Y-%m-%d_%H-%M-%S').png && notify-send \"Captura\" \"Guardada en Imágenes\""

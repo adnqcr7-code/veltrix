@@ -50,7 +50,10 @@
 #
 # The download + extracted tree stay in ~/Downloads/veltrix-install: the
 # dev install registers that tree as its source (veltrix-update follows it),
-# so do NOT delete it after installing. A successful install also records
+# so keep it for fast delta updates. Since 2026-12-28 deleting it can no
+# longer break login — install.sh writes real copies of the Hyprland config
+# and every bundle into /usr/share/veltrix and the shell falls back to the
+# system bundle — but the next update then needs a full re-bootstrap. A successful install also records
 # the release version (e.g. 1.2) in ~/.config/veltrix/.release, so the
 # update check can tell releases apart — since 1.2 this is the same plain
 # version VERSION carries (the old 0.13.0-vN releases shared one VERSION).
@@ -894,7 +897,11 @@ fi
 
 # ── 5. Verify + summary ──────────────────────────────────────────────────────
 note "verifying installed file permissions…"
-if bash "$SRC_DIR/scripts/verify-installed-perms.sh" --dev; then
+# No --dev exemption: every install ships the system shell bundle now, and
+# doctor --install asserts the login path (real config copy, bundles, no
+# broken symlinks, no stale .dev) before we call this a PASS.
+if bash "$SRC_DIR/scripts/verify-installed-perms.sh" \
+    && { [ ! -x /usr/bin/veltrix-doctor ] || /usr/bin/veltrix-doctor --install; }; then
     # Record the installed release (e.g. 1.2) so the update check can
     # tell releases apart. Since 1.2 this is the same plain version
     # VERSION carries (the old 0.13.0-vN releases shared one VERSION,
@@ -921,7 +928,7 @@ if bash "$SRC_DIR/scripts/verify-installed-perms.sh" --dev; then
     fi
     echo ""
     echo "bootstrap: PASS — VELTRIX installed and verified."
-    echo "  Source (keep this folder — updates follow it): $SRC_DIR"
+    echo "  Source (keep this folder — updates follow it; deleting it no longer breaks login): $SRC_DIR"
     echo "  Next: log out, pick the 'Veltrix' session at the login screen, log in as adnan."
     echo "  Then run the validations in docs/dell-validation-phase1.md."
     exit 0

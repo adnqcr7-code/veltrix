@@ -9,7 +9,7 @@
 import Gtk from "gi://Gtk?version=4.0"
 import Gio from "gi://Gio"
 
-export type WidgetLocation = "bar" | "cc"
+export type WidgetLocation = "bar" | "cc" | "desktop"
 
 // Coarse grouping that drives BOTH the curated bar order (system rightmost, nearest
 // the tray) and the Settings → Widgets section grouping. Single source

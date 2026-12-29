@@ -11,6 +11,7 @@ import SquircleContainer from "../../common/SquircleContainer"
 import { RADIUS, rowInsetFor } from "../../../lib/veltrix-kit/platform/tokens"
 import { t } from "../../core/i18n"
 import { subscriptionBag } from "../../common/dispose"
+import { isWindowHung } from "../../core/HungApps"
 
 // System menu dropdown (About / Settings / Lock / Suspend / Logout / Restart / Shutdown)
 // with an inline confirmation page for destructive actions.
@@ -44,16 +45,20 @@ export function SystemMenuOverlay(connector = "") {
     // number that ships is measured from the widget rect, so this menu still sat
     // 10 from the glass against its siblings' 12. Use the token, not a literal
     // copied from another file's constructor.
-    margin_top: rowInsetFor(RADIUS.lg), margin_bottom: rowInsetFor(RADIUS.lg),
-    margin_start: rowInsetFor(RADIUS.lg), margin_end: rowInsetFor(RADIUS.lg),
+    margin_top: rowInsetFor(RADIUS.sm), margin_bottom: rowInsetFor(RADIUS.sm),
+    margin_start: rowInsetFor(RADIUS.sm), margin_end: rowInsetFor(RADIUS.sm),
+    width_request: 260,
   })
 
-  const makeRow = (ico: Gio.FileIcon, txt: string, _danger: boolean, cmd: () => void) => {
+  // macOS menu row: plain text, optional right-aligned shortcut hint, no
+  // leading icon. The hint is a REAL binding or it is not shown.
+  const makeRow = (_ico: Gio.FileIcon, txt: string, _danger: boolean, cmd: () => void, hintText?: string) => {
     const lbl = new Gtk.Label({ label: txt, halign: Gtk.Align.START, hexpand: true,
       css_classes: ["veltrix-menu-label"] })
-    const img = new Gtk.Image({ gicon: ico, pixel_size: 16, css_classes: ["nd-icon"] })
-    const b = new Gtk.Box({ spacing: 12 })
-    b.append(img); b.append(lbl)
+    const b = new Gtk.Box({ spacing: 24 })
+    b.append(lbl)
+    if (hintText) b.append(new Gtk.Label({ label: hintText, halign: Gtk.Align.END,
+      css_classes: ["bar-menu-hint"], valign: Gtk.Align.CENTER }))
     const btn = new Gtk.Button({ child: b, css_classes: ["veltrix-menu-row"], hexpand: true })
     btn.connect("clicked", cmd)
     return btn
@@ -93,6 +98,8 @@ export function SystemMenuOverlay(connector = "") {
     action()
   }
 
+  // The macOS logo-menu order (2026-12-28): About, Settings, Force Quit,
+  // then Sleep / Restart / Shut Down, then Lock / Log Out last.
   menuBox.append(makeRow(uiIcon("nd-dialog-information"), t("bar.system-menu.about"), false, () => {
     dispatchAction(() => status.toggleAbout())
   }))
@@ -100,34 +107,22 @@ export function SystemMenuOverlay(connector = "") {
   menuBox.append(makeRow(uiIcon("nd-preferences-desktop"), t("bar.system-menu.settings"), false, () => {
     dispatchAction(() => shellActions.openSettings?.())
   }))
-  // Force Quit — the focused window, SIGKILLed, never politely closed (`caps.kill`:
-  // both compositors have a real kill path). Destructive, so it goes through the
-  // confirm page like log out / restart / shut down, with the app's name read at
-  // click time — the menu is built once, focus moves. No focused window: the row
-  // just closes the menu; there is nothing to kill.
+  menuBox.append(makeRow(uiIcon("nd-view-grid"), t("widget.gallery.edit-desktop"), false, () => {
+    dispatchAction(() => shellActions.editDesktopWidgets?.())
+  }))
+  // Force Quit — macOS' dialog, not just the focused window: every running
+  // app listed, hung ones badged "Not responding" (core/HungApps), select
+  // one, Force Quit SIGKILLs it (`caps.kill`: both compositors have a real
+  // kill path; never a polite close). The list is rebuilt on every open —
+  // the menu is built once, windows come and go.
   if (compositor.caps.kill) {
     menuBox.append(makeRow(uiIcon("nd-window-close"), t("bar.system-menu.force-quit"), true, () => {
-      const focused = compositor.focusedClient
-      if (!focused) { dispatchAction(() => {}) ; return }
-      const address = focused.address
-      const name = appService.appNameForWindow(focused)
-      showConfirm(uiIcon("nd-window-close"),
-        t("bar.system-menu.confirm.force-quit").replace("%s", name),
-        t("bar.system-menu.confirm.action.force-quit"), true,
-        () => dispatchAction(() => { compositor.killWindow(address) }))
+      showPage(buildForceQuitPage())
     }))
   }
   menuBox.append(sep())
-  menuBox.append(makeRow(uiIcon("nd-system-lock-screen"), t("bar.system-menu.lock"), false, () => {
-    dispatchAction(() => { execAsync(["veltrix-lock"]).catch(console.error) })
-  }))
   menuBox.append(makeRow(uiIcon("nd-system-suspend"), t("bar.system-menu.suspend"), false, () =>
     closeAndRun(["systemctl", "suspend"])
-  ))
-  menuBox.append(sep())
-  menuBox.append(makeRow(uiIcon("nd-system-log-out"), t("bar.system-menu.logout"), true, () =>
-    showConfirm(uiIcon("nd-system-log-out"), t("bar.system-menu.confirm.logout"), t("bar.system-menu.confirm.action.logout"), true,
-      () => closeAndRun(["uwsm", "stop"]))
   ))
   menuBox.append(makeRow(uiIcon("nd-system-reboot"), t("bar.system-menu.restart"), false, () =>
     showConfirm(uiIcon("nd-system-reboot"), t("bar.system-menu.confirm.restart"), t("bar.system-menu.confirm.action.restart"), false,
@@ -137,6 +132,89 @@ export function SystemMenuOverlay(connector = "") {
     showConfirm(uiIcon("nd-system-shutdown"), t("bar.system-menu.confirm.shutdown"), t("bar.system-menu.confirm.action.shutdown"), true,
       () => closeAndRun(["systemctl", "poweroff"]))
   ))
+  menuBox.append(sep())
+  menuBox.append(makeRow(uiIcon("nd-system-lock-screen"), t("bar.system-menu.lock"), false, () => {
+    dispatchAction(() => { execAsync(["veltrix-lock"]).catch(console.error) })
+  }, "Super+L"))
+  menuBox.append(makeRow(uiIcon("nd-system-log-out"), t("bar.system-menu.logout"), true, () =>
+    showConfirm(uiIcon("nd-system-log-out"), t("bar.system-menu.confirm.logout"), t("bar.system-menu.confirm.action.logout"), true,
+      () => closeAndRun(["uwsm", "stop"]))
+  ))
+
+  // ── Force Quit page ───────────────────────────────────────────────────
+  const buildForceQuitPage = (): Gtk.Widget => {
+    const box = new Gtk.Box({
+      orientation: Gtk.Orientation.VERTICAL, spacing: 2,
+      margin_top: rowInsetFor(RADIUS.sm), margin_bottom: rowInsetFor(RADIUS.sm),
+      margin_start: rowInsetFor(RADIUS.sm), margin_end: rowInsetFor(RADIUS.sm),
+      width_request: 300,
+    })
+    box.append(new Gtk.Label({
+      label: t("bar.system-menu.force-quit").replace(/…$/, ""),
+      halign: Gtk.Align.START, css_classes: ["veltrix-menu-label"],
+      margin_start: 10, margin_bottom: 4,
+    }))
+    // One row per app (class+pid), its first window the kill target —
+    // killWindow SIGKILLs the owning process, so one address is enough.
+    const apps = new Map<string, { address: string; name: string; hung: boolean; windows: number }>()
+    for (const c of compositor.clients) {
+      if (!c.class) continue
+      const key = `${c.class}:${c.pid}`
+      const hit = apps.get(key)
+      if (hit) { hit.windows++; hit.hung = hit.hung || isWindowHung(c) }
+      else apps.set(key, { address: c.address, name: appService.appNameForWindow(c), hung: isWindowHung(c), windows: 1 })
+    }
+    const list = [...apps.values()].sort((a, b) =>
+      Number(b.hung) - Number(a.hung) || a.name.localeCompare(b.name))
+    let selected: { address: string; name: string } | null =
+      list.find(a => a.hung) ?? list[0] ?? null
+    const rowBtns: Gtk.Button[] = []
+    const killBtn = new Gtk.Button({
+      label: t("bar.system-menu.confirm.action.force-quit"),
+      css_classes: ["veltrix-menu-row", "danger-action"], hexpand: true,
+      sensitive: !!selected,
+    })
+    const paintSelection = () => {
+      rowBtns.forEach((b, i) => {
+        if (list[i] === selected) b.add_css_class("selected")
+        else b.remove_css_class("selected")
+      })
+      killBtn.sensitive = !!selected
+    }
+    if (!list.length) {
+      box.append(new Gtk.Label({ label: "No running apps", halign: Gtk.Align.START,
+        css_classes: ["veltrix-menu-label"], margin_start: 10 }))
+    }
+    for (const app of list) {
+      const row = new Gtk.Box({ spacing: 8 })
+      row.append(new Gtk.Label({ label: app.name, halign: Gtk.Align.START, hexpand: true,
+        css_classes: ["veltrix-menu-label"], ellipsize: 3 /* END */ }))
+      if (app.windows > 1)
+        row.append(new Gtk.Label({ label: `${app.windows}`, css_classes: ["bar-menu-hint"] }))
+      if (app.hung)
+        row.append(new Gtk.Label({ label: "Not responding", css_classes: ["force-quit-hung"] }))
+      const btn = new Gtk.Button({ child: row, css_classes: ["veltrix-menu-row"], hexpand: true })
+      btn.connect("clicked", () => { selected = app; paintSelection() })
+      btn.connect("activate", () => { selected = app; paintSelection() })
+      rowBtns.push(btn)
+      box.append(btn)
+    }
+    box.append(sep())
+    const btnRow = new Gtk.Box({ spacing: 8, homogeneous: true })
+    const cancelBtn = new Gtk.Button({ label: t("bar.system-menu.confirm.cancel"),
+      css_classes: ["veltrix-menu-row"], hexpand: true })
+    cancelBtn.connect("clicked", () => showPage(menuBox))
+    killBtn.connect("clicked", () => {
+      const target = selected
+      if (!target) return
+      dispatchAction(() => { compositor.killWindow(target.address) })
+    })
+    btnRow.append(cancelBtn)
+    btnRow.append(killBtn)
+    box.append(btnRow)
+    paintSelection()
+    return box
+  }
 
   // ── Confirmation page ──────────────────────────────────────────────────
   const confirmIcon = new Gtk.Image({ pixel_size: 28, halign: Gtk.Align.CENTER, css_classes: ["nd-icon"] })
@@ -188,7 +266,7 @@ export function SystemMenuOverlay(connector = "") {
     // down, and the token sweep turned it into 16/12, a nudge nobody chose. (14 from the
     // glass: 16 from the box until #762, whose glass was painted 2 px inside it.)
     margin_top: 14, margin_bottom: 14,
-    margin_start: rowInsetFor(RADIUS.lg), margin_end: rowInsetFor(RADIUS.lg),
+    margin_start: rowInsetFor(RADIUS.sm), margin_end: rowInsetFor(RADIUS.sm),
     width_request: 210,
   })
   confirmBox.append(confirmIcon)
@@ -218,7 +296,7 @@ export function SystemMenuOverlay(connector = "") {
 
   const squircleWrapper = SquircleContainer({
     child: pageHost,
-    radius: RADIUS.lg,
+    radius: RADIUS.sm,   // 10px macOS menu corner
     gloss: true,
     useShellOpacity: true,
     borderColor: { r: 1, g: 1, b: 1, a: 0.05 },

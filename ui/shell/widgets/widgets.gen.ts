@@ -9,13 +9,18 @@ import { AtomicWidget } from "../common/widget-kit"
 import battery from "./battery"
 import bluetooth from "./bluetooth"
 import brightness from "./brightness"
+import calendar from "./calendar"
 import clipboard from "./clipboard"
+import clock from "./clock"
 import cpuMemory from "./cpu-memory"
+import customCommand from "./custom-command"
+import customText from "./custom-text"
 import darkMode from "./dark-mode"
 import ethernet from "./ethernet"
 import focus from "./focus"
 import media from "./media"
 import nightLight from "./night-light"
+import notes from "./notes"
 import screenrecord from "./screenrecord"
 import screenshot from "./screenshot"
 import volume from "./volume"
@@ -27,13 +32,18 @@ export const ALL_WIDGETS: AtomicWidget[] = [
     battery,
     bluetooth,
     brightness,
+    calendar,
     clipboard,
+    clock,
     cpuMemory,
+    customCommand,
+    customText,
     darkMode,
     ethernet,
     focus,
     media,
     nightLight,
+    notes,
     screenrecord,
     screenshot,
     volume,

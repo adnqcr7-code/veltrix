@@ -12,6 +12,7 @@ import status, { ISLAND_OVERVIEW, ISLAND_PLAYER, ISLAND_BATTERY, ISLAND_AGENT } 
 import inputYield from "./core/InputYield"
 import { selectedPlayer } from "./core/MediaService"
 import shellActions from "./core/ShellActions"
+import { relativeWorkspace, parseRelativeWorkspace } from "./core/workspace-nav"
 import { startNotifClient } from "./core/notifd"
 import { currentLocale } from "./core/i18n"
 import { applyLocaleDirection } from "../lib/rtl"
@@ -25,6 +26,8 @@ import { describeConfig, getConfigValue, getAllConfigValues, setConfigValue, set
 import { exportConfigService } from "./core/ConfigService"
 import { registerConfigEntries } from "./config-entries"
 import { exportConsentService } from "./surfaces/consent/ConsentService"
+import { registerSystemGuard } from "./surfaces/system-guard/SystemGuardModal"
+import FinderWindow from "./surfaces/finder/Finder"
 import { exportScreenShareService } from "./surfaces/screenshare/ScreenShareService"
 import { startWifiSecretsDialogs } from "./common/WifiSecretsAgent"
 import { configLocations } from "./surfaces/settings/configLocations"
@@ -33,10 +36,12 @@ import { fireSessionStartedOnce } from "./core/Hooks"
 import { bindCursorThemeRefresh, bindCursorRepaintOnEnter } from "./common/CursorRefresh"
 import { bindInterfaceIconRefresh } from "./common/IconThemeRefresh"
 import compositor, { onHyalo, settings as compositorSettings } from "./core/CompositorState"
+import { cycleOrder, isMinimizedClient } from "./core/minimize-state"
 import queryUI from "./core/UITree"
-import Wallpaper, { TRANSITIONS, ROTATIONS } from "./core/WallpaperManager"
+import Wallpaper, { TRANSITIONS, ROTATIONS, FITS } from "./core/WallpaperManager"
 import workspaceModes, { type WorkspaceMode } from "./core/WorkspaceModes"
 import { startDevLogWatch } from "./core/DevLogWatch"
+import { startHungWatchdog } from "./core/HungApps"
 import { startNightLightSync } from "./core/NightLightSync"
 import { startAppearanceHooks } from "./core/AppearanceHooks"
 import { startAppearanceSync } from "./core/AppearanceSync"
@@ -73,6 +78,9 @@ import { syncConstants } from "./surfaces/dock/DockPhysics"
 import { onDockSettingsChanged, dockSettings } from "./surfaces/dock/state"
 import Bar from "./surfaces/bar/Bar"
 import AgentPointer, { isAgentPointerActive } from "./surfaces/agent-pointer/AgentPointer"
+import DesktopWidgets, { addAssistantWidget } from "./surfaces/desktop-widgets/DesktopWidgets"
+import AnimatedWallpaperSurface from "./surfaces/animated-wallpaper/AnimatedWallpaper"
+import AnimatedWallpaper from "./core/AnimatedWallpaper"
 import { requestSettings } from "./core/SettingsAppClient"
 import { settingsMonitorRequest, recoverSettingsDisplayPreviews } from "./core/SettingsMonitorService"
 import { takeUserCancel } from "./core/NetworkCancels"
@@ -108,6 +116,9 @@ setKitAppearance({
   overlayOpacity: () => Theme.overlayOpacity,
   reduceTransparency: () => Theme.reduceTransparency,
   glassFrost: () => Theme.glassFrost,
+  materialEffective: () => Theme.materialEffective,
+  materialSpecular: () => Theme.materialSpec.specular,
+  materialEdge: () => Theme.materialSpec.edge,
   chromeIsDark:   (widget) => widget ? chromeIsDarkFor(widget) : Theme.chromeIsDark,
 })
 
@@ -143,6 +154,7 @@ interface ShellWindow {
   close(): void
   hide(): void
   present(): void
+  editWidgets?(): void
   toggle?(): void
 }
 
@@ -153,6 +165,10 @@ interface ShellWindow {
 // Entries may return a Promise (requestHandler already awaits it — agentPointer
 // resolves when the fake cursor lands; the GJS main loop stays free meanwhile).
 const ipc: Record<string, ((...args: string[]) => string | void | Promise<string | void>) | undefined> = {}
+
+// True between hideForLock and showAfterLock. dumpState flags.locked reads
+// it; the Assistant daemon refuses computer-use while it is set.
+let sessionLocked = false
 
 // What the Activity Island COVERS on screen, monitor-relative — capsule plus the
 // revealed mode, or null when the island paints nothing. Also populated by main().
@@ -186,6 +202,7 @@ interface IpcCommand {
 function resolveWindow(arg?: string): any | null {
   const q = (arg ?? "").trim()
   if (!q) return null
+  if (q === "focused") return compositor.focusedClient ?? null
   const clients = (compositor.clients ?? []) as any[]
   const norm = (s?: string) => (s ?? "").toLowerCase()
   if (q.startsWith("0x")) {
@@ -315,7 +332,7 @@ const IPC_COMMANDS: Record<string, IpcCommand> = {
     run: args => String(takeUserCancel(args[0] ?? "")),
   },
   settingsWallpaper: {
-    desc: "Settings' wallpaper control plane: set, transition, rotation or preview",
+    desc: "Settings' wallpaper control plane: set, transition, rotation, preview, fit, focal or caps",
     run: async args => {
       const [verb, value, transition] = args
       if (verb === "set" && args.length === 3 && TRANSITIONS.includes(transition as any)) {
@@ -326,9 +343,22 @@ const IPC_COMMANDS: Record<string, IpcCommand> = {
         else await Wallpaper.setTransition(value as any)
       } else if (verb === "rotation" && args.length === 2 && ROTATIONS.includes(value as any)) {
         await Wallpaper.setRotation(value as any)
+      } else if (verb === "fit" && args.length === 2 && FITS.includes(value as any)) {
+        await Wallpaper.setFitMode(value as any)
+      } else if (verb === "focal" && args.length === 3
+          && Number.isFinite(Number(value)) && Number.isFinite(Number(transition))) {
+        await Wallpaper.setFocal({ x: Number(value), y: Number(transition) })
+      } else if (verb === "caps" && args.length === 3) {
+        await Wallpaper.setCaps({ fps: Number(value), maxHeight: Number(transition) })
       } else throw Error("Invalid wallpaper request")
       return "ok"
     },
+  },
+  addDesktopWidget: {
+    desc: "Create and add a desktop widget: args clock|calendar|battery|cpu_memory|weather|notes|text, S|M|L, then a plain message up to 160 characters for text only",
+    run: args => agentConfig.allowConfigWrite
+      ? addAssistantWidget(args)
+      : "config writes are disabled — enable them in Settings → AI",
   },
   widgetCatalog: {
     desc: "Read the versioned widget catalogue or change placement: widgetCatalog [list | bar <id> <true|false> | cc <id> <true|false> | mode <id> <always|active> | editBarOrder]",
@@ -339,6 +369,7 @@ const IPC_COMMANDS: Record<string, IpcCommand> = {
     run: args => ipc.openAppSettings?.(args[0] ?? ""),
   },
   toggleOverview: { desc: "Toggle the workspaces overview", run: () => ipc.toggleOverview?.() },
+  openFinder: { desc: "Open Files (Finder), optionally at a folder path or file:// URI: openFinder [path]", run: args => ipc.openFinder?.(args[0]) },
   setWallpaper: {
     desc: "Set the desktop wallpaper (`setWallpaper <path> [transition]`). Transition defaults to random if omitted.",
     aliases: ["set-wallpaper"],
@@ -391,6 +422,10 @@ const IPC_COMMANDS: Record<string, IpcCommand> = {
       return mode === "" ? "island closed" : `island set to ${mode}`
     },
   },
+  toggleDesktopWidgets: {
+    desc: "Toggle desktop widget editing on the active display",
+    run: () => shellActions.editDesktopWidgets?.(),
+  },
   toggleAbout: {
     desc: "Toggle the About window (system info card, window `veltrix-about`) — the deterministic hook " +
       "for the system-menu item. Pair with `queryUI .about-spec-val@about` or dumpState `overlays.about` to verify.",
@@ -424,7 +459,7 @@ const IPC_COMMANDS: Record<string, IpcCommand> = {
     },
   },
   agentPointer: {
-    desc: "PURELY VISUAL — drives the fake AI-cursor overlay that mirrors computer-use pointer actions; it never injects input (veltrix-input does that underneath). Grammar: `agentPointer click|rightclick|move|scroll <gx> <gy> [from <bx> <by>]` or `agentPointer drag <gx> <gy> <gx2> <gy2> [from <bx> <by>]` (global logical px; the request resolves when the cursor LANDS on the target), then `agentPointer confirm` (the real action fired → click ripple, or for `move` just the linger: a hover presses nothing, so it must not ripple) or `agentPointer cancel` (aborted → fade out, no ripple). Called by veltrix-click; action kinds obey the allowComputerControl gate.",
+    desc: "PURELY VISUAL — drives the fake AI-cursor overlay that mirrors computer-use pointer actions; it never injects input (veltrix-input does that underneath). Grammar: `agentPointer click|rightclick|move|scroll <gx> <gy> [from <bx> <by>] [label <words…>]` or `agentPointer drag <gx> <gy> <gx2> <gy2> [from <bx> <by>] [label <words…>]` (blue cursor + action-label pill) (global logical px; the request resolves when the cursor LANDS on the target), then `agentPointer confirm` (the real action fired → click ripple, or for `move` just the linger: a hover presses nothing, so it must not ripple) or `agentPointer cancel` (aborted → fade out, no ripple). Called by veltrix-click; action kinds obey the allowComputerControl gate.",
     run: args => ipc.agentPointer?.(...args),
   },
   yieldInput: {
@@ -517,11 +552,18 @@ const IPC_COMMANDS: Record<string, IpcCommand> = {
         compositor.focusWorkspace(id)
         return `switched to workspace ${id}`
       }
-      // Relative shorthand +N/-N → the cycle-incl-empty form the wheel binds use.
-      const rel = a.match(/^([+-])(\d+)$/)
-      const arg = rel ? `e${rel[1]}${rel[2]}` : a
-      compositor.focusWorkspaceArg(arg)
-      return `switched workspace (${arg})`
+      // Relative +N/-N steps numerically through the fixed five desktops,
+      // empty ones included, clamped at the ends (core/workspace-nav.ts).
+      // The compositors' e±1 steps only among EXISTING workspaces, which
+      // trapped a fresh session on Desktop 1 (owner, 2026-12-28).
+      const step = parseRelativeWorkspace(a)
+      if (step !== null) {
+        const id = relativeWorkspace(compositor.focusedWorkspaceId || 1, step)
+        compositor.focusWorkspace(id)
+        return `switched to workspace ${id}`
+      }
+      compositor.focusWorkspaceArg(a)
+      return `switched workspace (${a})`
     },
   },
   getWorkspaceMode: {
@@ -599,6 +641,32 @@ const IPC_COMMANDS: Record<string, IpcCommand> = {
       }
     },
   },
+  minimizeWindow: {
+    desc: "Minimize a window by address (from listWindows) or class/title — Hyalo's real minimize, Hyprland's park on special:veltrix-dock. The dock (or focusWindow) brings it back to the desktop it left. No argument minimizes the focused window.",
+    run: async args => {
+      const w = args[0] ? resolveWindow(args[0]) : compositor.focusedClient
+      if (!w) return args[0] ? `no window matching "${args[0]}" — see listWindows` : "no focused window to minimize"
+      await compositor.minimizeWindow(w.address)
+      return `minimized ${w.class}: ${w.title}`
+    },
+  },
+  cycleWindows: {
+    desc: "Alt-Tab: focus the next (or `prev`) window on the focused desktop, minimized windows included — focusing one restores it. The Hyprland keybinds call this; Hyalo cycles in the compositor.",
+    run: async args => {
+      const forward = (args[0] ?? "next").toLowerCase() !== "prev"
+      const ws = compositor.focusedWorkspaceId
+      const here = (compositor.clients ?? []).filter((c: any) =>
+        c.workspace?.id === ws || isMinimizedClient(c))
+      const order = cycleOrder(here as any[])
+      if (!order.length) return "no windows to cycle"
+      const bare = (x?: string) => (x ?? "").toLowerCase().replace(/^0x/, "")
+      const pos = order.findIndex((c: any) => bare(c.address) === bare(compositor.focusedClient?.address))
+      const next = pos < 0 ? order[0]
+        : order[(pos + (forward ? 1 : order.length - 1)) % order.length]
+      await compositor.focusWindow(next.address)
+      return `focused ${next.class}: ${next.title}`
+    },
+  },
   closeWindow: {
     desc: "Close a window by address (from listWindows) or class/title (`closeWindow 0x..`). Asks the window to close (may prompt to save) — not a kill. Gated by Settings → AI.",
     run: args => {
@@ -620,8 +688,11 @@ const IPC_COMMANDS: Record<string, IpcCommand> = {
     run: args => {
       const w = resolveWindow(args[0])
       if (!w) return `no window matching "${args[0] ?? ""}" — see listWindows`
-      const id = parseInt(args[1] ?? "", 10)
-      if (isNaN(id)) return "usage: moveWindowToWorkspace <window> <workspaceId>"
+      const step = parseRelativeWorkspace(args[1] ?? "")
+      const id = step !== null
+        ? relativeWorkspace((w.workspace?.id as number) || compositor.focusedWorkspaceId || 1, step)
+        : parseInt(args[1] ?? "", 10)
+      if (isNaN(id)) return "usage: moveWindowToWorkspace <window> <workspaceId|+1|-1>"
       compositor.sendToWorkspace(w.address, id)
       return `moved ${w.class} → workspace ${id}`
     },
@@ -888,6 +959,9 @@ const IPC_COMMANDS: Record<string, IpcCommand> = {
             barOverflowOpen: status.bar_overflow_open,
             ccDetailId: status.cc_detail_id,
             agentPointer: isAgentPointerActive(),
+            // Computer-use refuses while locked (daemon lockedRefusal);
+            // set by hideForLock/showAfterLock below.
+            locked: sessionLocked,
           },
           // WHO HOLDS THE KEYBOARD. The compositor will not tell you: `hyprctl
           // activewindow` reports the focused WINDOW (which stays put while a layer
@@ -1081,6 +1155,9 @@ app.start({
     // Development mode only: a CRITICAL in this shell's log becomes a critical
     // notification (the client above has to exist first). See core/DevLogWatch.ts.
     startDevLogWatch()
+    // Hung-app watchdog: D-Bus Peer.Ping per window-owning app; badges the
+    // Force Quit dialog and notifies once per episode. See core/HungApps.ts.
+    startHungWatchdog()
 
     // hyprsunset and the schedule, from org.veltrix.night-light — here and nowhere else,
     // so a change from any process applies once. See core/NightLightSync.ts.
@@ -1147,6 +1224,7 @@ app.start({
     // The XDG portal's consent prompts (camera, microphone, location…), drawn here
     // on behalf of bin/veltrix-portal. NOT an IPC command — see the file.
     exportConsentService()
+    registerSystemGuard()  // system-file delete guard modal (2026-12-28)
     // What a call may share of the screen, asked on behalf of xdg-desktop-portal-wlr
     // (bin/veltrix-share-chooser). NOT an IPC command either — see the file.
     exportScreenShareService()
@@ -1303,6 +1381,20 @@ app.start({
         if (dockWin) { (dockWin as any).gdkmonitor ??= monitor; windows.add(dockWin) }
         if (dockWin) bindCursorRepaintOnEnter(dockWin as any)
         // Fake AI cursor (created UNMAPPED — zero cost until an action plays)
+        // Moving wallpaper: BACKGROUND layer per monitor, created BEFORE
+        // the desktop widgets so it stacks under their cards (same layer:
+        // creation order is stacking order) and over awww's static underlay.
+        try {
+          const animatedWin = AnimatedWallpaperSurface(monitor)
+          ;(animatedWin as any).gdkmonitor ??= monitor
+          windows.add(animatedWin as any)
+        } catch (e) { console.error("[AnimatedWallpaper] failed to build:", e) }
+        // Desktop widgets: BACKGROUND layer per monitor (widgets lane).
+        try {
+          const desktopWidgetsWin = DesktopWidgets(monitor)
+          ;(desktopWidgetsWin as any).gdkmonitor ??= monitor
+          windows.add(desktopWidgetsWin as any)
+        } catch (e) { console.error("[DesktopWidgets] failed to build:", e) }
         const pointerWin = AgentPointer(monitor)
         ;(pointerWin as any).gdkmonitor ??= monitor
         windows.add(pointerWin as any);
@@ -1491,6 +1583,10 @@ app.start({
       if (status.about_open) try { AboutWindow() } catch (e) { console.error("[About] failed:", e) }
     })
     const lockScreen = () => {
+      sessionLocked = true
+      AnimatedWallpaper.setLocked(true) // moving wallpaper pauses under the lock
+      // Never act on the lockscreen: halt any Assistant turn in flight.
+      if (agentService.busy) agentService.cancel()
       windows.forEach(w => {
         // Why hide at all, when ext-session-lock-v1 already hides every layer?
         // Because the protocol only covers the steady state. Hyprland's
@@ -1526,6 +1622,8 @@ app.start({
       })
     }
     const unlockScreen = () => {
+      sessionLocked = false
+      AnimatedWallpaper.setLocked(false)
       // A rotation set to "on each unlock" advances here — before the Hyalo
       // early return, because the wallpaper still changes on Hyalo unlocks
       // even though nothing was hidden.
@@ -1562,9 +1660,12 @@ app.start({
       if (!agentConfig.allowComputerControl)
         return "computer-control is disabled — the agent-pointer visual only plays for gated actions"
       const rest = args.slice(1)
-      const fi = rest.indexOf("from")
-      const coords = (fi >= 0 ? rest.slice(0, fi) : rest).map(Number)
-      const fromPair = (fi >= 0 ? rest.slice(fi + 1, fi + 3) : []).map(Number)
+      const li = rest.indexOf("label")
+      const label = li >= 0 ? rest.slice(li + 1).join(" ").slice(0, 42) : ""
+      const head = li >= 0 ? rest.slice(0, li) : rest
+      const fi = head.indexOf("from")
+      const coords = (fi >= 0 ? head.slice(0, fi) : head).map(Number)
+      const fromPair = (fi >= 0 ? head.slice(fi + 1, fi + 3) : []).map(Number)
       const [gx, gy, gx2, gy2] = coords
       if (!isFinite(gx) || !isFinite(gy)) return "agentPointer: numeric <gx> <gy> required"
       if (kind === "drag" && (!isFinite(gx2) || !isFinite(gy2)))
@@ -1577,7 +1678,8 @@ app.start({
         } catch { return false }
       }) ?? pointers[0]
       return target.agentPointerRun(kind, gx, gy, gx2, gy2,
-        isFinite(fbx) ? fbx : undefined, isFinite(fby) ? fby : undefined)
+        isFinite(fbx) ? fbx : undefined, isFinite(fby) ? fby : undefined,
+        label || undefined)
     }
 
     // Register IPC handlers (used by requestHandler)
@@ -1587,16 +1689,24 @@ app.start({
     ipc.openAppSettings = openAppSettings
     ipc.openSettingsPage = openSettingsPage
     ipc.toggleOverview = toggleOverview
+    ipc.openFinder = (path?: string) => { FinderWindow(path) }
     ipc.toggleBarOverlay = toggleBarOverlay
     ipc.lockScreen = lockScreen
     ipc.unlockScreen = unlockScreen
 
     // Typed shared registry used by Dock, DockItem, Bar, AppGrid widgets
     shellActions.toggleAppGrid = toggleAppGrid
+    shellActions.editDesktopWidgets = () => {
+      const connector = pointerMonitor() || compositor.focusedMonitor?.name
+      const editors = [...windows].filter(w => w.editWidgets)
+      const target = editors.find(w => w.gdkmonitor?.get_connector() === connector) ?? editors[0]
+      target?.editWidgets?.()
+    }
     shellActions.openSettings = openSettings
     shellActions.openSettingsPage = openSettingsPage
     shellActions.openAppSettings = openAppSettings
     shellActions.toggleOverview = toggleOverview
+    shellActions.openFinder = (path?: string) => { FinderWindow(path) }
     shellActions.toggleBarOverlay = toggleBarOverlay
     shellActions.lockScreen = lockScreen
     shellActions.unlockScreen = unlockScreen

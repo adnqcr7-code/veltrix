@@ -52,6 +52,18 @@ window.veltrix-dock-window,
         opacity: 0.3;
     }
 
+    /* --- Pressed --- The reference icon darkens under the press; the class
+       is DockItem's GestureClick (pressed/released/cancel). On the icon,
+       not the item, so the running dot stays at full strength. */
+    .cd-item .cd-icon-container > .cd-icon,
+    .cd-item .cd-icon-container > image {
+        transition: opacity 90ms ease-out;
+    }
+    .cd-item.cd-pressed .cd-icon-container > .cd-icon,
+    .cd-item.cd-pressed .cd-icon-container > image {
+        opacity: 0.62;
+    }
+
     /* --- Keyboard walk (Super+Ctrl+D) ---
        The ICON is the stop (DockItem says why it is not its box). App icons have no
        common silhouette — each is the app's own drawing — so the ring is the design
@@ -64,13 +76,27 @@ window.veltrix-dock-window,
         &:focus-visible { @include veltrix-focus-ring; }
     }
 
-    /* --- Separator - dark hairline --- */
+    /* --- Separator ---
+       The reference's section break: a hairline at a fraction of the text
+       ink (white on the dark glass, black on the light — the token already
+       flips with the mode), ~62% of the pill tall (DockPhysics), with more
+       air round it than between icons. At full disabled-ink it read as a
+       solid rule sawing the dock in two. */
     .cd-separator {
         min-width: 1px;
-        background-color: var(--veltrix-text-disabled);
+        min-height: 1px;
+        // design2: a fading hairline (brightest mid-height, gone at the
+        // ends) at higher ink — flat 34% was invisible before the trash,
+        // especially on light glass. Vertical dock rotates via the same
+        // gradient reading across its short axis.
+        background-image: linear-gradient(to bottom,
+            transparent 0%,
+            color-mix(in srgb, var(--veltrix-text) 34%, transparent) 18%,
+            color-mix(in srgb, var(--veltrix-text) 34%, transparent) 82%,
+            transparent 100%);
         margin: 0;
         box-shadow: none;
-        border-radius: 0px;
+        border-radius: 1px;
     }
 
     /* --- Symbolic icon colour ---

@@ -9,6 +9,7 @@ import GLib from "gi://GLib"
 const strings = {
   en: {
     password:           "Password",
+    welcomeBack:    "Welcome back",
     unlock:             "Unlock",
     unlocking:          "Verifying…",
     wrongPassword:      "Wrong password",
@@ -21,6 +22,7 @@ const strings = {
   },
   es: {
     password:           "Contraseña",
+    welcomeBack:    "Bienvenido de nuevo",
     unlock:             "Desbloquear",
     unlocking:          "Verificando…",
     wrongPassword:      "Contraseña incorrecta",
@@ -33,6 +35,7 @@ const strings = {
   },
   fr: {
     password:           "Mot de passe",
+    welcomeBack:    "Bon retour",
     unlock:             "Déverrouiller",
     unlocking:          "Vérification…",
     wrongPassword:      "Mot de passe incorrect",
@@ -45,6 +48,7 @@ const strings = {
   },
   de: {
     password:           "Passwort",
+    welcomeBack:    "Willkommen zurück",
     unlock:             "Entsperren",
     unlocking:          "Überprüfung…",
     wrongPassword:      "Falsches Passwort",
@@ -57,6 +61,7 @@ const strings = {
   },
   it: {
     password:           "Password",
+    welcomeBack:    "Bentornato",
     unlock:             "Sblocca",
     unlocking:          "Verifica…",
     wrongPassword:      "Password errata",
@@ -69,6 +74,7 @@ const strings = {
   },
   "pt-BR": {
     password:           "Senha",
+    welcomeBack:    "Bem-vindo de volta",
     unlock:             "Desbloquear",
     unlocking:          "Verificando…",
     wrongPassword:      "Senha incorreta",
@@ -81,6 +87,7 @@ const strings = {
   },
   "pt-PT": {
     password:           "Palavra-passe",
+    welcomeBack:    "Bem-vindo de volta",
     unlock:             "Desbloquear",
     unlocking:          "A verificar…",
     wrongPassword:      "Palavra-passe incorreta",
@@ -93,6 +100,7 @@ const strings = {
   },
   pl: {
     password:           "Hasło",
+    welcomeBack:    "Witaj ponownie",
     unlock:             "Odblokuj",
     unlocking:          "Weryfikacja…",
     wrongPassword:      "Nieprawidłowe hasło",
@@ -105,6 +113,7 @@ const strings = {
   },
   nl: {
     password:           "Wachtwoord",
+    welcomeBack:    "Welkom terug",
     unlock:             "Ontgrendelen",
     unlocking:          "Verifiëren…",
     wrongPassword:      "Onjuist wachtwoord",
@@ -117,6 +126,7 @@ const strings = {
   },
   ru: {
     password:           "Пароль",
+    welcomeBack:    "С возвращением",
     unlock:             "Разблокировать",
     unlocking:          "Проверка…",
     wrongPassword:      "Неверный пароль",
@@ -129,6 +139,7 @@ const strings = {
   },
   "zh-CN": {
     password:           "密码",
+    welcomeBack:    "欢迎回来",
     unlock:             "解锁",
     unlocking:          "正在验证…",
     wrongPassword:      "密码错误",
@@ -141,6 +152,7 @@ const strings = {
   },
   ja: {
     password:           "パスワード",
+    welcomeBack:    "おかえりなさい",
     unlock:             "ロック解除",
     unlocking:          "確認中…",
     wrongPassword:      "パスワードが違います",
@@ -153,6 +165,7 @@ const strings = {
   },
   ar: {
     password:           "كلمة المرور",
+    welcomeBack:    "مرحباً بعودتك",
     unlock:             "فتح القفل",
     unlocking:          "جاري التحقق…",
     wrongPassword:      "كلمة مرور خاطئة",

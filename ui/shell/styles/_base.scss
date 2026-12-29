@@ -23,14 +23,20 @@
     /* --- Brand Colors (Dynamic) --- */
     /* Real values are injected by VeltrixTheme.ts generateTokensCss (mode-aware).
        Fallbacks below are safe defaults for startup/non-fluid mode. */
-    --veltrix-accent: #00E5FF;
+    /* Brand blue: #027CFE is the FILL (selection, controls, white ink on
+       top); #0333BB is the deep end for gradients/pressed. Link TEXT is a
+       third value — #027CFE on white is 3.95:1, under AA for 13px text, so
+       light-mode links use #0263D6 (5.59:1) and dark-mode links #4DA3FF
+       (6.35:1 on #1E1E1E); see .type-link in _components.scss. Runtime
+       engine owns the live accent; these are startup fallbacks. */
+    --veltrix-accent: #027CFE;
     --veltrix-accent-fg: #ffffff;
-    --veltrix-accent-rgb: 0, 229, 255;
-    --veltrix-accent-30: rgba(0, 229, 255, 0.3);
-    --veltrix-accent-10: rgba(0, 229, 255, 0.1);
+    --veltrix-accent-rgb: 2, 124, 254;
+    --veltrix-accent-30: rgba(2, 124, 254, 0.3);
+    --veltrix-accent-10: rgba(2, 124, 254, 0.1);
 
     /* --- Surface & Backgrounds --- */
-    --veltrix-bg: rgba(22, 22, 34, 0.5);
+    --veltrix-bg: rgba(30, 30, 32, 0.55);  /* graphite, never blue-black (macOS material) */
     --veltrix-surface-back: rgba(255, 255, 255, 0.04);   /* very subtle bg */
     --veltrix-surface: rgba(255, 255, 255, 0.08);
     --veltrix-surface-hover: rgba(255, 255, 255, 0.12);
@@ -40,15 +46,23 @@
     --veltrix-state-hover: rgba(255, 255, 255, 0.08);
     --veltrix-state-pressed: rgba(255, 255, 255, 0.20);
     /* Accent-tinted persistent selection (VeltrixTheme overrides per mode). */
-    --veltrix-state-selected: rgba(0, 229, 255, 0.22);
+    --veltrix-state-selected: rgba(2, 124, 254, 0.28);
 
-    /* --- Typography ---
-       VeltrixTheme.ts overrides these at runtime with dark/light-aware values.
-       (#ffffff for dark, #000000 for light). These are just startup fallbacks. */
-    --veltrix-text: rgba(255, 255, 255, 0.95);
-    --veltrix-text-secondary: rgba(255, 255, 255, 0.8);
-    --veltrix-text-dim: rgba(255, 255, 255, 0.55);
-    --veltrix-text-disabled: rgba(255, 255, 255, 0.3);
+    /* --- Typography: label tiers (typography lane, 2026-12-28) ---
+       VeltrixTheme.ts overrides these at runtime per mode; fallbacks are
+       the DARK set. Dark ink is navy-tinted white (#E9EFF8), never pure
+       white; light ink is brand navy #0A1E40, never pure black. Alphas are
+       contrast-checked, not copied from macOS (whose secondary/tertiary
+       fail AA at 13px): dark on #1E1E1E — label .90 = 11.9:1, secondary
+       .62 = 6.3:1, tertiary .42 = 3.7:1 (non-essential only). Light on
+       white — navy .92 = 13.2:1, secondary .64 = 5.1:1 (4.8:1 on #ECECEC),
+       tertiary .42 = 2.6:1 (non-essential only: timestamps, placeholders,
+       disabled — never information the user must read). --veltrix-text-dim
+       is the legacy alias of secondary; new code spends -secondary. */
+    --veltrix-text: rgba(233, 239, 248, 0.90);
+    --veltrix-text-secondary: rgba(233, 239, 248, 0.62);
+    --veltrix-text-dim: rgba(233, 239, 248, 0.62);
+    --veltrix-text-disabled: rgba(233, 239, 248, 0.42);
     --veltrix-surface-strong: rgba(255, 255, 255, 0.3);
 
     /* --- Geometry --- (the ladder + its rationale: ui/lib/veltrix-kit/styles/_tokens.scss) */
@@ -57,21 +71,30 @@
     /* --- Semantic Colors --- */
     --veltrix-danger: #ff3b30;
     --veltrix-danger-rgb: 255, 59, 48;
-    --veltrix-warning: #ff9500;   /* WARNING_HEX (status-colors.ts); VeltrixTheme overrides at runtime */
+    --veltrix-warning: #ff9f0a;   /* WARNING_HEX (status-colors.ts); VeltrixTheme overrides at runtime */
 
     /* --- Borders & Shadows ---
        Recalibrated to a subtle "whisper" range (small blur, low alpha).
        VeltrixTheme.ts overrides these per mode at runtime (dark = heavier).
        Fallbacks below are the DARK set (startup default). */
-    --veltrix-border: rgba(127, 127, 127, 0.15);
-    --veltrix-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.20), 0 1px 1px rgba(0, 0, 0, 0.16);
-    --veltrix-shadow-md: 0 2px 8px rgba(0, 0, 0, 0.28), 0 1px 2px rgba(0, 0, 0, 0.18);
+    --veltrix-border: rgba(255, 255, 255, 0.10);  /* macOS separator hairline */
+    --veltrix-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(0, 0, 0, 0.20);
+    --veltrix-shadow-md: 0 10px 34px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.28);  /* macOS menu shadow */
+
+    /* --- Window chrome (2026-12-28) --- mirrors defaults/gtk-4.0/gtk.css +
+       config/hypr/hyprland.lua ROUNDING; change all three together.
+       Navy-tinted shadow/hairline from the logo (#0A1E40), never neutral black. */
+    --veltrix-window-radius: 16px;
+    --veltrix-window-toolbar-height: 44px;
+    --veltrix-window-hairline: rgba(10, 30, 64, 0.45);
+    --veltrix-window-shadow: 0 28px 72px rgba(2, 8, 24, 0.55), 0 6px 20px rgba(2, 8, 24, 0.34), 0 0 0 1px rgba(10, 30, 64, 0.45); /* design3 depth */
+    --veltrix-window-shadow-inactive: 0 14px 44px rgba(2, 8, 24, 0.38), 0 3px 10px rgba(2, 8, 24, 0.24), 0 0 0 1px rgba(10, 30, 64, 0.28);
 
     /* --- Popover surfaces ---
        VeltrixTheme floors the bg alpha (≥0.38) so compositor blur applies.
        Fallbacks below are the DARK set. */
-    --veltrix-popover-bg: rgba(22, 22, 34, 0.85);
-    --veltrix-popover-border: rgba(255, 255, 255, 0.14);
+    --veltrix-popover-bg: rgba(40, 40, 42, 0.78);
+    --veltrix-popover-border: rgba(255, 255, 255, 0.10);
 
     /* --- Component-specific --- */
     --veltrix-thumb: #ffffff;

@@ -19,13 +19,14 @@ const bannerClaims = new Map<number, string>()
 export function NotificationPopupsWidget(connector = "") {
     const box = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL,
-        spacing: 16,   // between the banners' glass (12 between their boxes until #762)
-        css_classes: ["notif-popup-container"],
+        spacing: 10,   // macOS banner stack gap
+        css_classes: ["notif-popup-container", "mac-notif-stack"],
         valign: Gtk.Align.START,
-        halign: Gtk.Align.CENTER,
-        // Same width as the NC cards (one NotificationCapsule, one size).
-        // Position (top margin, centered) is owned by Bar.tsx — top-CENTER,
-        // 6 px under the top edge, phone-style (Adnan, 2026-11-13).
+        // macOS banners hang top-RIGHT under the menu bar. Bar.tsx currently
+        // overrides this to CENTER (phone-style, 2026-11-13) and owns the
+        // margins/input region — the coordinator must flip Bar's
+        // `popups.halign` to END + margin_end/margin_top for this to land.
+        halign: Gtk.Align.END,
         width_request: GRID_WIDTH,
     })
 
@@ -171,18 +172,16 @@ export function NotificationPopupsWidget(connector = "") {
 
         hardRemove(id)
 
-        // Phone-style entry (Adnan, 2026-11-13): the banner SLIDES DOWN from
-        // the top edge — `riseFrom: 28` travels it 28 px downward as it
-        // appears, pivoted top-center (the banners are top-CENTER now, not
-        // top-right under the clock). `scaleFrom: 1` keeps it at full size
-        // the whole way: no grow-from-small, no scale — just the slide. The
-        // travel is paint-only (ScaleRevealer snapshots it and ends at
-        // identity), so the click target never moves mid-slide (commandment
-        // 9). Bar.tsx's visible-region pad (BANNER_PAD = 40) covers the
-        // travel, or the banner is scissored mid-slide.
+        // macOS entry: the banner settles into the top-right corner —
+        // a short drop (`riseFrom: 14`) with a 0.96→1 spring scale pivoted
+        // top-right. ScaleRevealer has no horizontal travel, so a true
+        // slide-in-from-the-right needs a dx option there (common/, not
+        // this file); the travel is paint-only and ends at identity, so
+        // the click target never moves mid-slide (commandment 9).
+        // Bar.tsx's visible-region pad (BANNER_PAD = 40) covers the travel.
         // Chicken-and-egg: the swipe wiring needs the revealer, the revealer
         // needs a child — born with a stub, real capsule swapped in.
-        const revealer = new ScaleRevealer(new Gtk.Box(), { duration: ANIM_MS, riseFrom: 28, scaleFrom: 1, pivot: "top-center" })
+        const revealer = new ScaleRevealer(new Gtk.Box(), { duration: ANIM_MS, riseFrom: 14, scaleFrom: 0.96, pivot: "top-right" })
         const capsule = buildCapsule(n, id, revealer)
         revealer.setChild(capsule)
 

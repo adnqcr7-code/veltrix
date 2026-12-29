@@ -1,59 +1,63 @@
 @use 'base' as *;
 
 /* ==========================================================================
-   APP GRID — Launchpad Style
-   ========================================================================== */
+   LAUNCHPAD (app grid) — macOS copy, 2026-12-28
+   ==========================================================================
 
-/* ── Window ──
-   The app grid is a panel of the BAR's window since #708 point 3, like every
-   other panel. It was a child of the dock's window until 2026-08-09, then a layer
-   surface of its own (`#veltrix-app-grid`) — two moves, each of which had to carry
-   this file's scope with it, or every rule here would have stopped matching in
-   silence. The window's own transparency is `_bar.scss`'s. */
+   Full-screen blurred wallpaper (the glass squircle is the compositor
+   blur; `.launchpad-root`'s dark scrim dims it the way Launchpad dims the
+   wallpaper), search pill top-centre, 7x5 paged grid, page dots at the
+   bottom. The panel lives in the bar's window since #708 point 3, so this
+   file keeps the bar scope. Motion: Apple easing
+   cubic-bezier(0.16, 1, 0.3, 1); the zoom itself is ScaleRevealer
+   (0.94 → 1, 350ms) configured in AppGrid.tsx. */
 
 #veltrix-bar,
 .veltrix-bar-window {
-    /* ── Search bar ── */
+    /* Dark scrim over the blurred desktop, same family as Mission Control. */
+    .launchpad-root {
+        /* Same scrim-depth recipe as Mission Control (design3 concept):
+           wallpaper glow at centre, navy vignette at the edges. */
+        background: radial-gradient(ellipse at 50% 42%,
+            rgba(10, 30, 64, 0.18) 0%,
+            rgba(8, 24, 54, 0.36) 58%,
+            rgba(4, 14, 36, 0.56) 100%);
+        border-radius: $veltrix-radius-xl;
+    }
+
+    /* ── Search pill (top-centre) ── */
     .app-grid-search-box {
-        background: var(--veltrix-surface-raised);
-        border: 1px solid var(--veltrix-border);
+        // The menu material, so Spotlight follows Settings → Material like
+        // every other slab (was a hardcoded navy alpha no switch could move).
+        background-color: var(--mac-material-menu);
+        background-image: var(--mac-liquid-sheen);
+        border: 1px solid rgba(255, 255, 255, 0.26);
         border-radius: var(--veltrix-radius-pill);
-        // Compact pill: the icon+text are small, so 44px felt like an oversized
-        // touch-target. ~36px reads tight, as a launcher's should.
-        padding: 7px 16px;
-        min-height: 36px;
-        transition: background 0.15s ease, border-color 0.15s ease;
+        padding: 9px 18px;
+        min-height: 40px;
+        box-shadow: 0 10px 28px rgba(2, 10, 32, 0.42),
+                    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+                    inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+        transition: background 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+                    border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 
         &:focus-within,
         &.search-active {
-            border-color: rgba(var(--veltrix-accent-rgb), 0.7);
-            background: var(--veltrix-surface);
+            border-color: #027cfe;
+            background-color: var(--mac-material-popover);
+            box-shadow: 0 0 0 3px rgba(2, 124, 254, 0.38),
+                        0 0 24px rgba(2, 124, 254, 0.35),
+                        0 10px 28px rgba(2, 10, 32, 0.42);
         }
-
-        /* NO accent tint on the icon when the box is focused, and the rule that
-           tried is gone rather than fixed (2026-08-10). It had been dead since
-           #102 anyway — written as `.app-grid-search-box:focus-within &` from
-           inside `.app-grid-search-icon`, which was correct while that rule was
-           top-level but, once the file went inside the window scope, expanded `&`
-           to `#veltrix-app-grid .app-grid-search-icon` and compiled to a window
-           nested inside a search box. Restoring it turned out to be the wrong fix:
-           `.nd-icon` glyphs took their colour from `-gtk-icon-filter: invert(1)`
-           then, so a `color` on them only ever flipped black↔white and an accent
-           token could not reach the pixels. Since #587 they are SYMBOLIC files and
-           `color` does reach them — so an accent magnifier is now possible, and was
-           left undone on its merits rather than blocked: the focus signal is the
-           box's own border and fill, above, which is enough.
-           (Parent-referencing `&` and a scope wrapper still do not mix: when a
-           rule needs an ancestor's state, nest it under that ancestor.) */
     }
 
     .app-grid-search-icon {
-        color: var(--veltrix-text-dim);
+        color: rgba(255, 255, 255, 0.72);
     }
 
     .app-grid-search-entry {
         background: none;
-        color: var(--veltrix-text);
+        color: rgba(255, 255, 255, 0.96);
         font-size: $fs-body;
         caret-color: var(--veltrix-accent);
     }
@@ -67,15 +71,12 @@
         @include veltrix-reset;
     }
 
-    /* ── FlowBox children ── */
     .app-grid-flow flowboxchild {
         background: transparent;
         border: none;
         box-shadow: none;
         outline: none;
         padding: 0;
-        // Same rung as .app-grid-button below — the child has no inset from this box, so
-        // the two corners are coincident and must not be derived apart.
         border-radius: $veltrix-radius-md;
 
         &:active {
@@ -90,7 +91,7 @@
             box-shadow: none;
 
             .app-grid-plate {
-                box-shadow: 0 0 0 3px rgba(var(--veltrix-accent-rgb), 0.6);
+                box-shadow: 0 0 0 3px #027cfe, 0 12px 30px rgba(2, 10, 32, 0.55);
             }
         }
 
@@ -99,7 +100,7 @@
             background: transparent;
 
             .app-grid-button {
-                background: var(--veltrix-surface);
+                background: rgba(2, 124, 254, 0.18);
             }
         }
     }
@@ -107,90 +108,100 @@
     /* ── App button ── */
     .app-grid-button {
         @include veltrix-reset;
-        border-radius: $veltrix-radius-md;
+        border-radius: $veltrix-radius-lg;
         padding: $space-3 $space-4;
-        transition: background 0.15s ease;
+        transition: background 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 
-        @include veltrix-tile-states;
+        &:hover {
+            background: rgba(255, 255, 255, 0.07);
+
+            .app-grid-plate {
+                box-shadow: 0 20px 44px rgba(2, 10, 32, 0.62),
+                            0 0 0 1.5px rgba(255, 255, 255, 0.28),
+                            inset 0 1px 0 rgba(255, 255, 255, 0.24);
+            }
+        }
     }
 
-    /* ── Icon plate ── */
+    /* ── Icon plate ──
+       Black tile (v5, Adnan 2026-11-12 19:28, eye protection — the same
+       call as the iPad tiles): every Launchpad icon sits on #000, centred.
+       The literal #000 is the spec he named, not a theme token. Size is
+       solved from the monitor in AppGrid.tsx (PLATE). */
     .app-grid-plate {
-        border-radius: var(--veltrix-radius-lg);
-        /* Black tile (v5, Adnan 2026-11-12 19:28, eye protection — the
-           same call as the iPad tiles): every Launchpad icon sits on
-           #000, the 72px icon centred in the 96px plate. The literal
-           #000 is the spec he named, not a theme token. The dock is
-           NOT tiled — the concept dock shows the plain icons. */
+        border-radius: 24px;
         background: #000;
+        box-shadow: 0 16px 36px rgba(2, 10, 32, 0.55),
+                    0 3px 10px rgba(2, 10, 32, 0.40),
+                    inset 0 0 0 1px rgba(255, 255, 255, 0.14),
+                    inset 0 1px 0 rgba(255, 255, 255, 0.20);
+        transition: box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
-    /* ── App item (icon + label) ── */
     .app-grid-item {
-        min-width: 110px;
+        min-width: 130px;
     }
 
-    /* ── Label ── */
+    /* ── Label: white on the blurred wallpaper, like macOS ── */
     .app-grid-label {
-        color: var(--veltrix-text);
+        color: rgba(255, 255, 255, 0.97);
         font-size: $fs-small;
         font-weight: $fw-medium;
-        min-height: 2.5em; // Fixed height for 2 lines — keeps grid rows aligned
-        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+        min-height: 2.5em;
+        text-shadow: 0 1px 3px rgba(2, 10, 32, 0.92);
     }
 
-    /* ── Workspace strip ── */
-    .ws-strip {
-        padding: 0 $space-1;
+    /* ── Page dots ── */
+    .launchpad-dots {
+        background: transparent;
     }
 
-    .ws-strip-item {
-        // 6 + the 2px border below = an 8px inset to the schematic, i.e. $space-2 measured
-        // from the tile's visible edge (the border IS the edge). Derived, not free-hand.
-        padding: 6px;
-        border-radius: $veltrix-radius-md;
-        background: var(--veltrix-surface-back);
-        border: 2px solid var(--veltrix-border);
-        transition: background 0.15s ease, border-color 0.15s ease;
+    .launchpad-dot {
+        @include veltrix-reset;
+        min-width: 9px;
+        min-height: 9px;
+        padding: 0;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.32);
+        transition: background 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 
-        &.hover {
-            background: var(--veltrix-surface-hover);
-            box-shadow: inset 0 0 0 1px var(--veltrix-border);
+        &:hover {
+            background: rgba(255, 255, 255, 0.70);
         }
 
         &.active {
-            background: rgba(var(--veltrix-accent-rgb), 0.07);
-            border-color: rgba(var(--veltrix-accent-rgb), 0.55);
-        }
-
-        &.keyboard-focus {
-            background: rgba(var(--veltrix-accent-rgb), 0.15);
-            border-color: var(--veltrix-accent);
-        }
-    }
-
-    .ws-strip-label {
-        font-size: $fs-caption;
-        font-weight: $fw-semibold;
-        color: var(--veltrix-text-dim);
-        min-width: 110px;
-
-        // Active state shown by .ws-strip-item.active (accent bg + border); the
-        // label just brightens to full text colour (never accent on text).
-        &.active {
-            color: var(--veltrix-text);
+            background: rgba(255, 255, 255, 0.97);
+            box-shadow: 0 0 10px rgba(160, 205, 255, 0.80);
         }
     }
 
     /* ── No results ── */
     .app-grid-no-results-icon {
-        color: var(--veltrix-text-disabled);
+        color: rgba(140, 190, 255, 0.60);
         margin-bottom: 4px;
     }
 
     .app-grid-no-results-label {
-        color: var(--veltrix-text-dim);
+        color: rgba(255, 255, 255, 0.82);
         font-size: $fs-body;
         font-weight: $fw-regular;
+        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
     }
+}
+
+/* Light skin: navy scrim lightens, search pill goes pale glass with navy
+   ink; labels stay white over the dimmed wallpaper, as macOS. */
+#veltrix-bar.veltrix-skin-light, .veltrix-bar-window.veltrix-skin-light {
+    .launchpad-root {
+        background: radial-gradient(ellipse at 50% 42%,
+            rgba(10, 30, 64, 0.22) 0%,
+            rgba(8, 24, 54, 0.38) 58%,
+            rgba(4, 14, 36, 0.54) 100%);
+    }
+    .app-grid-search-box {
+        background: rgba(245, 248, 255, 0.55);
+        border-color: rgba(10, 30, 64, 0.18);
+    }
+    .app-grid-search-icon { color: rgba(10, 30, 64, 0.62); }
+    .app-grid-search-entry { color: #0a1e40; }
 }

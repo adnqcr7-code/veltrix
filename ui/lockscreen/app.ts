@@ -193,6 +193,7 @@ async function lockMain() {
   // The desktop's one glass material (#705): on Hyalo the card's capsules are Hyalo's glass.
   registerGlassMaterial({
     reduceTransparency: () => kitAppearance().reduceTransparency?.() === true,
+    material: () => (kitAppearance().materialEffective?.() ?? "glass") as "liquid" | "glass" | "frosted" | "solid",
     panelBlur: () => ({ ...GLASS_BLUR }),
     onChange: (cb) => kitAppearance().onChange(cb),
   })

@@ -1,4 +1,8 @@
 import Gtk from "gi://Gtk?version=4.0"
+import Gio from "gi://Gio"
+import GLib from "gi://GLib"
+import { SHELL_ROOT } from "../../core/Paths"
+import { cairoDraw } from "../../../lib/veltrix-kit/platform/cairo-draw"
 import { clearChildren } from "../../common/dispose"
 import Gdk from "gi://Gdk?version=4.0"
 import app from "../../../lib/veltrix-kit/platform/host"
@@ -17,10 +21,11 @@ import AboutPage from "./pages/About"
 import AppsPage from "./pages/Apps"
 import BluetoothPage from "./pages/Bluetooth"
 import UsersPage from "./pages/Users"
+import AccountsPage from "./pages/Accounts"
 import { manifest, type PageDecl } from "./manifest"
 import { buildPreferencePage } from "./PreferencePage"
 import { beginPage, endPage, clearSearchIndex, getSearchIndex, indexPage, indexPreferencePage, pageBox, runPageRefreshers, type SettingsNav } from "./SettingsHelpers"
-import { t } from "../../core/i18n"
+import { t, currentLocale } from "../../core/i18n"
 import { SUBPAGE_BUILDERS, subpagesOf } from "./subpages"
 import { uiIcon, currentUiIcon } from "../../core/Icons"
 import IconButton from "../../common/IconButton"
@@ -49,6 +54,7 @@ const PAGE_COMPONENTS = {
     widgets: WidgetsPage,
     apps: AppsPage,
     users: UsersPage,
+    accounts: AccountsPage,
     about: AboutPage,
 } satisfies Record<ManifestBuilder, PageComponent>
 
@@ -60,6 +66,27 @@ const _checkNoExtraBuilders: [ExtraBuilders] extends [never] ? true : { error: "
  * Pure GTK4 — no Adwaita dependency.
  */
 
+/* Own-drawn chrome glyphs (chevrons, magnifier): nd-* theme icons render as
+   broken-image blobs wherever the generated theme is absent, and their
+   weight never matched the sidebar chips. Neutral slate reads on both
+   modes; the chips' white glyphs live in ./glyphs/*.svg. */
+function chromeGlyph(kind: "left" | "right" | "search", size = 15): Gtk.DrawingArea {
+    const da = new Gtk.DrawingArea({ width_request: size, height_request: size, valign: Gtk.Align.CENTER, halign: Gtk.Align.CENTER })
+    da.set_draw_func(cairoDraw((_a: any, cr: any, w: number, h: number) => {
+        const s = Math.min(w, h) / 24
+        cr.scale(s, s)
+        cr.setSourceRGBA(0.55, 0.6, 0.7, 1)
+        cr.setLineWidth(2.4); cr.setLineCap(1); cr.setLineJoin(1)
+        if (kind === "left") { cr.moveTo(15, 4.5); cr.lineTo(8, 12); cr.lineTo(15, 19.5); cr.stroke() }
+        else if (kind === "right") { cr.moveTo(9, 4.5); cr.lineTo(16, 12); cr.lineTo(9, 19.5); cr.stroke() }
+        else { cr.arc(10.5, 10.5, 6.5, 0, Math.PI * 2); cr.stroke(); cr.moveTo(15.5, 15.5); cr.lineTo(20.5, 20.5); cr.stroke() }
+    }))
+    return da
+}
+
+const categoryGlyph = (id: string): Gio.FileIcon =>
+    Gio.FileIcon.new(Gio.File.new_for_path(`${SHELL_ROOT}/surfaces/settings/glyphs/${id}.svg`))
+
 export default function Settings(monitor?: Gdk.Monitor) {
     clearSearchIndex()
 
@@ -70,14 +97,14 @@ export default function Settings(monitor?: Gdk.Monitor) {
 
     // ── Navigation controls ───────────────────────────────────────────────────
     const backBtn = new Gtk.Button({
-        child: new Gtk.Image({ gicon: uiIcon("nd-pan-start"), pixel_size: 14, css_classes: ["nd-icon"] }),
+        child: chromeGlyph("left", 14),
         css_classes: ["veltrix-icon-btn", "nav-btn"],
         sensitive: false,
         valign: Gtk.Align.CENTER,
         halign: Gtk.Align.CENTER,
     })
     const forwardBtn = new Gtk.Button({
-        child: new Gtk.Image({ gicon: uiIcon("nd-pan-end"), pixel_size: 14, css_classes: ["nd-icon"] }),
+        child: chromeGlyph("right", 14),
         css_classes: ["veltrix-icon-btn", "nav-btn"],
         sensitive: false,
         valign: Gtk.Align.CENTER,
@@ -107,15 +134,39 @@ export default function Settings(monitor?: Gdk.Monitor) {
     // Order = thematic clusters with title-less dividers (groupStart):
     // 1) connectivity · 2) the bulk (look/shell/behaviour/apps) · 3) system & devices.
     // Derived from manifest.ts (P3 #341) — all top-level pages, in order.
+    // macOS System Settings naming/order, mapped onto the existing Veltrix
+    // pages (no page is renamed underneath — ids, search and IPC are stable).
+    // English only: other locales keep their translated labels rather than
+    // getting English mac names pasted over them.
+    const MAC_LABELS: Record<string, string> = {
+        network: "Wi-Fi", bluetooth: "Bluetooth", appearance: "Appearance",
+        dock: "Desktop & Dock", desktop: "Wallpaper", display: "Displays",
+        audio: "Sound", notifications: "Notifications", accessibility: "Accessibility",
+        input: "Keyboard", apps: "Applications", users: "Users & Groups", accounts: "Accounts",
+        power: "Battery", region: "Language & Region", bar: "Menu Bar",
+        widgets: "Control Centre", interface: "General", about: "About",
+        safety: "Privacy & Security", ai: "Intelligence",
+    }
+    const MAC_ORDER = [
+        "network", "bluetooth", "appearance", "dock", "desktop", "display",
+        "audio", "notifications", "accessibility", "input", "apps", "users", "accounts",
+        "power", "region", "bar", "widgets", "interface", "safety",
+        "halal-audio", "ai", "about",
+    ]
+    const macNames = currentLocale().startsWith("en")
     const categories = (manifest as readonly PageDecl[])
         .filter(p => !p.parent)
         .map(p => ({
             id: p.id,
-            label: t(p.label as any),
+            label: macNames && MAC_LABELS[p.id] ? MAC_LABELS[p.id] : t(p.label as any),
             icon: p.icon ? uiIcon(p.icon) : undefined,
-            groupStart: p.groupStart,
+            groupStart: ["appearance", "notifications", "power", "about"].includes(p.id),
             pageDecl: p,
         }))
+        .sort((a, b) => {
+            const ia = MAC_ORDER.indexOf(a.id), ib = MAC_ORDER.indexOf(b.id)
+            return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)
+        })
 
 
     // ── Page container — single-child swap model ──────────────────────────────
@@ -137,17 +188,51 @@ export default function Settings(monitor?: Gdk.Monitor) {
     const pageTitles = new Map<string, { title: string; parentId?: string }>()
     categories.forEach(c => pageTitles.set(c.id, { title: c.label }))
 
+    // ── Lazy pages ────────────────────────────────────────────────────────
+    // Pages build on FIRST VISIT, not all ~21 up front. Building every page
+    // synchronously before the window could paint was Settings' unresponsive
+    // open (Network/Apps/Users/wallpaper work for pages nobody had opened).
+    // First visit shows a spinner for one frame, then builds; the rest are
+    // warmed one per idle tick after open (below), so search still finds
+    // every row and later navigation is instant — without ever blocking the
+    // click that opened the window. `ensurePage` is assigned where `nav`
+    // exists; showPage only runs after that.
+    let ensurePage: (id: string) => Gtk.Widget | null = () => null
+    const loadingPage = (() => {
+        const spinner = new Gtk.Spinner({ spinning: true, width_request: 28, height_request: 28,
+            halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER })
+        const box = new Gtk.Box({ hexpand: true, vexpand: true, css_classes: ["settings-page-loading"] })
+        box.append(spinner)
+        return box
+    })()
+    let shownWidget: Gtk.Widget | null = null
+    const swapIn = (id: string, next: Gtk.Widget) => {
+        if (shownWidget && shownWidget !== next) contentArea.remove(shownWidget)
+        if (shownWidget !== next) contentArea.append(next)
+        shownWidget = next
+        activePageId = id
+    }
     const showPage = (id: string) => {
         if (id === activePageId) return
         const next = pageCache.get(id)
-        if (!next) return
-        const current = pageCache.get(activePageId)
-        if (current) contentArea.remove(current)
-        contentArea.append(next)
-        activePageId = id
-        // Cached page, so its body does not run again: re-ask whatever it had to
-        // GO AND ASK for. See `onPageShown` in SettingsHelpers.
-        runPageRefreshers(id)
+        if (next) {
+            swapIn(id, next)
+            // Cached page, so its body does not run again: re-ask whatever it had to
+            // GO AND ASK for. See `onPageShown` in SettingsHelpers.
+            runPageRefreshers(id)
+            return
+        }
+        if (!categories.some(c => c.id === id)) return
+        // Unbuilt page: spinner first (the click paints), build next frame.
+        swapIn(id, loadingPage)
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
+            const built = ensurePage(id)
+            if (built && activePageId === id) {
+                swapIn(id, built)
+                runPageRefreshers(id)
+            }
+            return GLib.SOURCE_REMOVE
+        })
     }
 
     // Every page (and dynamically-pushed subpage) is a clamped, scrollable box — and
@@ -253,13 +338,27 @@ export default function Settings(monitor?: Gdk.Monitor) {
     // change: 15 of 18 pages were unreachable that way.
     categories.forEach(cat => indexPage(cat.id, cat.label))
 
+    // Preference pages index from the manifest alone (cheap), so their rows
+    // are searchable before the page is ever built. Builder pages index
+    // their rows as they build (first visit, or the idle warm-up).
+    const indexedPreference = new Set<string>()
+    const sections = new Map<string, () => void>()
     categories.forEach(cat => {
-        // Build page widget
+        if (cat.pageDecl.kind === "preference") {
+            indexPreferencePage(cat.pageDecl, cat.label)
+            indexedPreference.add(cat.id)
+        }
+    })
+    ensurePage = (id: string): Gtk.Widget | null => {
+        const hit = pageCache.get(id)
+        if (hit) return hit
+        const cat = categories.find(c => c.id === id)
+        if (!cat) return null
         let pageWidget: Gtk.Widget
         try {
             if (cat.pageDecl.kind === "preference") {
-                indexPreferencePage(cat.pageDecl, cat.label)
-                pageWidget = buildPreferencePage(cat.id, nav)
+                if (!indexedPreference.has(cat.id)) indexPreferencePage(cat.pageDecl, cat.label)
+                pageWidget = buildPreferencePage(cat.id, nav, (key, open) => sections.set(key, open))
             } else {
                 beginPage(cat.id, cat.label)
                 const component = PAGE_COMPONENTS[cat.pageDecl.builder as keyof typeof PAGE_COMPONENTS]
@@ -271,15 +370,16 @@ export default function Settings(monitor?: Gdk.Monitor) {
             console.error(`[Settings] Failed to load page ${cat.id}:`, e)
             pageWidget = new Gtk.Label({ label: `${t("settings.page.load-error")}: ${cat.label}` })
         }
-
-        pageCache.set(cat.id, wrapPage(pageWidget))
-    })
+        const wrapped = wrapPage(pageWidget)
+        pageCache.set(cat.id, wrapped)
+        return wrapped
+    }
 
 
     // navigateTo is defined further down; the onSelect closure only runs on a
     // user click, by which point it's assigned.
     const sidebar = VeltrixSidebar(
-        categories.map(c => ({ id: c.id, label: c.label, icon: c.icon, groupStart: c.groupStart })),
+        categories.map(c => ({ id: c.id, label: c.label, icon: categoryGlyph(c.id), groupStart: c.groupStart })),
         (id) => navigateTo(id),
     )
     sidebar.widget.set_name("veltrix-settings-sidebar-list")
@@ -362,6 +462,7 @@ export default function Settings(monitor?: Gdk.Monitor) {
                     opacity: isPage ? 1 : 0.6,
                 }))
             ;(lbr as any)._targetPageId = item.pageId
+            ;(lbr as any)._targetGroup = item.groupKey
             searchResultsList.append(lbr)
         })
 
@@ -372,8 +473,11 @@ export default function Settings(monitor?: Gdk.Monitor) {
     searchResultsList.connect("row-activated", (_: any, row: any) => {
         const pageId = (row as any)._targetPageId
         if (pageId) {
+            const key = row._targetGroup
+            if (key) ensurePage(pageId)
             searchInput.text = ""
             navigateTo(pageId)
+            if (key) sections.get(key)?.()
         }
     })
 
@@ -438,12 +542,7 @@ export default function Settings(monitor?: Gdk.Monitor) {
         halign: Gtk.Align.FILL,
         valign: Gtk.Align.CENTER,
     })
-    searchEntry.append(new Gtk.Image({
-        gicon: uiIcon("nd-system-search"),
-        pixel_size: 15,
-        css_classes: ["nd-icon", "settings-search-icon"],
-        valign: Gtk.Align.CENTER,
-    }))
+    searchEntry.append(chromeGlyph("search", 15))
     searchEntry.append(searchInput)
 
     let pageBeforeSearch = ""
@@ -490,6 +589,12 @@ export default function Settings(monitor?: Gdk.Monitor) {
         onClick: () => cw.close(),
     })
 
+    const brandMark = new Gtk.Box({ css_classes: ["settings-brand"], valign: Gtk.Align.CENTER })
+    brandMark.append(new Gtk.Image({
+        gicon: Gio.FileIcon.new(Gio.File.new_for_path(`${SHELL_ROOT}/assets/veltrix/assets/veltrix-symbolic.svg`)),
+        pixel_size: 24, css_classes: ["veltrix-brand-gray"], valign: Gtk.Align.CENTER,
+    }))
+
     const cw = VeltrixWindow({
         app,
         title: "Veltrix Settings",
@@ -512,7 +617,7 @@ export default function Settings(monitor?: Gdk.Monitor) {
         },
         // `start` is a ROW: the nav capsule then the breadcrumb, both in the same
         // spacing-8 box the toggle leads. The window prepends the toggle itself.
-        header: { start: [navCapsule, breadcrumb], end: closeBtn },
+        header: { start: [brandMark, navCapsule, breadcrumb], end: closeBtn },
         // Pages are cached while this application is open. Its host observes
         // the kit's close path and exits, releasing the process on close.
         closeMode: "hide",
@@ -549,7 +654,7 @@ export default function Settings(monitor?: Gdk.Monitor) {
     ;(win as any).pageIds = categories.map(c => c.id)
     ;(win as any).navigateToPage = (id: string): boolean => {
         const key = String(id ?? "").trim().toLowerCase()
-        if (!pageCache.has(key)) return false
+        if (!categories.some(c => c.id === key)) return false
         navigateTo(key)
         return true
     }
@@ -558,7 +663,7 @@ export default function Settings(monitor?: Gdk.Monitor) {
     // holds the whole trail and the list's row stays in step with the page.
     ;(win as any).navigateToApp = (appId: string): boolean => {
         const decl = subpagesOf("apps").find(p => p.builder === "appIcons")
-        if (!decl || !pageCache.has("apps")) return false
+        if (!decl || !ensurePage("apps")) return false
         navigateTo("apps")
         let list: Gtk.Widget | null = null
         nav.pushSubpage({
@@ -572,6 +677,19 @@ export default function Settings(monitor?: Gdk.Monitor) {
     // sidebar's first item), falling back to the first category if it's ever gone.
     const defaultPage = categories.find(c => c.id === "appearance")?.id ?? categories[0]?.id
     if (defaultPage) navigateTo(defaultPage)
+
+    // Idle warm-up: build the remaining pages one per tick, off the open
+    // path. Search rows complete, later clicks are instant, and no single
+    // page build can freeze the window the user is looking at. Stops when
+    // the window is destroyed (Settings exits on close, #571).
+    const warmQueue = categories.map(c => c.id).filter(id => !pageCache.has(id))
+    const warmNext = () => {
+        const id = warmQueue.shift()
+        if (!id) return
+        ensurePage(id)
+        if (warmQueue.length) GLib.timeout_add(GLib.PRIORITY_LOW, 60, () => { warmNext(); return GLib.SOURCE_REMOVE })
+    }
+    GLib.timeout_add(GLib.PRIORITY_LOW, 400, () => { warmNext(); return GLib.SOURCE_REMOVE })
 
     return win
 }

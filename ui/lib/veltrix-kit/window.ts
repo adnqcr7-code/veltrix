@@ -189,7 +189,7 @@ export function VeltrixWindow(opts: VeltrixWindowOpts): VeltrixWindowResult {
     // button) is the FALLBACK, shown where the compositor draws none. platform/window-controls.ts.
     //
     // The fallback is the window's own NORMAL buttons (`normalWindowControls`: close,
-    // minimize, maximize — plain icon buttons, no colours, no circles), on the side the
+    // minimize, maximize — traffic lights), on the side the
     // user's `button-layout` says: a row at the header's start AND one at its end, and
     // only the one on the user's side shows (the `when` on each fallback, re-read when
     // the key changes). The header's end row still holds the RIGHT slot, for a compositor

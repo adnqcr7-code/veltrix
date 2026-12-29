@@ -107,8 +107,8 @@ $space-8:  32px;
 $space-10: 40px;
 
 // ── Motion (short, ease-out; never `transition: all`) ────────────────────────
-$ease:            cubic-bezier(0.4, 0, 0.2, 1);   // standard
-$ease-emphasized: cubic-bezier(0.2, 0, 0, 1);     // popovers/sheets
+$ease:            cubic-bezier(0.16, 1, 0.3, 1);   // Apple entrance (2026-12-28 macOS motion)
+$ease-emphasized: cubic-bezier(0.22, 1, 0.36, 1); // Apple gentle, popovers/sheets
 $dur-fast: 100ms;  // hover
 $dur-base: 180ms;  // default state change
 $dur-slow: 260ms;  // popover/sheet open

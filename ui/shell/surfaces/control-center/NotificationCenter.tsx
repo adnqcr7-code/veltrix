@@ -2,7 +2,6 @@ import Gtk from "gi://Gtk?version=4.0"
 import Gdk from "gi://Gdk?version=4.0"
 import GLib from "gi://GLib"
 import GdkPixbuf from "gi://GdkPixbuf"
-import { execAsync } from "../../../lib/process"
 import compositor from "../../core/CompositorState"
 import { drawSquircle, squircleThumb } from "../../common/DrawingUtils"
 import { VeltrixScrolled } from "../../../lib/veltrix-kit"
@@ -13,6 +12,7 @@ import IconButton from "../../common/IconButton"
 import Theme from "../../core/ThemeManager"
 import Gio from "gi://Gio"
 import appService from "../../core/AppService"
+import { openUrl } from "../../core/WebSearch"
 import status from "../../core/Status"
 import { dockSideState } from "../dock/state"
 import { UNIT, GAP, GRID_WIDTH } from "./CCLayoutManager"
@@ -159,7 +159,7 @@ export function GroupControlHeader(props: { name: string, count: number, onToggl
     // surface fill was fixed and didn't follow the Settings opacity). Tapping the header
     // background collapses the group, same as the chevron — release-phase because the
     // header is also a swipe target (see the NC row capsules for the pattern).
-    const header = SquircleContainer({ child: box, radius: RADIUS.md, useShellOpacity: true, gloss: true, borderColor: { r: 1, g: 1, b: 1, a: 0.05 }, css_classes: ["nc-group-ctrl-header"], onClick: onToggle, clickOnRelease: true })
+    const header = SquircleContainer({ child: box, radius: RADIUS.md, useShellOpacity: true, gloss: true, borderColor: { r: 0.75, g: 0.86, b: 1, a: 0.14 }, css_classes: ["nc-group-ctrl-header"], onClick: onToggle, clickOnRelease: true })
     // Hover-reveal via OPACITY (not `visible`): the header spans full width, so keeping
     // the buttons allocated costs no text space and the row never reflows on hover.
     const setShown = (shown: boolean) => [collapseBtn, clearAllBtn].forEach(b => { b.opacity = shown ? 1 : 0; b.can_target = shown })
@@ -189,7 +189,7 @@ export function NotificationCapsule(props: { n: Notification, groupCount?: numbe
     // Content top-aligned: title sits at the same height as the badge/chevron on the right.
     const box = new Gtk.Box({ orientation: Gtk.Orientation.HORIZONTAL, spacing: 12, hexpand: true })
     outerV.append(box)
-    box.append(createIconWidget(n, 44))   // app icon stays vertically centred (like the hero)
+    const appIcon = createIconWidget(n, 44); appIcon.add_css_class("mac-notif-icon"); box.append(appIcon)   // app icon stays vertically centred (like the hero)
 
     const textStack = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, valign: Gtk.Align.START, hexpand: true })
     // height_request pins the title line so the hover reveal (21px buttons in, ~17px
@@ -197,13 +197,14 @@ export function NotificationCapsule(props: { n: Notification, groupCount?: numbe
     const header = new Gtk.Box({ spacing: 8, valign: Gtk.Align.CENTER, hexpand: true, height_request: 22 })
     // Title natural width capped a bit under the body's 30 (see the body note): the
     // controls now share this line, and the popup window sizes to natural width.
-    header.append(new Gtk.Label({ label: cleanSummary, css_classes: ["veltrix-atomic-label-bold"], halign: Gtk.Align.START, ellipsize: 3, lines: 1, hexpand: true, max_width_chars: 24, xalign: 0 }))
+    header.append(new Gtk.Label({ label: cleanSummary, css_classes: ["veltrix-atomic-label-bold", "mac-notif-title"], halign: Gtk.Align.START, ellipsize: 3, lines: 1, hexpand: true, max_width_chars: 24, xalign: 0 }))
 
     let timeLabel: Gtk.Label | null = null
-    if (!isPopup) {
-        timeLabel = new Gtk.Label({ label: timeAgo(n.time), css_classes: ["nc-item-time"], halign: Gtk.Align.END })
+    {
+        // macOS banners show the time top-right as well as NC rows.
+        timeLabel = new Gtk.Label({ label: timeAgo(n.time), css_classes: ["nc-item-time", "mac-notif-time"], halign: Gtk.Align.END })
         header.append(timeLabel)
-        onTimeLabel?.(timeLabel, n.time)
+        if (!isPopup) onTimeLabel?.(timeLabel, n.time)
     }
 
     textStack.append(header)
@@ -336,7 +337,7 @@ export function NotificationCapsule(props: { n: Notification, groupCount?: numbe
             }
         } else {
             const urlMatch = n.body.match(/https?:\/\/[^\s<>"]+/g) || n.summary.match(/https?:\/\/[^\s<>"]+/g)
-            if (urlMatch) execAsync(["xdg-open", urlMatch[0]]).catch(e => console.error(e))
+            if (urlMatch) openUrl(urlMatch[0])   // effective browser (Settings override / system default), core/WebSearch
             else if (hasAction("default")) n.invoke("default")
         }
         if (onClose) onClose()
@@ -363,7 +364,7 @@ export function NotificationCapsule(props: { n: Notification, groupCount?: numbe
     // CRITICAL urgency gets no visual decoration — GNOME doesn't mark it
     // either: never auto-expiring IS the signal. The 1px inner edge is part of
     // the glass sheen, not an indicator channel.
-    const capsule = SquircleContainer({ child: ov, radius: RADIUS.xl, useShellOpacity: true, gloss: true, hexpand: true, borderColor: { r: 1, g: 1, b: 1, a: 0.05 }, css_classes: ["nc-capsule-item"], onClick: handleAction, clickOnRelease: true })
+    const capsule = SquircleContainer({ child: ov, radius: 22, useShellOpacity: true, gloss: true, hexpand: true, borderColor: { r: 0.75, g: 0.86, b: 1, a: 0.18 }, css_classes: ["nc-capsule-item", "mac-notif-card", ...(isPopup ? ["mac-notif-banner"] : [])], onClick: handleAction, clickOnRelease: true })
     // Hover ⇄ rest (leave restores). The timestamp only swaps out when a chevron takes
     // its place — with the close in the corner, hiding it otherwise buys nothing.
     // enter/leave fire on the capsule's whole territory — a child crossing is not a leave.
@@ -407,7 +408,7 @@ export function makeGroupStack(card: Gtk.Widget, groupCount: number): Gtk.Widget
     if (groupCount <= 1) return card
 
     const CARD_H = 76          // the real card's least height (.nc-capsule-item)
-    const CARD_R = RADIUS.xl   // match the real card's corner radius
+    const CARD_R = 22   // design3: match CSS card radius
     const PEEK   = 14          // how far the nearest ghost peeks below the card
     const STEP   = 10          // extra peek per deeper layer (enough to show body, not just the rim)
     const layers = groupCount >= 3 ? 2 : 1   // a second ghost only once there are 3+
@@ -491,7 +492,7 @@ export default function NotificationCenter(connector = "") {
     const LANE = 8
     const PAD = CC_PANEL_PAD
     const outer = new Gtk.Box({
-        orientation: Gtk.Orientation.VERTICAL, spacing: GAP, width_request: GRID_WIDTH + LANE, css_classes: ["nc-outer"],
+        orientation: Gtk.Orientation.VERTICAL, spacing: GAP, width_request: GRID_WIDTH + LANE, css_classes: ["nc-outer", "mac-nc-panel"],
         margin_top: PAD, margin_bottom: PAD, margin_start: PAD, margin_end: PAD - LANE,
     })
 
@@ -522,9 +523,9 @@ export default function NotificationCenter(connector = "") {
     const CAL_H = 3 * UNIT + 2 * GAP      // 3 rows = 264px
     const calendarIsland = SquircleContainer({
         child: new Gtk.Calendar({ hexpand: true, vexpand: true, css_classes: ["nc-calendar-widget"] }),
-        radius: RADIUS.xl, gloss: true, useShellOpacity: true,
-        borderColor: { r: 1, g: 1, b: 1, a: 0.05 },
-        css_classes: ["cc-island", "nc-calendar-island"],
+        radius: 22, gloss: true, useShellOpacity: true,
+        borderColor: { r: 0.75, g: 0.86, b: 1, a: 0.16 },
+        css_classes: ["cc-island", "nc-calendar-island", "mac-nc-calendar"],
     })
     // Calendar fixed to GRID_WIDTH and left-aligned, so its right edge lines up with the cards
     // (the LANE sits to the right of both).
@@ -544,6 +545,37 @@ export default function NotificationCenter(connector = "") {
     listContainer.append(notificationItemsBox)
     listContainer.append(pillBox)
 
+    const SUMMARY_H = UNIT
+    const summaryTime = new Gtk.Label({ css_classes: ["mac-nc-summary-time"], halign: Gtk.Align.START, xalign: 0 })
+    const summaryDate = new Gtk.Label({ css_classes: ["mac-nc-summary-date"], halign: Gtk.Align.START, xalign: 0 })
+    const paintSummary = () => {
+        const now = GLib.DateTime.new_now_local()
+        summaryTime.label = (now.format("%I:%M %p") ?? "").replace(/^0/, "")
+        summaryDate.label = now.format("%A, %B %-d") ?? ""
+    }
+    paintSummary()
+    const summaryText = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 2, valign: Gtk.Align.CENTER, margin_start: 18, margin_end: 18 })
+    summaryText.append(summaryDate)
+    summaryText.append(summaryTime)
+    const summaryIsland = SquircleContainer({
+        child: summaryText, radius: 22, gloss: true, useShellOpacity: true,
+        borderColor: { r: 0.75, g: 0.86, b: 1, a: 0.16 },
+        css_classes: ["cc-island", "mac-nc-summary"],
+    })
+    summaryIsland.set_size_request(GRID_WIDTH, SUMMARY_H)
+    summaryIsland.set_halign(Gtk.Align.START)
+    let summaryTimer: number | null = null
+    // Direct connect, not `subs`: the subscription bag is built further down
+    // this function (after updateNotifs), and this runs before it exists.
+    const summaryConn = status.connect("notify::nc-open", () => {
+        if (status.nc_open) {
+            paintSummary()
+            if (summaryTimer === null) summaryTimer = GLib.timeout_add(GLib.PRIORITY_LOW, 30_000, () => { paintSummary(); return GLib.SOURCE_CONTINUE })
+        } else if (summaryTimer !== null) { GLib.source_remove(summaryTimer); summaryTimer = null }
+    })
+    outer.connect("destroy", () => { if (summaryTimer !== null) GLib.source_remove(summaryTimer); safeDisconnect(status, summaryConn) })
+
+    outer.append(summaryIsland)
     outer.append(calendarIsland)
     outer.append(scrollWidget)
 
@@ -761,7 +793,7 @@ export default function NotificationCenter(connector = "") {
     // Attached to the returned widget like WorkspaceOverview's onOpen.
     ;(outer as any).setMaxHeight = (px: number) => {
         // Minus the calendar, the gap under it and the panel's own margin above and below.
-        scroll.max_content_height = Math.max(UNIT, Math.round(px - CAL_H - GAP - PAD * 2))
+        scroll.max_content_height = Math.max(UNIT, Math.round(px - SUMMARY_H - CAL_H - GAP * 2 - PAD * 2))
     }
     return outer
 }

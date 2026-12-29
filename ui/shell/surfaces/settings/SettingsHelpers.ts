@@ -46,6 +46,7 @@ export { bindWhileRealized }
 
 // ── Search index ──────────────────────────────────────────────────────────────
 export interface SearchItem {
+    groupKey?: string
     pageId: string
     pageLabel: string
     label: string
@@ -131,10 +132,17 @@ export const indexPreferencePage = (page: PageDecl, pageLabel: string) => {
     }
 
     for (const group of (page.groups ?? [])) {
+        const start = _searchIndex.length
+        if (group.foldIcon && group.i18n) {
+            _searchIndex.push({ pageId: page.id, pageLabel, label: t(group.i18n as any), subtitle: "" })
+        }
         for (const item of (group.items ?? [])) {
             indexItem(item)
         }
         for (const key of (group.reaches ?? [])) indexItem(key)
+        if (group.foldIcon && group.i18n) {
+            for (let i = start; i < _searchIndex.length; i++) _searchIndex[i].groupKey = group.i18n
+        }
     }
 }
 

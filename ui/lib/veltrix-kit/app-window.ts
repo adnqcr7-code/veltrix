@@ -161,6 +161,22 @@ export function VeltrixAppWindow(opts: VeltrixAppWindowOpts): VeltrixAppWindowRe
         win.add_controller(esc)
     }
 
+    // Ctrl+W / Ctrl+Q close every kit window through the one close path —
+    // the keyboard twin of the red traffic light (owner, 2026-12-28: system
+    // apps could only be quit by right-click). CAPTURE so a focused entry
+    // cannot swallow it; a window whose onClose refuses (the installer
+    // mid-install) refuses here too, same as its button.
+    const closeKeys = new Gtk.EventControllerKey()
+    closeKeys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    closeKeys.connect("key-pressed", (_c: any, keyval: number, _code: number, state: Gdk.ModifierType) => {
+        if ((state & Gdk.ModifierType.CONTROL_MASK) === 0) return false
+        if (keyval !== Gdk.KEY_w && keyval !== Gdk.KEY_W
+            && keyval !== Gdk.KEY_q && keyval !== Gdk.KEY_Q) return false
+        runClose()
+        return true
+    })
+    win.add_controller(closeKeys)
+
     // ── The card ─────────────────────────────────────────────────────────────
     const glass = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL,

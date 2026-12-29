@@ -514,6 +514,10 @@ export default {
     "settings.network.ap.connecting": "Verbinden…",
     "settings.network.ap.label.error": "Fout",
     "settings.network.ap.scan": "Scannen",
+    "settings.network.ap.scanning": "Scanning…",
+    "settings.network.ap.scan-failed": "Couldn't scan for networks",
+    "settings.network.wifi.toggle-failed": "Couldn't change Wi-Fi",
+    "settings.network.ap.disconnect-failed": "Couldn't disconnect",
     "settings.network.ap.empty": "Geen netwerken gevonden. Tik op Scannen om te zoeken.",
     "settings.network.ap.forget": "Dit netwerk vergeten",
     "settings.network.ap.details": "Netwerkgegevens",
@@ -604,6 +608,7 @@ export default {
     "prism.no-results": "Geen resultaten voor “{query}”",
 
     // Workspace Overview
+    "overview.minimized": "Geminimaliseerd",
     "overview.workspace": "Bureaublad",
     "overview.empty": "Leeg",
 

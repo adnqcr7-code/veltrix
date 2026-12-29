@@ -8,11 +8,14 @@ import { defineSettings, type ConfigValidators } from "../../core/configFile"
 
 // --- DOCK SETTINGS (Reactive, Persisted) ---
 
-/** From the dock's glass to the screen edge it sits on: the desktop's one edge gap — Hyalo's
- *  `gaps_out` (config/hyalo/hyalo.toml), on the 4px rule. (The bar's glass reaches the
- *  edge since the strip, 2026-11-12, so it no longer shares this number.) Fixed
- *  (owner, 2026-10-13): it was a Settings slider, 4–32, default 8, from the Hyprland days. */
-export const DOCK_SCREEN_GAP = 4
+/** From the dock's glass to the screen edge it sits on. 8, the reference
+ *  dock's float: at the old 4 (Hyalo's `gaps_out`) the glass hugged the
+ *  edge, and on a TV with overscan the pill's bottom rim and shadow were
+ *  the first pixels cropped — the dock must read as floating clear of the
+ *  edge, with its whole silhouette inside the visible frame. (The bar's
+ *  glass reaches the edge since the strip, 2026-11-12, so it does not
+ *  share this number.) Fixed, not a slider (owner, 2026-10-13). */
+export const DOCK_SCREEN_GAP = 12   // design2: Dell HDMI overscan — whole silhouette + shadow inside the visible frame
 
 export type DockPosition = 'bottom' | 'left' | 'right'
 
@@ -32,7 +35,7 @@ export interface DockSettings {
 const DOCK_DEFAULTS: DockSettings = {
     iconSize: 64,
     magnification: true,
-    maxIconSize: 128,
+    maxIconSize: 112,   // design2: 2x made a slab with dead glass; 1.75x is the reference wave
     showIndicators: true,
     autoHide: false,
     hideDelay: 500,

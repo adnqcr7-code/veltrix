@@ -19,6 +19,8 @@ import Theme from "../../core/ThemeManager"
 import { DANGER_HEX } from "../../../lib/veltrix-kit/platform/status-colors"
 import IconButton from "../../common/IconButton"
 import { createCCContextMenu } from "./CCContextMenu"
+import { createWidgetGallery } from "./WidgetGallery"
+import { visibleSlotCells, WidgetTier } from "../../core/desktop-widgets-logic"
 import { cairoDraw } from "../../../lib/veltrix-kit/platform/cairo-draw"
 
 const pixelX = (gx: number) => gx * (UNIT + GAP)
@@ -112,11 +114,33 @@ function makeIslandWidget(
     // pitch — everything a widget is allowed to know about the surface drawing it
     // (zero-layout contract). It is handed over, never derived: UNIT/GAP are ours.
     const pad = islandPadding(effectiveSize)
-    const content = def.buildContent(effectiveSize, {
-        width: width - 2 * pad,
-        height: height - 2 * pad,
-        pitch: UNIT + GAP,
-    })
+    // Never a blank tile: a widget whose build throws (or returns nothing)
+    // renders its icon + name, so the person sees WHAT is broken and can
+    // remove it in edit mode — not an empty circle.
+    let content: Gtk.Widget
+    try {
+        content = def.buildContent(effectiveSize, {
+            width: width - 2 * pad,
+            height: height - 2 * pad,
+            pitch: UNIT + GAP,
+        }) ?? (() => { throw new Error("buildContent returned nothing") })()
+    } catch (e) {
+        console.error(`[IslandGrid] widget ${id} failed to build:`, e)
+        const fallback = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL, spacing: 6,
+            halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER,
+            hexpand: true, vexpand: true, css_classes: ["vw-fallback"],
+        })
+        if (def.icon) fallback.append(new Gtk.Image({
+            gicon: def.icon, pixel_size: 28, css_classes: ["nd-icon"],
+            halign: Gtk.Align.CENTER,
+        }))
+        fallback.append(new Gtk.Label({
+            label: def.name, css_classes: ["veltrix-atomic-label-bold"],
+            halign: Gtk.Align.CENTER, ellipsize: 3,
+        }))
+        content = fallback
+    }
     // A fill tile (volume, brightness) hands its keys to the TILE: the fill is the
     // tile, so the tile is the stop and ↑/↓ reach the slider through it (see
     // sliderKeyHandler). Found anywhere in the content — a widget may wrap it.
@@ -577,19 +601,42 @@ export default function IslandGrid(connector = "") {
     // Reconciled to a target set of cells: kept across motions to avoid flicker,
     // added/removed only where the empty set changes.
     const slotRefs = new Map<string, Gtk.Widget>()
-    const makeSlot = () => {
-        const s = new Gtk.Box({ css_classes: ["cc-slot-placeholder"], width_request: UNIT, height_request: UNIT })
-        s.set_can_target(false)
+    // Resting edit mode shows ONE "+" add-slot (opens the gallery); only a
+    // live drag outlines every empty cell as a drop target. Painting every
+    // empty cell as a solid disc was the blank-cream-circles bug: an empty
+    // cell is not a widget and must never look like one.
+    let openGallery: () => void = () => {}
+    const makeSlot = (isAdd: boolean) => {
+        const s = new Gtk.Box({
+            css_classes: isAdd
+                ? ["cc-slot-placeholder", "cc-slot-add"]
+                : ["cc-slot-placeholder", "cc-slot-drop"],
+            width_request: UNIT, height_request: UNIT,
+        })
+        if (isAdd) {
+            s.append(new Gtk.Label({
+                label: "+",
+                css_classes: ["cc-slot-plus"],
+                halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER,
+                hexpand: true, vexpand: true,
+            }))
+            const click = new Gtk.GestureClick()
+            click.connect("released", () => openGallery())
+            s.add_controller(click)
+        } else {
+            s.set_can_target(false)
+        }
         return s
     }
-    const syncSlots = (cells: Array<{ x: number; y: number }>) => {
-        const want = new Set(cells.map(c => `${c.x},${c.y}`))
+    const syncSlots = (cells: Array<{ x: number; y: number }>, dragging = false) => {
+        const visible = visibleSlotCells(cells, dragging)
+        const want = new Set(visible.map(c => `${c.x},${c.y},${dragging ? "d" : "a"}`))
         for (const [k, w] of [...slotRefs])
             if (!want.has(k)) { disposeWidget(w); slotRefs.delete(k) }
-        for (const c of cells) {
-            const k = `${c.x},${c.y}`
+        for (const c of visible) {
+            const k = `${c.x},${c.y},${dragging ? "d" : "a"}`
             if (!slotRefs.has(k)) {
-                const s = makeSlot()
+                const s = makeSlot(!dragging)
                 slotLayer.put(s, pixelX(c.x), pixelY(c.y))
                 slotRefs.set(k, s)
             }
@@ -705,7 +752,7 @@ export default function IslandGrid(connector = "") {
             targets.set(key, { x: pixelX(pos.x), y: pixelY(pos.y) })
         }
         animateTo(targets)
-        syncSlots(emptyCellsOf(preview))  // vacated cell shows a slot; occupied cells don't
+        syncSlots(emptyCellsOf(preview), true)  // drag: faint drop outlines on empty cells
 
         return Gdk.DragAction.MOVE
     })
@@ -730,6 +777,55 @@ export default function IslandGrid(connector = "") {
     // when the CC became a panel (owner's call); 16 + 0 between the boxes until #762.
     const editBtnWrapper = new Gtk.Box({ halign: Gtk.Align.CENTER, hexpand: true, margin_top: 20, margin_bottom: 2 })
     editBtnWrapper.append(editBtn)
+
+    // ── Widget gallery page ─────────────────────────────────────────────────
+    const screenSize = () => {
+        try {
+            const mons: any = Gdk.Display.get_default()?.get_monitors()
+            for (let i = 0; mons && i < mons.get_n_items(); i++) {
+                const mon = mons.get_item(i)
+                if (!connector || mon?.get_connector() === connector) {
+                    const g = mon.get_geometry()
+                    return { w: g.width, h: g.height }
+                }
+            }
+        } catch {}
+        return { w: 1920, h: 1080 }
+    }
+    const tierSize = (id: string, tier: WidgetTier): WidgetSize => {
+        const def = registry.get(id)
+        const sizes = def?.supportedSizes ?? [WidgetSize.SINGLE]
+        const rank = (s: WidgetSize) => s === WidgetSize.SINGLE ? 0
+            : s === WidgetSize.WIDE || s === WidgetSize.TALL ? 1 : 2
+        const want = tier === "S" ? 0 : tier === "M" ? 1 : 2
+        return [...sizes].sort((a, b) => Math.abs(rank(a) - want) - Math.abs(rank(b) - want))[0]
+    }
+    const gallery = createWidgetGallery({
+        onClose: () => mainStack.set_visible_child_name("overview"),
+        isInCC: id => ccLayout.activeIds().includes(id),
+        addToCC: (id, tier) => {
+            // Layout first, placement flag second: syncCCLayout (on the flag)
+            // must find the tile already placed at the chosen size.
+            if (!ccLayout.addWithSize(id, tierSize(id, tier))) return false
+            widgetConfig.setCC(id, true)
+            return true
+        },
+        screen: screenSize,
+    })
+    const galleryPage = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, halign: Gtk.Align.END })
+    galleryPage.append(gallery.widget)
+    mainStack.add_named(galleryPage, "gallery")
+    openGallery = () => { gallery.refresh(); mainStack.set_visible_child_name("gallery") }
+
+    // Add pill beside Edit/Done, edit mode only.
+    const addLabel = new Gtk.Label({ label: `+ ${t("cc.grid.add")}`, margin_start: 24, margin_end: 24, margin_top: 10, margin_bottom: 10 })
+    const addBtn = SquircleContainer({ child: addLabel, shape: Shape.CAPSULE, useShellOpacity: true, gloss: true, borderColor: { r: 0, g: 0, b: 0, a: 0 }, hoverBorderColor: { r: 0, g: 0, b: 0, a: 0 }, css_classes: ["cc-edit-pill"], keyboardStop: true })
+    addBtn.visible = false
+    const addClick = new Gtk.GestureClick()
+    addClick.connect("released", () => openGallery())
+    addBtn.add_controller(addClick)
+    editBtnWrapper.spacing = 12
+    editBtnWrapper.prepend(addBtn)
 
     overviewPage.append(gridOverlay)
     overviewPage.append(editBtnWrapper)
@@ -773,6 +869,7 @@ export default function IslandGrid(connector = "") {
         }
 
         editLabel.label = editMode ? t("cc.grid.done") : t("cc.grid.edit")
+        addBtn.visible = editMode
     }
 
     const toggleEdit = (fromKeyboard = false) => {
@@ -838,6 +935,7 @@ export default function IslandGrid(connector = "") {
         if (!mine()) return   // another monitor's CC (A12)
         if (!status.cc_open) {
             ctxMenu.close()
+            mainStack.set_visible_child_name("overview")
             if (editMode) {
                 editMode = false
                 rebuild()

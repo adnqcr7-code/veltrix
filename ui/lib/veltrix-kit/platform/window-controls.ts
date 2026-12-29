@@ -18,9 +18,10 @@ import { kitAppearance } from "../appearance"
  * buffer that left the room).
  *
  * Where the compositor draws none (Hyprland), nothing changes: the slots stay hidden and the
- * window's own controls (its FALLBACK) are shown, as before — plain, normal buttons
- * (`normalWindowControls` below): the standard symbolic icons, always visible, no
- * colours, no circles. Their actions are the standard ones:
+ * window's own controls (its FALLBACK) are shown — traffic lights
+ * (`normalWindowControls` below): 14px coloured dots in 28px hit boxes, glyphs
+ * revealed while the row is hovered, the same look `defaults/gtk-*.0/gtk.css`
+ * gives third-party GTK apps. Their actions are the standard ones:
  *
  *   - CLOSE = close the window (`win.close()` → the close policy: for every window
  *     shipped on the desktop that IS the immediate close — Settings quits on close;
@@ -88,8 +89,7 @@ const BUTTON_ICON: Record<WindowButton, string> = {
 const BUTTON_LABEL: Record<WindowButton, string> = { close: "Close", minimize: "Minimize", maximize: "Maximize" }
 
 /**
- * Normal window buttons: plain `veltrix-icon-btn` buttons with the standard symbolic
- * icons, always visible. The FALLBACK where the compositor draws no controls — it never
+ * Normal window buttons: persistent minimize, maximize/restore and close glyphs. The FALLBACK where the compositor draws no controls — it never
  * shows where the protocol is offered, so it never sits beside the compositor's own
  * controls. Actions are the standard ones: close runs the window's close policy,
  * minimize hides the window (the app keeps running; reopening it presents the hidden
@@ -98,17 +98,52 @@ const BUTTON_LABEL: Record<WindowButton, string> = { close: "Close", minimize: "
  * `buttons` mirrors what the caller offers the compositor (an About window:
  * `["close"]`); every one if left out.
  */
+/**
+ * Minimize a Veltrix window where the compositor draws no controls
+ * (Hyprland): hide it — the app keeps running, reopening presents it —
+ * with a short fade toward the dock unless animations are off
+ * (`gtk-enable-animations`, which is where reduce-motion lands for GTK
+ * apps). On Hyalo this never runs: the compositor's own minimize does
+ * the real genie into the dock thumbnail. Opacity is restored on map so
+ * the window never comes back translucent.
+ */
+export function minimizeGtkWindow(win: Gtk.Window): void {
+    let animate = true
+    try { animate = Gtk.Settings.get_default()?.gtk_enable_animations ?? true } catch { /* bare env */ }
+    if (!animate || !win.get_mapped()) { win.hide(); return }
+    const restore = win.connect("map", () => { win.opacity = 1; win.disconnect(restore) })
+    const start = GLib.get_monotonic_time()
+    const DURATION_US = 180_000
+    win.add_tick_callback(() => {
+        const t = Math.min(1, (GLib.get_monotonic_time() - start) / DURATION_US)
+        win.opacity = 1 - t
+        if (t >= 1) { win.hide(); win.opacity = 1; return GLib.SOURCE_REMOVE }
+        return GLib.SOURCE_CONTINUE
+    })
+}
+
 export function normalWindowControls(win: Gtk.Window, buttons: WindowButton[] = ["close", "minimize", "maximize"]): Gtk.Widget {
+    // ⚠️ NEVER `can_target: false` on this row. GTK picking stops at a
+    // can-target=false widget and never descends into its children, so the
+    // buttons inside got no clicks and no hover at all — Settings'/Finder's
+    // close/minimize/maximize were painted but dead, and only right-click
+    // Quit worked (owner-caught, 2026-12-28; proved headless with
+    // `win.pick()` returning the window, not the button). The empty
+    // compositor SLOT (`controlsSlotWidget`) is can-target=false on purpose;
+    // this row holds real buttons and must stay targetable.
     const row = new Gtk.Box({
         orientation: Gtk.Orientation.HORIZONTAL,
-        spacing: 4,
+        spacing: 2,
         valign: Gtk.Align.CENTER,
         css_classes: ["veltrix-window-controls"],
-        can_target: false,
     })
-    for (const b of buttons) {
-        const btn = new Gtk.Button({ css_classes: ["veltrix-icon-btn", "veltrix-window-control"] })
-        const icon = new Gtk.Image({ icon_name: BUTTON_ICON[b], pixel_size: 16, css_classes: ["nd-icon"] })
+    for (const b of ["minimize", "maximize", "close"] as const) {
+        if (!buttons.includes(b)) continue
+        const btn = new Gtk.Button({
+            css_classes: ["veltrix-icon-btn", "veltrix-window-control", `veltrix-window-control--${b}`],
+            valign: Gtk.Align.CENTER,
+        })
+        const icon = new Gtk.Image({ icon_name: BUTTON_ICON[b], pixel_size: 14, css_classes: ["nd-icon"] })
         btn.set_child(icon)
         btn.update_property([Gtk.AccessibleProperty.LABEL], [BUTTON_LABEL[b]])
         if (b === "close") {
@@ -116,8 +151,9 @@ export function normalWindowControls(win: Gtk.Window, buttons: WindowButton[] = 
         } else if (b === "minimize") {
             // Hide: the window goes away, the app keeps running in the background.
             // Reopening the app presents the hidden window again (Settings' open
-            // handler calls `window.present()`). NOT a kill.
-            btn.connect("clicked", () => win.hide())
+            // handler calls `window.present()`). NOT a kill — and nothing may
+            // quit on hide (Settings did, 2026-12-28: minimize was close).
+            btn.connect("clicked", () => minimizeGtkWindow(win))
         } else {
             // Maximize (standard): fills the working area, bar stays visible, so the
             // header — and this button — stay reachable. The icon follows the state.

@@ -600,6 +600,10 @@ impl Hyalo {
     }
 
     /// Alt+Tab: the next window of the focused workspace, in the order they were opened.
+    /// Minimized windows are IN the cycle (2026-12-28), after the shown ones:
+    /// a window put away in the dock stays reachable by keyboard, and
+    /// focusing it unminimizes it (`focus_window`). Dialogs of a minimized
+    /// window are not separate stops — they come back with their window.
     fn cycle(&mut self, forward: bool) {
         let ws = match self.wm.focused.and_then(|f| self.wm.get(f)) {
             Some(m) => m.workspace,
@@ -607,6 +611,15 @@ impl Hyalo {
         };
         let mut ids: Vec<WindowId> = self.wm.on_workspace(ws).map(|m| m.id).collect();
         ids.sort_unstable();
+        let mut minimized: Vec<WindowId> = self
+            .wm
+            .windows
+            .iter()
+            .filter(|m| m.workspace == ws && m.mapped && m.minimized.is_some())
+            .map(|m| m.id)
+            .collect();
+        minimized.sort_unstable();
+        ids.extend(minimized);
         if ids.is_empty() {
             return;
         }

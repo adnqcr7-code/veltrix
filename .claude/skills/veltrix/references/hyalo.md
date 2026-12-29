@@ -1296,8 +1296,16 @@ minimize and close (48×24), a dialog maximize and close or close alone, About c
   writes one): nothing of Hyalo has been published yet (owner) — `gsettings reset
   org.gnome.desktop.wm.preferences button-layout` brings the default back. Nothing is carried
   on Hyprland (no controls; it refuses a client's maximize too). The key is system-wide, so on
-  the Hyprland session an app's own minimize button does nothing — accepted by the owner
-  (2026-10-04): the next release is meant to be Hyalo only.
+  the Hyprland session an app's own minimize button still does nothing (Hyprland drops
+  `set_minimized` and advertises no MINIMIZE capability — no shell code can intercept that
+  click), but minimize itself works there since 2026-12-28: the shell parks the window on
+  `special:veltrix-dock` remembering its origin desktop (`core/minimize-state.ts`,
+  `HyprlandState.minimizeWindow`; dock click, Super+H/M and the bar window menu all route
+  through it, `focusWindow` restores to the origin), Mission Control shows minimized windows
+  dimmed, Alt-Tab includes them (`veltrix-ipc cycleWindows`; Hyalo's compositor cycle too),
+  and the dock dot goes hollow when every window of an app is minimized. ⚠️ A Veltrix app
+  must never quit on hide — Settings did, so its yellow light was close (fixed 2026-12-28;
+  `scripts/dev/minimize-probe.ts`).
 - **The kit's half** (`ui/lib/veltrix-kit/platform/window-controls.ts`): a window has SLOTS — empty
   boxes that can hold the room, each with a `when(side)` — and the caller's own close button is
   the FALLBACK. With a layout, the fallbacks hide, the first slot that applies gets the box's size,

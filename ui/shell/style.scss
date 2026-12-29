@@ -4,17 +4,23 @@
 // core/ThemeManager.ts). So everything below still out-orders it at equal
 // specificity, as when Sass emitted it at the top of this file.
 @use 'styles/base';
+@use 'styles/macos';
 @use 'styles/reset';
 @use 'styles/components';
 @use 'styles/dock';
 @use 'styles/bar';
+@use 'styles/assistant';
 @use 'styles/about';
 @use 'styles/screenshare';
 @use 'styles/control-center';
+@use 'styles/widgets';
+@use 'styles/notifications';
 @use 'styles/app-grid';
 @use 'styles/ipad-mode';
 @use 'styles/workspace';
 @use 'styles/settings';
 @use 'styles/prism';
+@use 'styles/finder';
+@use 'styles/system-guard';
 @use 'styles/agent-pointer';
 @use '../lib/rtl';

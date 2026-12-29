@@ -12,6 +12,7 @@ import { build as buildAi } from "./custom/ai"
 import { build as buildSafety } from "./custom/safety"
 import { build as buildAnonymity } from "./custom/anonymity"
 import { build as buildHalalAudio } from "./custom/halal-audio"
+import { build as buildInput } from "./custom/input"
 
 export interface PageCtx {
     page: Gtk.Widget
@@ -42,6 +43,7 @@ const PAGE_BUILDERS = {
     ai: buildAi,
     safety: (ctx) => ({ ...buildSafety(ctx), ...buildAnonymity(ctx) }),
     "halal-audio": buildHalalAudio,
+    input: buildInput,
 } as const
 
 // ── Compile-time type verification ──────────────────────────────────────────
@@ -102,6 +104,9 @@ const _checkSafetyExtra = (null as unknown as ValidateBuilder<"safety">) satisfi
 const _checkHalalAudio = (null as unknown as ValidatePage<"halal-audio">) satisfies true
 const _checkHalalAudioExtra = (null as unknown as ValidateBuilder<"halal-audio">) satisfies true
 
+const _checkInput = (null as unknown as ValidatePage<"input">) satisfies true
+const _checkInputExtra = (null as unknown as ValidateBuilder<"input">) satisfies true
+
 function bindVisibility(widget: Gtk.Widget, page: Gtk.Widget, when: WhenDecl) {
     const entry = getConfigEntry(when.key)
     if (!entry) {
@@ -140,7 +145,10 @@ function bindSensitivity(widget: Gtk.Widget, page: Gtk.Widget, when: WhenDecl) {
     })
 }
 
-export function buildPreferencePage(pageId: string, nav?: SettingsNav): Gtk.Widget {
+export function buildPreferencePage(
+    pageId: string, nav?: SettingsNav,
+    registerSection?: (key: string, open: () => void) => void,
+): Gtk.Widget {
     const pageDecl: PageDecl | undefined = (manifest as readonly PageDecl[]).find((p) => p.id === pageId)
     if (!pageDecl) {
         throw new Error(`[buildPreferencePage] Unknown preference page id: "${pageId}" in manifest`)
@@ -149,6 +157,7 @@ export function buildPreferencePage(pageId: string, nav?: SettingsNav): Gtk.Widg
     setPageRefresherScope(pageId)
     try {
         const page = pageBox(`${pageId}-page`)
+        if (pageDecl.groups?.some(g => g.foldIcon)) page.spacing = 10
         const ctx: PageCtx = { page, pageId, nav }
 
         const builderFactory = PAGE_BUILDERS[pageId as keyof typeof PAGE_BUILDERS]
@@ -174,7 +183,7 @@ export function buildPreferencePage(pageId: string, nav?: SettingsNav): Gtk.Widg
 
             const title = group.i18n ? t(group.i18n as any) : ""
             const footer = group.footer ? t(group.footer as any) : ""
-            const groupWidget = listGroup(title, footer)
+            const groupWidget = listGroup(group.foldIcon ? "" : title, footer)
 
             const appendItem = (item: ItemDecl, container: { append(w: Gtk.Widget): void }) => {
                 if (typeof item === "string") {
@@ -255,6 +264,30 @@ export function buildPreferencePage(pageId: string, nav?: SettingsNav): Gtk.Widg
                 }
             }
 
+            if (group.foldIcon && group.i18n) {
+                const header = new Gtk.Button({ css_classes: ["settings-section-button"] })
+                const line = new Gtk.Box({ spacing: 12, valign: Gtk.Align.CENTER })
+                line.append(new Gtk.Image({ gicon: uiIcon(group.foldIcon), pixel_size: 18, css_classes: ["nd-icon", "section-mark"] }))
+                line.append(new Gtk.Label({ label: title, xalign: 0, hexpand: true, wrap: true }))
+                const chevron = new Gtk.Image({ pixel_size: 14, css_classes: ["nd-icon"] })
+                line.append(chevron)
+                header.set_child(line)
+                const setOpen = (open: boolean) => {
+                    groupWidget.listBox.visible = open
+                    chevron.gicon = uiIcon(open ? "nd-pan-down" : "nd-pan-end")
+                    if (open) header.add_css_class("expanded")
+                    else header.remove_css_class("expanded")
+                    header.update_state([Gtk.AccessibleState.EXPANDED], [open ? 1 : 0])
+                }
+                setOpen(false)
+                header.connect("clicked", () => setOpen(!groupWidget.listBox.visible))
+                groupWidget.box.prepend(header)
+                groupWidget.box.spacing = 6
+                registerSection?.(group.i18n, () => {
+                    setOpen(true)
+                    header.grab_focus()
+                })
+            }
             page.append(groupWidget.box)
         }
 

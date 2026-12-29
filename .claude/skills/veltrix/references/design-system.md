@@ -1429,27 +1429,40 @@ anywhere, and a single-use number in a shared file advertises a sharing that doe
 and both are already named where they are used.
 
 
-**What the user picks: two switches, and no glass style** (#674, then owner 2026-10-11). Five
-opacity sliders became, on 2026-09-30, a choice of three materials (Clear / Standard / Frosted,
-`glass-material`). 🔑 **That choice is GONE since 2026-10-11** (owner): it predated measuring the
-reference, and its names collided with the reference's own (its default setting, its Regular and
-Clear variants), so it only confused what we were matching. What stayed is its factory position, the
-one every measurement against the reference was made on. How the glass's STYLE becomes configurable
-is to be decided anew — do not bring the three back. The key stays in the schema, retired, only for
-`migrations/2026-09-30-glass-material-from-opacities.sh`; nothing reads it, the portal does not serve it.
+**What the user picks: the material, a window switch, reduce transparency** (#674; owner
+2026-12-28). History: five opacity sliders became a choice of three materials on 2026-09-30
+(Clear / Standard / Frosted, `glass-material`); that choice was REMOVED 2026-10-11 (it predated
+measuring the reference and its names collided with the reference's own); and the owner brought
+a choice back on 2026-12-28 in a new form, because the shipped glass is unreadable over a
+white/light wallpaper (white text on the bar's 0.32 glass over white ≈ 2.0:1). The retired
+`glass-material` key stays retired (migration only); the live key is `material`:
+**Liquid Glass / Glass / Frosted / Solid / Auto**, Glass the default and byte-for-byte the
+pre-choice material. One row per effective material in `MATERIALS`
+(`ui/lib/veltrix-kit/platform/theme-tokens.ts`): floors, haze, blur, specular/edge (the painted
+lens), Hyalo refraction/rim multipliers, and the `--mac-material-*` slab alphas the token
+engine emits — so Cairo capsules and CSS slabs switch together, live. Frosted is the readable
+one (bar 0.72 → 7.1:1, overlay 0.78 → 8.9:1 over pure white); Auto resolves by sampled
+wallpaper luminance (shell samples on wallpaper change, writes `material-effective`, the portal
+serves both keys so apps paint the same material); Liquid turns the specular edge up (painted
+on Hyprland, real refraction scaled on Hyalo — GTK CSS has no refraction shader, never fake
+one in a client). Reduce transparency wins over every choice. Numbers are held by
+`scripts/dev/material-probe.mjs`.
 
 | control | key (`org.veltrix.appearance`) | what it sets |
 |---|---|---|
+| Appearance → Material: **Material** | `material` (`glass`) + `material-effective` (shell-written) | the interface's material: liquid / glass / frosted / solid / auto (`MATERIALS`) |
 | Appearance → Windows: **Window style** | `window-background` (`opaque`) | Veltrix's WINDOWS: opaque, tinted or translucent — one opacity + one blur each (`WINDOW_BACKGROUNDS`, drawn by Hyalo, toolkit/PHASE1.md D6) |
 | Accessibility → Vision: **Reduce transparency** | `reduce-transparency` (off) | every glass surface SOLID (`SOLID_GLASS`), no haze |
 
-The glass itself is one set of values in `ui/lib/veltrix-kit/platform/theme-tokens.ts`: per-surface
-floors (`GLASS_FLOORS`), a white haze (`GLASS_FROST`), the launcher's floor (`GLASS_ROLE_FLOORS`) and
-the compositor blur (`GLASS_BLUR`). **The four opacities every painter reads — `barOpacity` /
+The glass itself is one table in `ui/lib/veltrix-kit/platform/theme-tokens.ts`: `MATERIALS`
+(per-surface floors, haze, blur, specular, mac slab alphas per effective material; the `glass`
+row is `GLASS_FLOORS`/`GLASS_FROST`/`GLASS_BLUR`, unchanged) and the launcher's floor
+(`GLASS_ROLE_FLOORS`). **The four opacities every painter reads — `barOpacity` /
 `overlayOpacity` / `dockOpacity` / `windowOpacity` — are DERIVED, stored nowhere**: `glassOpacities()`
-is the one place the values are read, and `withGlass()` re-derives them after either switch moves.
-The portal serves the two KEYS, not the numbers, and every process (the shell, Settings, the
-installer, the lock screen, the greeter through the mirror) derives the numbers itself.
+is the one place the values are read, and `withGlass()` re-derives them (and
+`materialEffective`) after any of the three controls moves. The portal serves the KEYS, not
+the numbers, and every process (the shell, Settings, the installer, the lock screen, the
+greeter through the mirror) derives the numbers itself.
 
 ⚠️ **Windows are NOT part of the interface's glass** (owner, 2026-09-30). The glass is for the
 interface's surfaces and controls — bar, panels, dock, menus, tooltips. Veltrix's windows are only
@@ -2954,7 +2967,7 @@ This is the table that decides almost every "which widget should I use?" questio
 
 | Surface | Use | Why |
 |---|---|---|
-| Dock, Bar, workspace dots, resource circles, schematic | **Pure GTK4 + Cairo** (`Gtk.DrawingArea` / `Gtk.Snapshot`) — ⚠️ always `set_draw_func(cairoDraw(…))`, and `cr.$dispose()` after `snapshot.append_cairo` (#100: an undisposed context per frame took the shell's native heap 140 → 874 MB in 90 s of dock hover; CI `cairo-dispose-check`). ⚠️ **An IMAGE that animates its size is not Cairo's job**: dock app icons are `surfaces/dock/DockIcon.ts` — GPU textures (`append_scaled_texture`; a HYPER-prescaled copy drawn 1:1 at rest, the 128 px source TRILINEAR in motion). As a `DrawingArea` each frame re-converted the pixbuf and convolution-scaled it on the CPU: 34 % of the shell's main thread in `perf`, 23.1 % → 1.7 % of a core in `scripts/dev/dock-icon-probe.ts`. ⚠️ **A Cairo SHAPE that animates only its LENGTH is not repainted either**: `ui/lib/sliced-cairo.ts` (`SlicedCairoArea`) paints it once with the same painter and composes start cap + a 1 px middle stretched NEAREST + end cap as GPU textures — the horizontal dock capsule, 5.9 % → 1.5 % of a core, pixel-identical (`scripts/dev/sliced-capsule-probe.ts`). Contract: nothing may vary along the stretch axis between the caps, which is why the VERTICAL dock stays a DrawingArea (its rim gradient runs along it). 🔑 **Never `append_scaled_texture` in logical coordinates — use `ui/lib/device-texture.ts`.** GTK's GPU renderer draws a texture-SCALE node through an offscreen created at scale 1 whenever the screen is not at scale 1 (`gsk_gpu_node_processor_add_texture_scale_node`), so on a scale-2 screen both of the above came out at half resolution — the whole dock soft, at rest and magnified, next to a sharp Gtk.Image (owner-caught 2026-09-26, A/B'd live). The helper undoes the surface scale on the snapshot and gives the rect in device pixels; `surfaceScale()` is the FRACTIONAL scale (`get_scale_factor()` rounds 1.25 to 2). A plain `append_texture` is not affected | Adwaita adds nothing here; painting direct = zero defensive CSS. |
+| Dock, Bar, workspace dots, resource circles, schematic | **Pure GTK4 + Cairo** (`Gtk.DrawingArea` / `Gtk.Snapshot`) — ⚠️ always `set_draw_func(cairoDraw(…))`, and `cr.$dispose()` after `snapshot.append_cairo` (#100: an undisposed context per frame took the shell's native heap 140 → 874 MB in 90 s of dock hover; CI `cairo-dispose-check`). ⚠️ **An IMAGE that animates its size is not Cairo's job**: dock app icons are `surfaces/dock/DockIcon.ts` — GPU textures (`append_scaled_texture`; a HYPER-prescaled copy drawn 1:1 at rest, the 128 px source TRILINEAR in motion). As a `DrawingArea` each frame re-converted the pixbuf and convolution-scaled it on the CPU: 34 % of the shell's main thread in `perf`, 23.1 % → 1.7 % of a core in `scripts/dev/dock-icon-probe.ts`. ⚠️ **A Cairo SHAPE that animates only its LENGTH is not repainted either**: `ui/lib/sliced-cairo.ts` (`SlicedCairoArea`) paints it once with the same painter and composes start cap + a 1 px middle stretched NEAREST + end cap as GPU textures — the horizontal dock capsule, 5.9 % → 1.5 % of a core, pixel-identical (`scripts/dev/sliced-capsule-probe.ts`). Contract: nothing may vary along the stretch axis between the caps, which is why the VERTICAL dock stays a DrawingArea (its rim gradient runs along it). 🔑 **Never `append_scaled_texture` in logical coordinates — use `ui/lib/device-texture.ts`.** GTK's GPU renderer draws a texture-SCALE node through an offscreen created at scale 1 whenever the screen is not at scale 1 (`gsk_gpu_node_processor_add_texture_scale_node`), so on a scale-2 screen both of the above came out at half resolution — the whole dock soft, at rest and magnified, next to a sharp Gtk.Image (owner-caught 2026-09-26, A/B'd live). The helper undoes the surface scale on the snapshot and gives the rect in device pixels; `surfaceScale()` is the FRACTIONAL scale (`get_scale_factor()` rounds 1.25 to 2). A plain `append_texture` is not affected. ⚠️ **Magnification smoothness (owner, 2026-12-28, "the magnification is not smooth" on a 60 Hz Dell)**: three rules, all in `DockPhysics.ts`/`DockCore.tsx` — (1) spring settle thresholds are in the channel's OWN units (the px snap 0.3/0.5 applied to the scale channel snapped up to 19 px instantly, so the spring never ran while tracking); (2) magnification integrates in REAL seconds (`SPRING.snappy`, ~300 ms settle) — the old 2.4× simulation speed was a 144 Hz tuning accident that presented as 8–12 px steps at 60 Hz; slides keep the fast clock; (3) slots stay integer (error diffusion) but icons PAINT at the spring's exact fractional size/offset (`DockIcon.setPaint`, bottom/edge-anchored, visible overflow) — rounding the icon to whole px stepped its size and wobbled its centre ±½ px. Reduce motion turns magnification OFF (label fade only). Probe: `scripts/dev/dock-motion-probe.ts` (frame step/jerk budgets, glass/dot fixed, p95 frame work) | Adwaita adds nothing here; painting direct = zero defensive CSS. |
 | Floating overlays (CC, NotifCenter, Prism (search), SystemMenu, Overview) | **`Gtk.Box` + gtk4-layer-shell + custom CSS** | Adwaita would only add chrome you'd have to undo. |
 | Toggles / switches / buttons inside overlays | **`Gtk.Switch`, `Gtk.Button`** (NOT `Adw.*Row`) | Base widgets style cleanly; `Adw.*Row` brings padding/focus-ring/separators that have to be killed one by one. |
 | Sliders (any) | **`makeSlider`** from `veltrix-kit/slider.ts` (NOT `Gtk.Scale`) | See "Sliders" below — one Cairo component for the whole shell. |
@@ -4222,6 +4235,17 @@ radius 0, NO border, NO `hoverLift`); `barItem({child, onClick?, ...barOpen(…)
 item: its content over a Cairo pill painted ONLY on hover or while its panel is open. The
 strip's glass never changes. An island mode big enough to cover a flank fades that flank's
 ITEMS (its inner box), never the strip itself.
+
+- **Background edge to edge, inset only on content (2026-12-28, Dell HDMI photo: "see the
+  empty space of the bar" — strip glass and logo together starting a dock-width in from the
+  left edge).** The strip widget is `halign FILL` + `hexpand` + zero margins, the bar surface
+  states zero layer margins on all four edges and names `set_exclusive_edge(TOP)` (guarded),
+  and the window's desired size is re-stated from live monitor geometry on every geometry
+  change (a TV renegotiating mode/scale after login otherwise leaves a desired width for a
+  monitor that no longer exists). Overscan safety lives on the CONTENT: flank `BAR_END_PAD`
+  (8) + logo chip margin (6) = logo at 14, panels at `SIDE_GAP`. The dock surface follows
+  the same rule (zero layer margins; the pill's float is content inset). Probe:
+  `screenshots-macos/fix1/menubar/probe.ts` asserts strip x=0/width=monitor, chip x 12–16.
 
 - **The widget owns its air, the group owns only the gaps.** Items sit `BAR_ITEM_GAP` (4) apart;
   each content carries its own air — `BAR_ITEM_PAD` round an icon, `BAR_TEXT_PAD` round text —

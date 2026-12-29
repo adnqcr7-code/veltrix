@@ -91,12 +91,30 @@ export const DOTS_ID = "dots"
 function dotsActivity(): IslandActivity {
     // spacing 10 (dots are small — the other activity forms use 8), 16px side
     // margins and halign CENTER: the bar capsule family standard.
-    const box = new Gtk.Box({ spacing: 12, margin_start: BAR_PILL_PAD, margin_end: BAR_PILL_PAD, halign: Gtk.Align.CENTER })
+    const box = new Gtk.Box({ spacing: 0, margin_start: BAR_PILL_PAD, margin_end: BAR_PILL_PAD, halign: Gtk.Align.CENTER })
     const dots: Gtk.Widget[] = []
     for (let i = 1; i <= WS_COUNT; i++) {
         const dot = makeWorkspaceDot(i)
         dots.push(dot)
-        box.append(dot)
+        // Each dot is its own switch (owner, 2026-12-28: desktops other
+        // than 1 could not be opened). The 6px dot gets an 18px hit wrapper (same total capsule width);
+        // CAPTURE + claim so the capsule's own click (open Mission Control)
+        // does not also fire — clicking BETWEEN dots still opens it.
+        const hit = new Gtk.Box({
+            css_classes: ["workspace-dot-hit"],
+            width_request: 18, height_request: 20,
+            halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER,
+        })
+        dot.halign = Gtk.Align.CENTER
+        hit.append(dot)
+        const click = new Gtk.GestureClick()
+        click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        click.connect("pressed", (gesture: any) => {
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            compositor.focusWorkspaceFromShell(i)
+        })
+        hit.add_controller(click)
+        box.append(hit)
     }
     // The live dot refs the morph's traveling ghosts lerp FROM (same idiom as
     // battery's `.glyph`): ActivityIsland republishes them as capsule.morphDots.

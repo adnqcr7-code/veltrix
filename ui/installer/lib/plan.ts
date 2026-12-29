@@ -12,6 +12,7 @@ import { wrapCommandForLog } from "./command-log"
 import { entireDiskConfig, entireDiskFits, manualDiskConfig } from "./disk-config"
 import { manualProblems } from "./manual-problems"
 import { getNvidiaDriverPackages } from "./graphics"
+import { countryForTimezone } from "./region"
 import type { Answers } from "./answers"
 
 export interface LocaleConfig {
@@ -248,19 +249,35 @@ export function assemblePlan(
   }
 
   // ── Wi-Fi regulatory domain: the country the person already chose ────────
-  // Without it cfg80211 stays on the world domain, which limits 5 GHz
-  // channels and transmit power below what the hardware and the local rules
-  // allow (Wi-Fi audit, 2026-12-19). A modprobe drop-in, not a kernel
-  // parameter: no bootloader entry is edited, so nothing here can make the
-  // machine unbootable, and deleting the file undoes it. The code is
-  // validated to two capital letters before it reaches a shell command —
-  // it comes from our own region table, and it stays that way. Failure must
-  // never fail the install (the iPad rule above): worst case the radio
-  // keeps world-domain limits, exactly as before this existed.
-  const countryCode = answers.country?.code ?? ""
+  // Without it cfg80211 stays on the world domain, which forbids whole
+  // channel ranges: a home AP on a DFS 5 GHz channel (157) never appears in
+  // a scan, while neighbours on allowed channels do — "Wi-Fi disappeared
+  // after reboot" (field reports 2026-12-21 / 2026-12-28). A modprobe
+  // drop-in, not a kernel parameter: no bootloader entry is edited, so
+  // nothing here can make the machine unbootable, and deleting the file
+  // undoes it (Settings → Network → Wi-Fi region manages it afterwards;
+  // bin/veltrix-regdomain is the one implementation, and first-boot
+  // veltrix-setup `ensure` is the backstop). NOT `veltrix-regdomain set`
+  // here: that also applies live with `iw reg set`, and inside the chroot
+  // that would retune the LIVE medium's radio, not the target's. Files only.
+  // The code is validated to two capital letters before it reaches a shell
+  // command — it comes from our own region table, and it stays that way.
+  // Failure must never fail the install (the iPad rule above): worst case
+  // the radio keeps world-domain limits until setup's ensure heals it.
+  //
+  // Fallback chain when the country answer is missing: the timezone they
+  // chose (America/Toronto → CA, Europe/Berlin → DE), then the locale's
+  // territory (en_CA → CA). Still nothing → no command: the world domain
+  // plus setup's Settings prompt is the sane default, never a guessed
+  // country written for everyone.
+  const localeTerritory = /^[a-z]+_([A-Z]{2})/.exec(answers.language?.locale ?? "")?.[1] ?? ""
+  const countryCode = answers.country?.code
+    || (answers.timezone ? countryForTimezone(answers.timezone.timezone) : null)
+    || localeTerritory
   if (/^[A-Z]{2}$/.test(countryCode)) {
     customCommands.push(wrapCommandForLog(
-      `mkdir -p /etc/modprobe.d && printf 'options cfg80211 ieee80211_regdom=${countryCode}\\n' > /etc/modprobe.d/veltrix-regdomain.conf || true`,
+      `mkdir -p /etc/modprobe.d && printf '# Wi-Fi regulatory domain (veltrix-regdomain; Settings → Network → Wi-Fi region).\\n# Undo: delete this file and reboot.\\noptions cfg80211 ieee80211_regdom=${countryCode}\\n' > /etc/modprobe.d/veltrix-regdomain.conf; ` +
+      `if [ -d /etc/iwd ]; then if [ -f /etc/iwd/main.conf ] && grep -Eq '^[[:space:]]*Country[[:space:]]*=' /etc/iwd/main.conf; then sed -i 's|^[[:space:]]*Country[[:space:]]*=.*|Country=${countryCode}|' /etc/iwd/main.conf; elif [ -f /etc/iwd/main.conf ] && grep -Eq '^\\[General\\]' /etc/iwd/main.conf; then sed -i '/^\\[General\\]/a Country=${countryCode}' /etc/iwd/main.conf; else printf '[General]\\nCountry=${countryCode}\\n' >> /etc/iwd/main.conf; fi; fi; true`,
     ))
   }
 

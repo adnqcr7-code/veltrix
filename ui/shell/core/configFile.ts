@@ -91,9 +91,7 @@ export function defineSettings<T extends object>(
 
     const schema = Gio.SettingsSchemaSource.get_default()?.lookup(schemaId, true) ?? null
     if (!schema) {
-        const problem = `${schemaId}: schema is not installed — settings will not persist`
-        schemaProblems.push(problem)
-        console.error(`[defineSettings] ${problem}`)
+        reportSchemaProblem(`${schemaId}: schema is not installed — settings will not persist (re-run install.sh: it installs and compiles config/gsettings/)`)
         return memoryStore(schemaId, defaults)
     }
 
@@ -127,10 +125,7 @@ export function defineSettings<T extends object>(
         fieldOf.set(k, key)
         types.set(key, type)
     }
-    for (const p of problems) {
-        schemaProblems.push(p)
-        console.error(`[defineSettings] ${p}`)
-    }
+    for (const p of problems) reportSchemaProblem(p)
 
     /** The value a field has for the desktop right now. Falls back to the code
      *  default when the stored value fails its validator: a range or a choice list
@@ -223,6 +218,20 @@ export function defineSettings<T extends object>(
 const SCHEMA_ROOT = "org.veltrix"
 const INTEGER_TYPES = new Set(["y", "n", "q", "i", "u", "x", "t"])
 const schemaProblems: string[] = []
+const reportedProblems = new Set<string>()
+
+/** Record + log a schema problem ONCE per process. Several stores share one
+ *  schema (org.veltrix.notifications alone has four), so one missing schema
+ *  or one drifted default used to log the identical CRITICAL once per store
+ *  at every start — the duplicate reports of issues #7–#10. The first log
+ *  still fails the headless smoke; the repeats only trained people to ignore
+ *  the log. */
+function reportSchemaProblem(problem: string): void {
+    if (reportedProblems.has(problem)) return
+    reportedProblems.add(problem)
+    schemaProblems.push(problem)
+    console.error(`[defineSettings] ${problem}`)
+}
 const liveSettings: InstanceType<typeof Gio.Settings>[] = []
 
 /** Every disagreement between a store and its installed schema found so far. */

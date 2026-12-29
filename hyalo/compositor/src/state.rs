@@ -556,6 +556,17 @@ impl Hyalo {
                 if window.surface_under(local, WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE).is_some() {
                     return Some(None);
                 }
+                // The controls BEFORE the resize strip: a visible button must win
+                // over an invisible 3px edge. The capsule sits 4px from the corner
+                // in Hyalo's title bar (12 in a kit header), so its outer pixels
+                // overlap the strip — checking resize first turned those close
+                // clicks into a resize grab and the window never closed.
+                if managed.fullscreen != crate::wm::Fullscreen::Fullscreen
+                    && let Some((r, buttons)) = crate::protocols::window_controls::managed_rect(managed, cfg)
+                    && let Some(b) = crate::protocols::window_controls::button_at(r, local, &buttons)
+                {
+                    return Some(Some((managed.id, Chrome::Button(b))));
+                }
                 if managed.fullscreen == crate::wm::Fullscreen::None {
                     let inside = if window.x11_surface().is_some() {
                         crate::wm::grabs::X11_INSIDE_STRIP
@@ -580,12 +591,6 @@ impl Hyalo {
                     if !edges.is_empty() {
                         return Some(Some((managed.id, Chrome::Resize(edges, !managed.floating))));
                     }
-                }
-                if managed.fullscreen != crate::wm::Fullscreen::Fullscreen
-                    && let Some((r, buttons)) = crate::protocols::window_controls::managed_rect(managed, cfg)
-                    && let Some(b) = crate::protocols::window_controls::button_at(r, local, &buttons)
-                {
-                    return Some(Some((managed.id, Chrome::Button(b))));
                 }
                 let bar = managed.bar();
                 if bar > 0 {

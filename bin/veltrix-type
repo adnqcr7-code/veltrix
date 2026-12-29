@@ -40,6 +40,7 @@
 
 import GLib from "gi://GLib"
 import Gio from "gi://Gio"
+import Atspi from "gi://Atspi"
 
 // The compositor's state — Hyprland's or Hyalo's — in Hyprland's JSON shapes, through ONE
 // CLI (bin/veltrix-wm, #682): PATH first, then a sibling of this script (dev checkout).
@@ -310,6 +311,45 @@ function main() {
     }
 }
 
+// The focused control, via AT-SPI: { role, bounds } or null. Walk is
+// bounded (depth/node caps) and best-effort — perception failing must not
+// block typing into a normal field, but a FOCUSED password field is a hard
+// refusal (owner, 2026-12-28: never type or read passwords, hand back
+// plainly). The daemon pre-checks too; this is the authority at injection.
+function focusedControl() {
+    try {
+        Atspi.init()
+        const desktop = Atspi.get_desktop(0)
+        let budget = 4000
+        const walk = (acc, depth) => {
+            if (!acc || depth > 14 || budget-- <= 0) return null
+            try {
+                const states = acc.get_state_set()
+                if (states?.contains(Atspi.StateType.FOCUSED)) {
+                    let bounds = null
+                    try {
+                        const r = acc.get_extents(Atspi.CoordType.SCREEN)
+                        if (r && r.width > 0) bounds = { x: r.x, y: r.y, w: r.width, h: r.height }
+                    } catch {}
+                    return { role: acc.get_role_name(), bounds }
+                }
+                const n = Math.min(acc.get_child_count(), 200)
+                for (let i = 0; i < n; i++) {
+                    const hit = walk(acc.get_child_at_index(i), depth + 1)
+                    if (hit) return hit
+                }
+            } catch {}
+            return null
+        }
+        const apps = Math.min(desktop.get_child_count(), 64)
+        for (let i = 0; i < apps; i++) {
+            const hit = walk(desktop.get_child_at_index(i), 0)
+            if (hit) return hit
+        }
+    } catch {}
+    return null
+}
+
 function inject(mode, app, payload, wtype) {
     // Focus gate: only inject into the named app while it is actually focused.
     const aw = hyprActiveWindow()
@@ -341,6 +381,22 @@ function inject(mode, app, payload, wtype) {
         return
     }
 
+    // Password refusal + blue-cursor label at the field being typed into.
+    const focused = focusedControl()
+    if (focused?.role === "password text") {
+        emit({ ok: false, app, mode, error: "refused: a password field is focused. I never type or read passwords — please type it yourself, then tell me to continue." })
+        return
+    }
+    if (focused?.bounds) {
+        const cx = Math.round(focused.bounds.x + focused.bounds.w / 2)
+        const cy = Math.round(focused.bounds.y + focused.bounds.h / 2)
+        try {
+            Gio.Subprocess.new(["veltrix-ipc", "agentPointer", "move", String(cx), String(cy),
+                "label", mode === "text" ? "Typing" : `Pressing ${payload}`.slice(0, 42)],
+                Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE)
+        } catch {}
+    }
+
     let argv
     if (mode === "text") {
         argv = [wtype, "--", payload]
@@ -369,6 +425,11 @@ function inject(mode, app, payload, wtype) {
         return
     }
     pingShell()
+    // Land the typing cursor's choreography (move → confirm → linger/fade).
+    try {
+        Gio.Subprocess.new(["veltrix-ipc", "agentPointer", "confirm"],
+            Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE)
+    } catch {}
     emit({ ok: true, app, mode, active })
 }
 

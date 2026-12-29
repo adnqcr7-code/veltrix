@@ -466,6 +466,27 @@ class CCLayoutManager extends GObject.Object {
         this.emit("changed")
     }
 
+    /** Add at a chosen footprint (the gallery's S/M/L). False = no room at
+     *  that size; nothing is stored then, so the caller can say "full"
+     *  instead of silently adding at a different size. A non-default size
+     *  personalises the layout (derived mode re-packs at default sizes). */
+    addWithSize(id: string, size: WidgetSize): boolean {
+        if (!WIDGET_META[id] || this._pos[id]) return false
+        const cell = this.findFreeCell(id, size)
+        if (!cell) return false
+        if (this._derived && size === WIDGET_META[id].defaultSize) {
+            this.add(id)
+            return !!this._pos[id]
+        }
+        this._derived = false
+        this._members = null
+        this._sizes[id] = size
+        this._pos[id] = cell
+        this.save()
+        this.emit("changed")
+        return true
+    }
+
     getEmptyCells(): Cell[] {
         const occ = this.occupiedSet()
         const empty: Cell[] = []

@@ -8,10 +8,13 @@ import { VeltrixButton, VeltrixScrolled } from "../../../lib/veltrix-kit"
 import { makePulseDots, pulseOpacity } from "../../common/PulseDots"
 import { uiIcon } from "../../core/Icons"
 import agentService, { Turn, ToolCall } from "../../core/AgentService"
+import { relativeGroup, type ConversationSummary, type RelativeGroup } from "../../core/AgentHistory"
+import { providerById } from "../../core/AgentProviders"
+import { makeBrainSwitch } from "../../common/BrainSwitch"
 import shellActions from "../../core/ShellActions"
 import status, { ISLAND_AGENT } from "../../core/Status"
 import { t } from "../../core/i18n"
-import { disposeWidget, subscriptionBag } from "../../common/dispose"
+import { clearChildren, disposeWidget, subscriptionBag } from "../../common/dispose"
 
 // The Activity Island's AGENT mode — the built-in Assistant's face. Both halves:
 //
@@ -147,6 +150,17 @@ interface RenderedTurn {
 }
 
 function makeBubble(turn: Turn): { row: Gtk.Widget; rendered: RenderedTurn } {
+    // Brain-switch note: a quiet centered line, not a bubble — nobody said
+    // it, and the transcript around it keeps its full context.
+    if (turn.role === "system") {
+        const note = new Gtk.Label({
+            label: turn.text, css_classes: ["agent-system-note"],
+            halign: Gtk.Align.CENTER, xalign: 0.5, wrap: true,
+        })
+        const row = new Gtk.Box({ halign: Gtk.Align.CENTER })
+        row.append(note)
+        return { row, rendered: { update: (tn) => { note.label = tn.text } } }
+    }
     const isUser = turn.role === "user"
     const textLabel = new Gtk.Label({
         css_classes: ["agent-bubble-text"],
@@ -206,6 +220,11 @@ function makeBubble(turn: Turn): { row: Gtk.Widget; rendered: RenderedTurn } {
     })
     bubble.append(textLabel)
     bubble.append(errorLabel)
+    const stoppedLabel = new Gtk.Label({
+        label: t("island.agent.stopped"), css_classes: ["agent-stopped-text"],
+        halign: Gtk.Align.START, xalign: 0, visible: false,
+    })
+    bubble.append(stoppedLabel)
     // Working indicator — only ever mounted in an assistant turn.
     const pulse = isUser ? null : makePulseDots()
     // A user turn is one utterance and keeps the plain bubble; only the
@@ -241,16 +260,17 @@ function makeBubble(turn: Turn): { row: Gtk.Widget; rendered: RenderedTurn } {
         toolsBox.visible = tn.tools.length > 0
         errorText.label = tn.error ?? ""
         errorLabel.visible = !!tn.error
+        stoppedLabel.visible = !!tn.stopped
         // The bubble now holds ONLY the ending — the answer, or the error that
         // replaced it. It must not paint while a turn is still working its way
         // through tools, or an empty rounded rectangle sits under the chips for
         // the length of the turn.
-        bubble.visible = !!tn.text || !!tn.error
+        bubble.visible = !!tn.text || !!tn.error || !!tn.stopped
         // An assistant turn is pushed EMPTY the moment you send. It stays hidden
         // when there is genuinely nothing to say (a finished turn with no
         // content is a bug caught elsewhere), but while it is PENDING the row
         // shows so the dots have somewhere to live.
-        row.visible = !!tn.text || tn.tools.length > 0 || !!tn.error || waiting
+        row.visible = !!tn.text || tn.tools.length > 0 || !!tn.error || !!tn.stopped || waiting
     }
     update(turn)
     return { row, rendered: { update } }
@@ -269,17 +289,36 @@ const LANE = 14
 export default function AgentIsland() {
     const svc = agentService
 
-    // Header: title + status + reset.
+    // Header: history toggle + title + status + New Chat (prominent — it
+    // files the current chat in History and starts fresh, destroying nothing).
     const title = new Gtk.Label({ label: t("island.agent.title"), css_classes: ["agent-title"], halign: Gtk.Align.START })
     const statusLabel = new Gtk.Label({ css_classes: ["agent-status"], halign: Gtk.Align.END, valign: Gtk.Align.CENTER })
-    const resetBtn = new Gtk.Button({ css_classes: ["agent-reset", "nd-icon-button"], valign: Gtk.Align.CENTER, tooltip_text: t("island.agent.reset") })
-    resetBtn.set_child(new Gtk.Image({ gicon: uiIcon("nd-conversation-reset"), pixel_size: 16, css_classes: ["nd-icon"] }))
-    resetBtn.connect("clicked", () => svc.reset())
+    const historyBtn = new Gtk.Button({
+        css_classes: ["agent-history-toggle", "nd-icon-button"], valign: Gtk.Align.CENTER,
+        tooltip_text: t("island.agent.history.toggle"),
+    })
+    historyBtn.set_child(new Gtk.Image({ gicon: uiIcon("nd-sidebar-show"), pixel_size: 16, css_classes: ["nd-icon"] }))
+    const newChatBtn = new Gtk.Button({
+        css_classes: ["agent-new-chat"], valign: Gtk.Align.CENTER,
+        label: `+ ${t("island.agent.history.new")}`,
+        tooltip_text: t("island.agent.reset"),
+    })
+    newChatBtn.connect("clicked", () => { if (!svc.busy) svc.newChat() })
+    // Collapse the island without interrupting a running conversation.
+    const closeBtn = new Gtk.Button({
+        css_classes: ["agent-close-light"], valign: Gtk.Align.CENTER,
+        tooltip_text: "Close",
+    })
+    closeBtn.set_child(new Gtk.Label({ label: "✕", css_classes: ["agent-close-glyph"] }))
+    closeBtn.update_property([Gtk.AccessibleProperty.LABEL], ["Close"])
+    closeBtn.connect("clicked", () => { status.island_mode = "" })
     const header = new Gtk.Box({ css_classes: ["agent-header"], spacing: 8, margin_end: LANE })
+    header.append(historyBtn)
     header.append(title)
     header.append(new Gtk.Box({ hexpand: true }))
     header.append(statusLabel)
-    header.append(resetBtn)
+    header.append(newChatBtn)
+    header.append(closeBtn)
 
     // Transcript (configured state).
     const listBox = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 12, css_classes: ["agent-transcript"] })
@@ -309,25 +348,247 @@ export default function AgentIsland() {
     }
     entry.connect("activate", doSend)
     sendBtn.connect("clicked", doSend)
+    // STOP replaces Send while a turn runs: abort the stream / kill the
+    // tool subprocess, keep the partial answer, back to ready.
+    const stopBtn = new Gtk.Button({
+        css_classes: ["agent-stop"], valign: Gtk.Align.CENTER,
+        label: t("island.agent.stop"), visible: false,
+        tooltip_text: t("island.agent.stop.tooltip"),
+    })
+    stopBtn.connect("clicked", () => svc.cancel())
     const entryBox = new Gtk.Box({ css_classes: ["agent-entry-box"], spacing: 8, margin_end: LANE })
     entryBox.append(entry)
     entryBox.append(sendBtn)
+    entryBox.append(stopBtn)
+
+    // Empty state (Assistant off): say what off means (no network calls),
+    // offer the free brain in one tap, and keep Settings one tap away for
+    // the private local option. No dead end, no silent nothing.
+    const emptyLabel = new Gtk.Label({ label: t("island.agent.empty"), css_classes: ["agent-empty-text"], wrap: true, xalign: 0, halign: Gtk.Align.START })
+    const enableBtn = VeltrixButton({ label: t("island.agent.enable"), variant: "primary", pill: true })
+    enableBtn.connect("clicked", () => { svc.enable(); reconcile() })
+    const emptyBtn = VeltrixButton({ label: t("island.agent.open-settings"), pill: true })
+    emptyBtn.connect("clicked", () => { shellActions.openSettingsPage?.("ai"); status.island_mode = "" })
+    const emptyBtnRow = new Gtk.Box({ spacing: 8 })
+    emptyBtnRow.append(enableBtn)
+    emptyBtnRow.append(emptyBtn)
+    const emptyBox = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 12, css_classes: ["agent-empty"], margin_end: LANE })
+    emptyBox.append(emptyLabel)
+    emptyBox.append(emptyBtnRow)
+
+    // Suggestion chips (empty transcript): real prompts, sent for real —
+    // the fastest proof the Assistant works, and the writing-tools-style
+    // starting points. They vanish once a conversation exists.
+    const suggestBox = new Gtk.Box({ spacing: 8, margin_end: LANE, css_classes: ["agent-suggest-row"] })
+    for (const key of ["island.agent.suggest.help", "island.agent.suggest.windows",
+                       "island.agent.suggest.dark", "island.agent.suggest.settings"] as const) {
+        const chip = VeltrixButton({ label: t(key), pill: true })
+        chip.connect("clicked", () => { if (!svc.busy) svc.send(t(key)) })
+        suggestBox.append(chip)
+    }
+
+    // Confirmation card: destructive actions + per-session computer-use
+    // grant. The daemon waits on this answer (STOP/Esc = no).
+    const confirmTitle = new Gtk.Label({ css_classes: ["agent-confirm-title"], wrap: true, xalign: 0, halign: Gtk.Align.START })
+    const confirmDetail = new Gtk.Label({ css_classes: ["agent-confirm-detail"], wrap: true, xalign: 0, halign: Gtk.Align.START })
+    const confirmAllow = VeltrixButton({ label: t("island.agent.confirm.allow"), variant: "primary", pill: true })
+    const confirmDeny = VeltrixButton({ label: t("island.agent.confirm.deny"), pill: true })
+    confirmAllow.connect("clicked", () => svc.respondConfirm(true))
+    confirmDeny.connect("clicked", () => svc.respondConfirm(false))
+    const confirmBtnRow = new Gtk.Box({ spacing: 8 })
+    confirmBtnRow.append(confirmAllow)
+    confirmBtnRow.append(confirmDeny)
+    const confirmBox = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL, spacing: 8, visible: false,
+        margin_end: LANE, css_classes: ["agent-confirm"],
+    })
+    confirmBox.append(confirmTitle)
+    confirmBox.append(confirmDetail)
+    confirmBox.append(confirmBtnRow)
 
     const chatBox = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 12 })
     chatBox.append(scrollerWidget)
+    chatBox.append(confirmBox)
+    chatBox.append(suggestBox)
     chatBox.append(entryBox)
 
-    // Empty state (no provider configured).
-    const emptyLabel = new Gtk.Label({ label: t("island.agent.empty"), css_classes: ["agent-empty-text"], wrap: true, xalign: 0, halign: Gtk.Align.START })
-    const emptyBtn = VeltrixButton({ label: t("island.agent.open-settings"), variant: "primary", pill: true })
-    emptyBtn.connect("clicked", () => { shellActions.openSettingsPage?.("ai"); status.island_mode = "" })
-    const emptyBox = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 12, css_classes: ["agent-empty"], margin_end: LANE })
-    emptyBox.append(emptyLabel)
-    emptyBox.append(emptyBtn)
+    // ── History sidebar (macOS-style list, left of the chat) ────────────────
+    // Search + grouped rows (Today/Yesterday/…) + rename/delete per chat +
+    // Clear All with inline confirmation. Opening a row restores bubbles AND
+    // model context (AgentService.openConversation). The panel widens by the
+    // sidebar while it is open; the chat column keeps its width.
+    const SIDEBAR_W = 212
+    let historyOpen = false
+    let renamingId: string | null = null
+    let clearArmed = false
+    let historySignature = ""
 
-    const body = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 12 })
+    const historySearch = new Gtk.Text({
+        placeholder_text: t("island.agent.history.search"),
+        css_classes: ["agent-history-search"], hexpand: true,
+    })
+    const historyNewBtn = new Gtk.Button({
+        css_classes: ["agent-history-new"], label: `+ ${t("island.agent.history.new")}`,
+    })
+    historyNewBtn.connect("clicked", () => { if (!svc.busy) svc.newChat() })
+    const historyList = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 2, css_classes: ["agent-history-list"] })
+    const { widget: historyScroller } = VeltrixScrolled({
+        child: historyList, propagateNaturalHeight: true, maxContentHeight: 430,
+        lane: 10, reserveLane: false, cssClasses: ["agent-history-scroller"],
+    })
+    const historyFooter = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6 })
+    const sidebar = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL, spacing: 8, visible: false,
+        width_request: SIDEBAR_W, css_classes: ["agent-history-sidebar"],
+    })
+    sidebar.append(historyNewBtn)
+    sidebar.append(historySearch)
+    sidebar.append(historyScroller)
+    sidebar.append(historyFooter)
+
+    const GROUP_LABEL: Record<RelativeGroup, string> = {
+        today: t("island.agent.history.today"),
+        yesterday: t("island.agent.history.yesterday"),
+        week: t("island.agent.history.week"),
+        month: t("island.agent.history.month"),
+        older: t("island.agent.history.older"),
+    }
+    const metaLine = (c: ConversationSummary): string => {
+        const d = new Date(c.updatedAt)
+        const group = relativeGroup(c.updatedAt, Date.now())
+        const when = group === "today"
+            ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+            : group === "yesterday" ? t("island.agent.history.yesterday")
+            : d.toLocaleDateString([], { month: "short", day: "numeric", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) })
+        const who = [providerById(c.provider)?.name ?? c.provider, c.model].filter(Boolean).join(" · ")
+        return who ? `${when} · ${who}` : when
+    }
+
+    const renderHistory = () => {
+        if (!historyOpen) return
+        const query = historySearch.get_text().trim()
+        const rows = svc.conversations(query)
+        const signature = [query, svc.currentConversationId ?? "", renamingId ?? "",
+            String(clearArmed), String(svc.historyEnabled),
+            ...rows.map(r => `${r.id}:${r.updatedAt}:${r.title}`)].join("|")
+        if (signature === historySignature) return
+        historySignature = signature
+        clearChildren(historyList)
+        clearChildren(historyFooter)
+
+        if (!svc.historyEnabled) {
+            historyList.append(new Gtk.Label({
+                label: t("island.agent.history.off"), wrap: true, xalign: 0,
+                css_classes: ["agent-history-empty"],
+            }))
+        }
+        if (!rows.length) {
+            historyList.append(new Gtk.Label({
+                label: query ? t("island.agent.history.no-results") : t("island.agent.history.empty"),
+                wrap: true, xalign: 0, css_classes: ["agent-history-empty"],
+            }))
+        }
+        let lastGroup: RelativeGroup | null = null
+        for (const c of rows) {
+            const group = relativeGroup(c.updatedAt, Date.now())
+            if (group !== lastGroup) {
+                lastGroup = group
+                historyList.append(new Gtk.Label({
+                    label: GROUP_LABEL[group], xalign: 0, halign: Gtk.Align.START,
+                    css_classes: ["agent-history-group"],
+                }))
+            }
+            const isCurrent = c.id === svc.currentConversationId
+            const row = new Gtk.Box({
+                orientation: Gtk.Orientation.VERTICAL, spacing: 2,
+                css_classes: ["agent-history-row", ...(isCurrent ? ["agent-history-row-current"] : [])],
+            })
+            if (renamingId === c.id) {
+                const entry = new Gtk.Text({ text: c.title, css_classes: ["agent-history-rename-entry"], hexpand: true })
+                const commit = () => { svc.renameConversation(c.id, entry.get_text()); renamingId = null; historySignature = ""; renderHistory() }
+                entry.connect("activate", commit)
+                const saveBtn = new Gtk.Button({ label: t("island.agent.history.rename"), css_classes: ["agent-history-action"] })
+                saveBtn.connect("clicked", commit)
+                const cancelBtn = new Gtk.Button({ label: t("island.agent.history.cancel"), css_classes: ["agent-history-action"] })
+                cancelBtn.connect("clicked", () => { renamingId = null; historySignature = ""; renderHistory() })
+                const btnRow = new Gtk.Box({ spacing: 6 })
+                btnRow.append(saveBtn); btnRow.append(cancelBtn)
+                row.append(entry); row.append(btnRow)
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => { entry.grab_focus(); return GLib.SOURCE_REMOVE })
+            } else {
+                const openBtn = new Gtk.Button({ css_classes: ["agent-history-open"], hexpand: true })
+                const texts = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 1 })
+                texts.append(new Gtk.Label({
+                    label: c.title, xalign: 0, halign: Gtk.Align.START, ellipsize: 3,
+                    max_width_chars: 26, css_classes: ["agent-history-title"],
+                }))
+                texts.append(new Gtk.Label({
+                    label: metaLine(c), xalign: 0, halign: Gtk.Align.START, ellipsize: 3,
+                    max_width_chars: 30, css_classes: ["agent-history-meta"],
+                }))
+                if (c.preview) texts.append(new Gtk.Label({
+                    label: c.preview, xalign: 0, halign: Gtk.Align.START, ellipsize: 3,
+                    max_width_chars: 30, css_classes: ["agent-history-preview"],
+                }))
+                openBtn.set_child(texts)
+                openBtn.sensitive = !svc.busy
+                openBtn.connect("clicked", () => { svc.openConversation(c.id) })
+                const renameBtn = new Gtk.Button({ label: t("island.agent.history.rename"), css_classes: ["agent-history-action"] })
+                renameBtn.connect("clicked", () => { renamingId = c.id; historySignature = ""; renderHistory() })
+                const deleteBtn = new Gtk.Button({
+                    css_classes: ["agent-history-action", "agent-history-delete"],
+                    tooltip_text: t("island.agent.history.delete"),
+                })
+                deleteBtn.set_child(new Gtk.Image({ gicon: uiIcon("nd-user-trash"), pixel_size: 13, css_classes: ["nd-icon"] }))
+                deleteBtn.sensitive = !(svc.busy && isCurrent)
+                deleteBtn.connect("clicked", () => svc.deleteConversation(c.id))
+                const actionRow = new Gtk.Box({ spacing: 6 })
+                actionRow.append(renameBtn)
+                actionRow.append(new Gtk.Box({ hexpand: true }))
+                actionRow.append(deleteBtn)
+                row.append(openBtn)
+                row.append(actionRow)
+            }
+            historyList.append(row)
+        }
+
+        if (rows.length || svc.conversations().length) {
+            if (!clearArmed) {
+                const clearBtn = new Gtk.Button({
+                    label: t("island.agent.history.clear"),
+                    css_classes: ["agent-history-clear"],
+                })
+                clearBtn.sensitive = !svc.busy
+                clearBtn.connect("clicked", () => { clearArmed = true; historySignature = ""; renderHistory() })
+                historyFooter.append(clearBtn)
+            } else {
+                historyFooter.append(new Gtk.Label({
+                    label: t("island.agent.history.clear.confirm"), wrap: true, xalign: 0,
+                    css_classes: ["agent-history-clear-confirm"],
+                }))
+                const yesBtn = new Gtk.Button({
+                    label: t("island.agent.history.clear.yes"),
+                    css_classes: ["agent-history-clear", "agent-history-clear-yes"],
+                })
+                yesBtn.connect("clicked", () => { clearArmed = false; svc.clearHistory() })
+                const noBtn = new Gtk.Button({
+                    label: t("island.agent.history.cancel"), css_classes: ["agent-history-action"],
+                })
+                noBtn.connect("clicked", () => { clearArmed = false; historySignature = ""; renderHistory() })
+                const btnRow = new Gtk.Box({ spacing: 6 })
+                btnRow.append(yesBtn); btnRow.append(noBtn)
+                historyFooter.append(btnRow)
+            }
+        }
+    }
+    historySearch.connect("notify::text", () => renderHistory())
+
+    const body = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 12, hexpand: true })
     body.append(chatBox)
     body.append(emptyBox)
+    const columns = new Gtk.Box({ spacing: 12 })
+    columns.append(sidebar)
+    columns.append(body)
 
     const inner = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL, spacing: 12,
@@ -338,10 +599,35 @@ export default function AgentIsland() {
         css_classes: ["agent-panel"],
     })
     inner.append(header)
-    inner.append(body)
+    // Local/Cloud toggle + always-visible badge + privacy line. Outside
+    // `body` so it shows in the Off state too — tapping Local or Cloud is
+    // how you turn a brain on, and the badge always answers "what is
+    // running right now?" (actual model once the daemon reports one).
+    const brainSwitch = makeBrainSwitch({
+        actualModel: () => svc.actualModel,
+        subscribeExtra: (fn) => svc.subscribe(fn),
+    })
+    brainSwitch.margin_end = LANE
+    inner.append(brainSwitch)
+    inner.append(columns)
+
+    const setHistoryOpen = (open: boolean) => {
+        historyOpen = open
+        sidebar.visible = open
+        // The panel widens by the sidebar; the chat column never squeezes.
+        inner.width_request = PANEL_W.full + LANE + (open ? SIDEBAR_W + 12 : 0)
+        if (open) historyBtn.add_css_class("agent-history-toggle-active")
+        else historyBtn.remove_css_class("agent-history-toggle-active")
+        if (open) { historySignature = ""; svc.refreshHistory(); renderHistory() }
+    }
+    historyBtn.connect("clicked", () => setHistoryOpen(!historyOpen))
 
     // ── Incremental render (deltas fire per token — never full rebuild) ──────
     const rendered: RenderedTurn[] = []
+    // Which conversation the bubbles belong to: opening another chat swaps
+    // the whole transcript, and index-keyed bubbles would repaint the old
+    // chat's words under the new one. A change here = full rebuild.
+    let renderedFor: string | null | undefined = undefined
     const scrollToBottom = () => {
         const adj = scroller.get_vadjustment()
         if (adj) adj.set_value(Math.max(0, adj.get_upper() - adj.get_page_size()))
@@ -350,7 +636,18 @@ export default function AgentIsland() {
         const configured = svc.configured()
         chatBox.visible = configured
         emptyBox.visible = !configured
-        resetBtn.visible = configured && svc.transcript.length > 0
+        newChatBtn.sensitive = configured && !svc.busy
+        historyNewBtn.sensitive = !svc.busy
+        renderHistory()
+        suggestBox.visible = configured && svc.transcript.length === 0 && !svc.busy
+        const pc = svc.pendingConfirm
+        confirmBox.visible = !!pc
+        if (pc) { confirmTitle.label = pc.title; confirmDetail.label = pc.detail }
+        sendBtn.visible = !svc.busy
+        stopBtn.visible = svc.busy
+        stopBtn.sensitive = !svc.stopping
+        stopBtn.label = svc.stopping ? t("island.agent.stopping") : t("island.agent.stop")
+        entry.sensitive = !svc.busy
 
         // Header status: the working word, else a token count.
         const u = svc.usage
@@ -361,6 +658,11 @@ export default function AgentIsland() {
         if (!configured) return
 
         const tr = svc.transcript
+        if (renderedFor !== svc.currentConversationId) {
+            renderedFor = svc.currentConversationId
+            rendered.length = 0
+            clearChildren(listBox)
+        }
         for (let i = rendered.length; i < tr.length; i++) {
             const { row, rendered: r } = makeBubble(tr[i])
             listBox.append(row)
@@ -399,6 +701,9 @@ export default function AgentIsland() {
     // twin, it doesn't fly a slot into the panel).
     ;(windowContent as any).morphContent = inner
     ;(windowContent as any).morphGlass = squircle
+    // Probe hook (scripts/dev/agent-history-probe.ts): open the sidebar
+    // without synthesizing a click on the header toggle.
+    ;(windowContent as any).openHistory = () => setHistoryOpen(true)
 
     // Keyboard-driven mode (needsKeyboard:true in the registration): grab the
     // entry on open (deferred one frame — the bar makes us visible AFTER this,
@@ -413,8 +718,20 @@ export default function AgentIsland() {
         })
         GLib.timeout_add(GLib.PRIORITY_DEFAULT, 32, () => { scrollToBottom(); return GLib.SOURCE_REMOVE })
     }
-    ;(windowContent as any).handleKey = (keyval: number): boolean => {
-        if (keyval === Gdk.KEY_Escape) { status.island_mode = ""; return true }
+    ;(windowContent as any).handleKey = (keyval: number, state = 0): boolean => {
+        if ((state & Gdk.ModifierType.CONTROL_MASK) !== 0
+            && (keyval === Gdk.KEY_w || keyval === Gdk.KEY_W
+                || keyval === Gdk.KEY_q || keyval === Gdk.KEY_Q)) {
+            status.island_mode = ""; return true
+        }
+        if (keyval === Gdk.KEY_Escape) {
+            // Esc halts first: deny an open card, stop a running turn;
+            // only an idle panel closes. (Global kill switch stays
+            // Super+Shift+Esc — plain Esc belongs to apps when closed.)
+            if (svc.pendingConfirm) { svc.respondConfirm(false); return true }
+            if (svc.busy) { svc.cancel(); return true }
+            status.island_mode = ""; return true
+        }
         return false
     }
     return windowContent

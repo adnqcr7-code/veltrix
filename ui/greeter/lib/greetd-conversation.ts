@@ -50,6 +50,23 @@ export type ConversationAction =
   | { kind: "error"; isAuthFailure: boolean; message: string }
 
 /**
+ * Is this PAM message the faillock notice? pam_faillock says some form of
+ * "Account locked due to N failed logins" (wording varies by version and
+ * locale — greetd's PAM runs in the system locale, so this matches the
+ * English shapes and the module's own name; a localized notice falls back
+ * to being shown verbatim, which is the pre-existing behaviour). The card
+ * uses this to say "locked after failed attempts — wait ~10 minutes"
+ * instead of letting the generic wrong-password error imply the password
+ * itself was wrong: a faillock stacked on top of a session bug otherwise
+ * masquerades as both (greeter-loop audit, 2026-12-28). Deliberately NOT
+ * matched: "password expired", fingerprint hints, OTP prompts.
+ */
+export function isFaillockMessage(message: string): boolean {
+  return /faillock|account (is )?locked|locked due to|too many (failed|unsuccessful)|failed logins/i
+    .test(message)
+}
+
+/**
  * A ceiling, not a policy: no real PAM stack asks thirty-two questions, and
  * a module looping info messages would otherwise spin this client forever
  * with the card showing "Authenticating…". Past it the conversation is

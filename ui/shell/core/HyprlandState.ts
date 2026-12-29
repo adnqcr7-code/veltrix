@@ -9,6 +9,9 @@ import {
     bareAddr, type ClientGeometry, type Compositor, type CompositorCaps,
     type WindowSnapshot, type WorkspaceSnapshot,
 } from "./compositor-types"
+import {
+    DOCK_HIDDEN_SPECIAL, forgetOrigin, isDockParked, rememberOrigin, restoreWorkspace,
+} from "./minimize-state"
 
 // HyprlandState — Hyprland's side of `core/CompositorState.ts` (read its header): the
 // shell's windows, workspaces and monitors from Hyprland's sockets, and every hyprctl
@@ -831,6 +834,16 @@ export class HyprlandStateClass extends GObject.Object implements Compositor {
      *  split into two commands, and each call keeps its own error line from
      *  `_dispatch`. */
     async focusWindow(address: string) {
+        // A minimized (parked) window comes back first — to the desktop it
+        // was minimized from, not the focused one (minimize-state.ts).
+        // Focusing is restoring, on every route that arrives here: dock,
+        // Mission Control, Alt-Tab, tray, IPC.
+        const client = this.clients.find(c => bareAddr(c.address) === bareAddr(address))
+        if (client && isDockParked(client)) {
+            const target = restoreWorkspace(address, this.focusedWorkspaceId)
+            forgetOrigin(address)
+            if (target > 0) await this.sendToWorkspace(address, target)
+        }
         const sel = this._winSel(address)
         await this._dispatch(`hl.dsp.focus({ ${sel} })`)
         return this._dispatch(`hl.dsp.window.alter_zorder({ mode = 'top', ${sel} })`)
@@ -861,10 +874,21 @@ export class HyprlandStateClass extends GObject.Object implements Compositor {
         return this._dispatch(`hl.dsp.window.kill({ ${this._winSel(address)} })`)
     }
 
-    // Hyprland has no minimize (`caps.minimize`): a caller that did not ask first is told.
-    minimizeWindow(_address: string) {
-        console.warn("[HyprlandState] minimizeWindow: Hyprland has no minimize (caps.minimize)")
-        return Promise.resolve()
+    // Hyprland has no native minimize (`caps.minimize` stays false: no genie,
+    // no dock thumbnail, and an app's own yellow button is dropped by the
+    // compositor before it can reach us). The shell's minimize is the park:
+    // the window moves to `special:veltrix-dock`, still running, geometry
+    // kept by Hyprland, origin desktop remembered (core/minimize-state.ts)
+    // so `focusWindow` brings it back to the desktop it left. Every shell
+    // route — dock click, bar window menu, Super+H/M's Lua twin — lands
+    // here or in the same park, so they all restore the same way.
+    minimizeWindow(address: string) {
+        const client = this.clients.find(c => bareAddr(c.address) === bareAddr(address))
+        if (client) {
+            if (isDockParked(client)) return Promise.resolve()
+            rememberOrigin(client)
+        }
+        return this.sendToSpecial(DOCK_HIDDEN_SPECIAL, address)
     }
     setMinimizeTargets() { /* caps.minimize: nothing to aim at */ }
 

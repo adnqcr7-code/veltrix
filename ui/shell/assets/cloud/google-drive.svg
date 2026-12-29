@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <!-- google-drive provider logo, drawn in-repo as vector paths for nominative identification of the service the user connects. -->
+  <rect x="1" y="1" width="46" height="46" rx="11" fill="#ffffff"/>
+
+  <polygon points="17,10 24,10 14,31 7,31" fill="#34a853"/>
+  <polygon points="24,10 31,10 41,31 34,31" fill="#fbbc04"/>
+  <polygon points="7,31 41,31 38,38 10,38" fill="#4285f4"/>
+</svg>

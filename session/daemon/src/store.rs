@@ -367,17 +367,25 @@ impl Store {
         if stride < row || data.len() < end {
             return Err("short image-data or rowstride".into());
         }
-        let dir = self.dir.join("images");
-        private_dir(&dir)?;
-        let hash = format!("{:x}", Sha256::digest(&data));
-        let path = dir.join(format!("{}.png", &hash[..32]));
-        if path.exists() {
-            return Ok(path);
-        }
         // Write packed rows. The final row need not include trailing padding.
         let mut pixels = Vec::with_capacity(row * h as usize);
         for y in 0..h as usize {
             pixels.extend_from_slice(&data[y * stride..y * stride + row]);
+        }
+        let dir = self.dir.join("images");
+        private_dir(&dir)?;
+        // Geometry and alpha are part of the image: identical payload bytes at
+        // a different shape (or with alpha) must not hit this cache entry.
+        // Hashing the packed pixels also makes row padding irrelevant.
+        let mut hasher = Sha256::new();
+        hasher.update(w.to_be_bytes());
+        hasher.update(h.to_be_bytes());
+        hasher.update([u8::from(alpha)]);
+        hasher.update(&pixels);
+        let hash = format!("{:x}", hasher.finalize());
+        let path = dir.join(format!("{}.png", &hash[..32]));
+        if path.exists() {
+            return Ok(path);
         }
         publish_image(&path, |file| {
             let mut encoder = png::Encoder::new(file, w as u32, h as u32);
@@ -687,8 +695,8 @@ mod tests {
         let images = dir.join("images");
         private_dir(&images).unwrap();
         let data = vec![220u8, 64, 200];
-        let hash = format!("{:x}", Sha256::digest(&data));
-        let path = images.join(format!("{}.png", &hash[..32]));
+        // A hash-shaped name; the exact cache key is decode_image's business.
+        let path = images.join("0123456789abcdef0123456789abcdef.png");
         let error = publish_image(&path, |file| {
             file.write_all(b"partial PNG")?;
             assert!(!path.exists(), "a partial image must not be a cache hit");
@@ -708,7 +716,8 @@ mod tests {
         );
         let hint = OwnedValue::try_from(Variant::from((1i32, 1i32, 3i32, false, 8i32, 3i32, data)))
             .unwrap();
-        assert_eq!(store.decode_image(&hint).unwrap(), path);
+        let path = store.decode_image(&hint).unwrap();
+        assert_eq!(path.parent(), Some(images.as_path()));
         let mut reader = png::Decoder::new(BufReader::new(fs::File::open(&path).unwrap()))
             .read_info()
             .unwrap();
@@ -787,5 +796,36 @@ mod tests {
         .unwrap();
         assert!(store.decode_image(&short).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn same_pixel_bytes_with_different_geometry_do_not_share_a_cache_file() {
+        let store = scratch("geometry");
+        // Identical byte payload, different shapes: 2x1 vs 1x2 RGB.
+        let data = vec![10u8, 20, 30, 40, 50, 60];
+        let wide = OwnedValue::try_from(Variant::from((
+            2i32,
+            1i32,
+            6i32,
+            false,
+            8i32,
+            3i32,
+            data.clone(),
+        )))
+        .unwrap();
+        let tall = OwnedValue::try_from(Variant::from((1i32, 2i32, 3i32, false, 8i32, 3i32, data)))
+            .unwrap();
+        let wide_path = store.decode_image(&wide).unwrap();
+        let tall_path = store.decode_image(&tall).unwrap();
+        assert_ne!(
+            wide_path, tall_path,
+            "geometry is part of the image; a cache hit must not return the other shape"
+        );
+        for (path, want) in [(&wide_path, (2, 1)), (&tall_path, (1, 2))] {
+            let decoder = png::Decoder::new(BufReader::new(fs::File::open(path).unwrap()));
+            let reader = decoder.read_info().unwrap();
+            assert_eq!((reader.info().width, reader.info().height), want);
+        }
+        fs::remove_dir_all(store.dir).unwrap();
     }
 }

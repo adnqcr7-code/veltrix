@@ -3,7 +3,7 @@ import Gtk from "gi://Gtk?version=4.0"
 import Gdk from "gi://Gdk?version=4.0"
 import { setAccentRim } from "./glass-capsule"
 import { setKitAppearance } from "../appearance"
-import { effectiveAccentHex, generateTokensCss } from "./theme-tokens"
+import { effectiveAccentHex, generateTokensCss, materialSpec } from "./theme-tokens"
 import {
   appearanceSource,
   readAppearance,
@@ -127,6 +127,9 @@ export function initAppearance(opts: InitAppearanceOpts = {}): AppearanceHandle 
     overlayOpacity: () => state.overlayOpacity,
     reduceTransparency: () => state.reduceTransparency,
     glassFrost: () => state.glassFrost,
+    materialEffective: () => state.materialEffective,
+    materialSpecular: () => materialSpec(state).specular,
+    materialEdge: () => materialSpec(state).edge,
     chromeIsDark: () => opts.fixedDarkInk ? true : state.isDark,
   })
 

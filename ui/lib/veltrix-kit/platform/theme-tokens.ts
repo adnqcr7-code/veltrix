@@ -66,9 +66,24 @@ export interface VeltrixThemeConfig {
    *  enumerates accents exactly that way, and a stale default hex turned
    *  every set cyan). */
   accentHex?: string
-  // What the user picks (#674): reduce transparency, from Accessibility. The material
-  // choice is gone (2026-10-11): see `GLASS_FLOORS`.
+  // What the user picks (#674): reduce transparency, from Accessibility.
   reduceTransparency: boolean
+  /** Settings → Appearance → Material (owner, 2026-12-28 — the choice #674 offered
+   *  and 2026-10-11 removed, back in the form the owner asked for): the interface's
+   *  material. `glass` is the shipped look and the default; `liquid` is glass with
+   *  the specular edge turned up; `frosted` is the thick, readable one for bright
+   *  wallpapers; `solid` is opaque; `auto` resolves by wallpaper brightness.
+   *  Reduce transparency wins over all of them. See `MATERIALS`. */
+  material: Material
+  /** DERIVED, never picked: what `material` resolves to right now (`withGlass`).
+   *  The shell also writes it to `material-effective` in GSettings so the portal
+   *  can serve it — an application cannot sample the wallpaper, and `auto` must
+   *  mean the same thing in every process. */
+  materialEffective: EffectiveMaterial
+  /** Input to `auto` only: the wallpaper's mean relative luminance (0..1), sampled
+   *  by the shell on wallpaper change. Null where nobody sampled (an app, the
+   *  greeter): `withGlass` then keeps the served `materialEffective`. */
+  wallpaperLuminance: number | null
   /** Settings → Appearance → Windows: Veltrix's windows opaque, tinted or translucent
    *  (`WINDOW_BACKGROUNDS`). */
   windowBackground: WindowBackground
@@ -139,22 +154,155 @@ const shadowCss = (layers: ShadowLayer[]) =>
   layers.map(l => `0 ${l.dy}px ${l.blur}px rgba(0,0,0,${l.alpha.toFixed(2)})`).join(", ")
 
 /**
- * The glass: ONE material, no choice (owner, 2026-10-11). Settings → Appearance offered
- * three (#674: clear / regular / frosted) — a choice that predates measuring the reference
- * and never meant what the reference's own setting means, so it only confused the two. What
- * stays is what was its factory position, `regular`: the one every measurement against the
- * reference was made on. How the glass's style becomes configurable is to be decided anew.
+ * The material choice (owner, 2026-12-28). History, so the numbers are not
+ * re-litigated: #674 offered clear / regular / frosted, 2026-10-11 removed the
+ * choice ("one material, no choice" — it predated measuring the reference), and
+ * the owner brought it back because the shipped glass is unreadable over a
+ * white/light wallpaper (white text on the bar's 0.32 glass over white measures
+ * ≈2.0:1 — `scripts/dev/material-probe.ts`). The ask, in his words: a way to
+ * change the glass to frosted blur so the UI stays readable on a light
+ * background, plus Liquid Glass (the specular, lensing edge) as its own option.
  *
- * A floor per surface (`GLASS_FLOORS`) and a compositor blur (`GLASS_BLUR`): the dock,
- * which carries no text, takes thinner glass than a panel full of it (tech-debt #83).
- * They are what glass a client paints itself wears (a control on a pane, the greeter on
- * Hyprland); on Hyalo the shell's panes are the compositor's. The windows are not in it:
- * `WINDOW_BACKGROUNDS`.
+ * `glass` is byte-for-byte the material that shipped before the choice existed
+ * (`GLASS_FLOORS`, `GLASS_FROST`, `GLASS_BLUR`, the `--mac-material-*` alphas of
+ * `_macos.scss`) and stays the default. Every other material is ONE row of
+ * `MATERIALS`: floors per surface, haze, compositor blur, and how loudly the
+ * specular edge speaks. Painters read the derived opacities and
+ * `materialSpec()`; CSS surfaces read the `--mac-material-*` tokens
+ * `veltrixVars` emits from the same row, so bar, dock, Control Center,
+ * Spotlight, notifications, Finder/Settings chrome, widgets and the Assistant
+ * switch together, live, with no restart.
+ *
+ * ⚠️ GTK CSS has no backdrop-filter and no refraction shader. On Hyprland the
+ * blur behind a surface is the compositor's one global `decoration:blur`
+ * (size 8, passes 2 — already frosted-strength; a per-surface radius does not
+ * exist there), so `frosted` does its work with tint opacity, which is also
+ * what the contrast numbers rest on. On Hyalo the glass is the compositor's
+ * (`veltrix-material-v1`): `refraction`/`rim` below scale its real lensing, and
+ * the wash in glass-material.ts thickens its tone. Liquid's painted edge
+ * (Cairo edge light + rim, CSS sheen) is the Hyprland half of the same row.
  */
+export type Material = "liquid" | "glass" | "frosted" | "solid" | "auto"
+export type EffectiveMaterial = Exclude<Material, "auto">
+export const MATERIALS_ORDER: readonly Material[] = ["liquid", "glass", "frosted", "solid", "auto"]
+
+/** A stored or served value as a material: anything else is the default, glass. */
+export function asMaterial(v: unknown): Material {
+  return v === "liquid" || v === "frosted" || v === "solid" || v === "auto" ? v : "glass"
+}
+/** A stored or served value as an EFFECTIVE material (never `auto`). */
+export function asEffectiveMaterial(v: unknown): EffectiveMaterial {
+  const m = asMaterial(v)
+  return m === "auto" ? "glass" : m
+}
+
 export interface GlassFloors { bar: number; overlay: number; dock: number }
 
-/** Per surface. Every entry lies in `GLASS_RANGE`. */
+/** Per surface. Every entry lies in `GLASS_RANGE`. The `glass` row's floors. */
 export const GLASS_FLOORS: GlassFloors = { bar: 0.32, overlay: 0.36, dock: GLASS_RANGE.min }
+
+/** The `--mac-material-*` roles (ui/shell/styles/_macos.scss names them). */
+export type MacMaterialRole =
+  "menubar" | "dock" | "menu" | "panel" | "popover" | "sidebar" | "window" | "hud" | "tooltip"
+
+export interface MaterialSpec {
+  floors: GlassFloors
+  /** The white haze over the tint (`frostedFill`); gives way as glass thickens. */
+  frost: number
+  /** Client-painted blur (Hyalo's per-surface blur / a popover's). Hyprland's is
+   *  global and already stronger; see the header. */
+  blur: { size: number; passes: number }
+  /** Multiplier on the Fresnel rim ramp + `--mac-edge-highlight` (1 = shipped). */
+  specular: number
+  /** The painted lens edge (`drawGlassEdgeLight`): reach, light, tint cleared. */
+  edge: { width: number; alpha: number; clear: number }
+  /** Hyalo only: multipliers on the glass's refraction and rim (glass-material.ts). */
+  refraction: number
+  rim: number
+  /** Alpha of each `--mac-material-*` CSS slab, per role. `glass` = _macos.scss. */
+  macAlpha: Record<MacMaterialRole, number>
+  /** Alpha of the liquid sheen gradient's stops (0 = no sheen painted). */
+  sheen: number
+}
+
+export const MATERIALS: Record<EffectiveMaterial, MaterialSpec> = {
+  // Liquid Glass: a touch thinner than glass — the edge carries it. The rim
+  // speaks 1.6×, the lens band reaches further and clears more tint, and CSS
+  // slabs get the sheen gradient. On Hyalo the compositor's real refraction
+  // and rim scale up instead (the painted half is skipped there).
+  liquid: {
+    floors: { bar: 0.30, overlay: 0.34, dock: GLASS_RANGE.min },
+    frost: 0.02, blur: { size: 2, passes: 2 }, specular: 1.6,
+    edge: { width: 14, alpha: 0.20, clear: 0.85 }, refraction: 1.3, rim: 1.7,
+    macAlpha: { menubar: 0.52, dock: 0.44, menu: 0.72, panel: 0.66, popover: 0.80,
+                sidebar: 0.54, window: 0.82, hud: 0.60, tooltip: 0.88 },
+    sheen: 1,
+  },
+  // The shipped material, unchanged. Do not retune this row: it is the
+  // reference every measurement was made on, and the default.
+  glass: {
+    floors: GLASS_FLOORS,
+    frost: 0.04, blur: { size: 2, passes: 2 }, specular: 1,
+    edge: { width: 10, alpha: 0.12, clear: 0.7 }, refraction: 1, rim: 1,
+    macAlpha: { menubar: 0.58, dock: 0.50, menu: 0.78, panel: 0.72, popover: 0.84,
+                sidebar: 0.60, window: 0.86, hud: 0.66, tooltip: 0.90 },
+    sheen: 0,
+  },
+  // Frosted: thick enough that text holds over pure white — bar 0.72 measures
+  // 7.1:1, overlay 0.78 measures 8.9:1 (white on dark glass; probe). The edge
+  // quiets down (a frosted slab has no lens), the blur deepens where the
+  // compositor allows a per-surface one.
+  frosted: {
+    floors: { bar: 0.72, overlay: 0.78, dock: 0.62 },
+    frost: 0.18, blur: { size: 4, passes: 3 }, specular: 0.55,
+    edge: { width: 6, alpha: 0.05, clear: 0 }, refraction: 0.35, rim: 0.6,
+    macAlpha: { menubar: 0.88, dock: 0.84, menu: 0.94, panel: 0.92, popover: 0.96,
+                sidebar: 0.90, window: 0.95, hud: 0.90, tooltip: 0.97 },
+    sheen: 0,
+  },
+  // Solid: opaque navy (dark) / opaque white-blue (light). No lens, no sheen;
+  // a whisper of rim so the silhouette still separates from a same-colour
+  // backdrop. Reduce transparency lands here too.
+  solid: {
+    floors: { bar: 1, overlay: 1, dock: 1 },  // SOLID_GLASS, below
+    frost: 0, blur: { size: 2, passes: 2 }, specular: 0.4,
+    edge: { width: 0, alpha: 0, clear: 0 }, refraction: 0, rim: 0.5,
+    macAlpha: { menubar: 1, dock: 1, menu: 1, panel: 1, popover: 1,
+                sidebar: 1, window: 1, hud: 1, tooltip: 1 },
+    sheen: 0,
+  },
+}
+
+/** `auto`'s thresholds on the wallpaper's mean relative luminance, with
+ *  hysteresis: bright → frosted, dark → glass, between → keep what is showing,
+ *  so a wallpaper on the line does not flip the desktop back and forth. */
+export const AUTO_FROSTED_ABOVE = 0.42
+export const AUTO_GLASS_BELOW = 0.28
+export function resolveAutoMaterial(luminance: number, previous: EffectiveMaterial): EffectiveMaterial {
+  if (luminance >= AUTO_FROSTED_ABOVE) return "frosted"
+  if (luminance <= AUTO_GLASS_BELOW) return "glass"
+  return previous === "frosted" ? "frosted" : "glass"
+}
+
+/** What a config's material resolves to. Reduce transparency wins over every
+ *  choice, Liquid included (Accessibility is not a preference to outvote). */
+export function effectiveMaterialOf(
+  c: Pick<VeltrixThemeConfig, "material" | "materialEffective" | "reduceTransparency" | "wallpaperLuminance">,
+): EffectiveMaterial {
+  if (c.reduceTransparency) return "solid"
+  const m = asMaterial(c.material)
+  if (m !== "auto") return m
+  if (c.wallpaperLuminance !== null && Number.isFinite(c.wallpaperLuminance))
+    return resolveAutoMaterial(c.wallpaperLuminance, asEffectiveMaterial(c.materialEffective))
+  return asEffectiveMaterial(c.materialEffective)
+}
+
+/** The spec row a config paints with. */
+export function materialSpec(
+  c: Pick<VeltrixThemeConfig, "material" | "materialEffective" | "reduceTransparency" | "wallpaperLuminance">,
+): MaterialSpec {
+  return MATERIALS[effectiveMaterialOf(c)]
+}
 
 /**
  * Profile-specific floors for shell surfaces that share a Wayland layer with another
@@ -193,12 +341,12 @@ export function asWindowBackground(v: unknown): WindowBackground {
 
 /** The white haze laid over the tint (`frostAt` in glass-legibility.ts). It gives way by
  *  itself as the glass thickens. Provisional. */
-export const GLASS_FROST = 0.04
+export const GLASS_FROST = MATERIALS.glass.frost
 
 /** The compositor's blur: Hyalo's per surface (a large pane one pass further,
  *  `pieceBlur` in glass-material.ts), Hyprland's `decoration:blur` for everything — which is
  *  what `config/hypr/hyprland.lua` ships, so the shell pushes nothing there. */
-export const GLASS_BLUR = { size: 2, passes: 2 }
+export const GLASS_BLUR = MATERIALS.glass.blur
 
 /**
  * Reduce transparency (Settings → Accessibility → Vision, #674): every glass surface
@@ -208,21 +356,31 @@ export const GLASS_BLUR = { size: 2, passes: 2 }
  */
 export const SOLID_GLASS = 1
 
-/** The four opacities the two switches give. The ONE place the table is read. */
-export function glassOpacities(reduceTransparency: boolean, windowBackground: WindowBackground):
-  Pick<VeltrixThemeConfig, "glassFrost" | "barOpacity" | "overlayOpacity" | "dockOpacity" | "windowOpacity"> {
-  if (reduceTransparency) {
-    return { glassFrost: 0, barOpacity: SOLID_GLASS, overlayOpacity: SOLID_GLASS, dockOpacity: SOLID_GLASS, windowOpacity: SOLID_GLASS }
-  }
-  const f = GLASS_FLOORS
-  return { glassFrost: GLASS_FROST, barOpacity: f.bar, overlayOpacity: f.overlay, dockOpacity: f.dock,
-           windowOpacity: windowBackground === "opaque" ? SOLID_GLASS : WINDOW_BACKGROUNDS[windowBackground].opacity }
+/** The four opacities the material, reduce transparency and the window background
+ *  give. The ONE place the table is read. Solid (chosen, or reduce transparency)
+ *  makes the windows opaque too; frosted floors the window opacity at 0.92 so
+ *  Finder/Settings chrome is as readable as the panels; liquid and glass leave
+ *  the window choice exactly as it was. */
+export function glassOpacities(
+  c: Pick<VeltrixThemeConfig, "material" | "materialEffective" | "reduceTransparency" | "wallpaperLuminance" | "windowBackground">,
+): Pick<VeltrixThemeConfig, "materialEffective" | "glassFrost" | "barOpacity" | "overlayOpacity" | "dockOpacity" | "windowOpacity"> {
+  const effective = effectiveMaterialOf(c)
+  const spec = MATERIALS[effective]
+  const windowOpacity = effective === "solid" ? SOLID_GLASS
+    : Math.max(
+        c.windowBackground === "opaque" ? SOLID_GLASS : WINDOW_BACKGROUNDS[c.windowBackground].opacity,
+        effective === "frosted" ? 0.92 : 0,
+      )
+  return { materialEffective: effective, glassFrost: spec.frost,
+           barOpacity: spec.floors.bar, overlayOpacity: spec.floors.overlay,
+           dockOpacity: spec.floors.dock, windowOpacity }
 }
 
-/** `c` with its four opacities re-derived from reduce transparency and the window
- *  background. Call it after changing either. */
+/** `c` with its effective material and four opacities re-derived. Call it after
+ *  changing the material, reduce transparency, the window background, or the
+ *  sampled wallpaper luminance. */
 export function withGlass<T extends VeltrixThemeConfig>(c: T): T {
-  return Object.assign(c, glassOpacities(c.reduceTransparency, c.windowBackground))
+  return Object.assign(c, glassOpacities(c))
 }
 
 export const DEFAULT_CONFIG: VeltrixThemeConfig = withGlass({
@@ -230,8 +388,11 @@ export const DEFAULT_CONFIG: VeltrixThemeConfig = withGlass({
   // The hex is deliberately absent — the named preset's hex is used (see
   // accentHex above); a default hex here would shadow the name in every
   // config built by spreading DEFAULT_CONFIG.
-  accent: "cyan",
+  accent: "blue",  // macOS default blue (2026-12-28); was cyan
   reduceTransparency: false,
+  material: "glass",        // the shipped look stays the default (2026-12-28)
+  materialEffective: "glass",
+  wallpaperLuminance: null,
   windowBackground: "opaque",
   glassFrost: 0,
   barOpacity: 0, overlayOpacity: 0, dockOpacity: 0, windowOpacity: 0,
@@ -287,6 +448,52 @@ function generateTokenHeader(config: VeltrixThemeConfig, isDark: boolean): strin
  * the chrome must carry the FULL token family, not just `--veltrix-text`, or its
  * surfaces/edges/shadows would desync from its text colour.
  */
+/**
+ * The `--mac-material-*` slabs (ui/shell/styles/_macos.scss declares the same
+ * names as the startup fallback; this runtime emission, at the token
+ * provider's priority, is what a material switch moves). RGB per role and skin
+ * is _macos.scss's navy / white-blue family; the ALPHA is the material row's
+ * (`MATERIALS[].macAlpha`), so a CSS slab and a Cairo capsule of the same role
+ * thicken together. Solid keeps the role's colour at alpha 1 — opaque navy in
+ * dark, opaque white-blue in light, never a flat grey.
+ */
+const MAC_MATERIAL_RGB: Record<"dark" | "light", Record<MacMaterialRole, string>> = {
+  dark: { menubar: "13, 26, 48", dock: "16, 32, 58", menu: "18, 34, 60", panel: "15, 29, 52",
+          popover: "20, 38, 66", sidebar: "12, 24, 44", window: "14, 27, 50", hud: "8, 18, 36",
+          tooltip: "24, 44, 76" },
+  light: { menubar: "244, 248, 255", dock: "240, 246, 255", menu: "250, 252, 255", panel: "246, 250, 255",
+           popover: "252, 253, 255", sidebar: "233, 240, 252", window: "248, 251, 255", hud: "238, 244, 253",
+           tooltip: "253, 254, 255" },
+}
+
+function macMaterialVars(config: VeltrixThemeConfig, isDark: boolean): string[] {
+  const spec = materialSpec(config)
+  const rgb = MAC_MATERIAL_RGB[isDark ? "dark" : "light"]
+  const roles = Object.keys(rgb) as MacMaterialRole[]
+  const lines = roles.map(role =>
+    `  --mac-material-${role}: rgba(${rgb[role]}, ${spec.macAlpha[role].toFixed(2)});`)
+  // The top inner rim, scaled by the material's specular (liquid 1.6× the
+  // shipped 0.22 dark / capped near-white in light, frosted and solid quieter).
+  const edge = isDark
+    ? `rgba(190, 220, 255, ${Math.min(0.60, 0.22 * spec.specular).toFixed(2)})`
+    : `rgba(255, 255, 255, ${Math.min(0.97, 0.90 * Math.min(spec.specular, 1.08)).toFixed(2)})`
+  lines.push(`  --mac-edge-highlight: ${edge};`)
+  // Liquid's painted lensing for CSS slabs: a specular band at the top edge, a
+  // clear middle, a ground-bounce band at the bottom — gradient stops, because
+  // GTK CSS has no refraction to bend the backdrop with. Alpha 0 (a gradient
+  // of nothing) for every other material, so surfaces can spend the token
+  // unconditionally as `background-image`.
+  const sh = spec.sheen
+  const top = isDark ? "210, 232, 255" : "255, 255, 255"
+  lines.push(
+    `  --mac-liquid-sheen: linear-gradient(to bottom, `
+    + `rgba(${top}, ${(0.20 * sh).toFixed(3)}) 0, rgba(${top}, ${(0.07 * sh).toFixed(3)}) 18%, `
+    + `rgba(${top}, 0) 42%, rgba(${top}, 0) 78%, `
+    + `rgba(${top}, ${(0.10 * sh).toFixed(3)}) 100%);`,
+  )
+  return lines
+}
+
 export function veltrixVars(config: VeltrixThemeConfig, isDark: boolean): string[] {
   const accent = effectiveAccentHex(config)
   // Token glass (--veltrix-bg, materials, popovers) tracks the WINDOW opacity — it
@@ -297,7 +504,11 @@ export function veltrixVars(config: VeltrixThemeConfig, isDark: boolean): string
   const bgAlpha = bgAlphaNum.toFixed(2)
 
   const popoverBg = isDark ? GLASS_TINT.dark.hex : GLASS_TINT.light.hex
-  const popoverAlpha = Math.max(bgAlphaNum, 0.38).toFixed(2)
+  // A popover floats over content: frosted and solid floor it near-opaque
+  // whatever the window choice says (the 0.38 is the shipped glass floor).
+  const eff = effectiveMaterialOf(config)
+  const popoverFloor = eff === "solid" ? 1 : eff === "frosted" ? 0.94 : 0.38
+  const popoverAlpha = Math.max(bgAlphaNum, popoverFloor).toFixed(2)
   const popoverBorder = isDark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.10)"
 
   const whiteOrBlack = isDark ? "#ffffff" : "#000000"
@@ -373,6 +584,7 @@ export function veltrixVars(config: VeltrixThemeConfig, isDark: boolean): string
     `  --veltrix-popover-border: ${popoverBorder};`,
     `  --veltrix-shadow-sm: ${sh.sm};`,
     `  --veltrix-shadow-md: ${sh.md};`,
+    ...macMaterialVars(config, isDark),
   ]
 }
 

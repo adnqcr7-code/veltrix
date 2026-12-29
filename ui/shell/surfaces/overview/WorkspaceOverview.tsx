@@ -1,35 +1,66 @@
 import Gtk from "gi://Gtk?version=4.0"
 import Gdk from "gi://Gdk?version=4.0"
 import GLib from "gi://GLib"
+import Gio from "gi://Gio"
+import GObject from "gi://GObject"
+// @ts-ignore
+import Pango from "gi://Pango"
 import status, { ISLAND_OVERVIEW } from "../../core/Status"
 import SquircleContainer from "../../common/SquircleContainer"
 import { RADIUS } from "../../../lib/veltrix-kit/platform/tokens"
 import { t, currentLocale } from "../../core/i18n"
 import { createSchematicMap } from "../../common/WorkspaceSchematic"
 import compositor, { type ClientGeometry } from "../../core/CompositorState"
-import { safeDisconnect } from "../../core/signals"
+import appService from "../../core/AppService"
+import { uiIcon } from "../../core/Icons"
 import { makeWorkspaceDot, WS_COUNT } from "../../common/WorkspaceDot"
 import { makeWorkspaceModeBadge } from "../../common/WorkspaceModeControl"
-import { warmUp as warmUpCapture } from "../../core/WindowCapture"
-import { subscriptionBag } from "../../common/dispose"
+import { warmUp as warmUpCapture, captureWindow } from "../../core/WindowCapture"
+import { makeWindowThumbnail } from "../../common/WindowThumbnail"
+import { clearChildren, subscriptionBag } from "../../common/dispose"
+import { isMinimizedClient, missionControlClients } from "../../core/minimize-state"
 
 /**
- * How close the panel comes to the screen edge. The overview stays a floating
- * glass panel — this is NOT a full-bleed Mission Control mode — but it is the one
- * surface whose whole job is to show you every window at once, so it takes
- * essentially the whole width and leaves a hairline of wallpaper on each side.
+ * Mission Control (macOS copy, 2026-12-28).
+ *
+ * The old overview was five workspace cards in a floating panel. This is the
+ * macOS arrangement instead: a near-full-screen blurred desktop (the glass
+ * squircle is the compositor blur; `.mc-scrim` darkens it the way Mission
+ * Control dims the wallpaper), a Spaces strip across the top with a
+ * thumbnail per desktop plus an add-space tile, and below it the selected
+ * desktop's windows as large thumbnails grouped and labelled by app.
+ *
+ * Host contract is unchanged — this is still the island's overview mode,
+ * morphing out of the capsule (MorphRevealer, ~300ms cubic ease-in-out,
+ * which IS the zoom-out: the panel grows from the bar to full screen and
+ * shrinks back on close). `onOpen` / `handleKey` / `onMonitorResized` /
+ * `morphContent` / `morphGlass` / `morphDots` keep their shapes.
+ *
+ * Interactions:
+ *  - Click a Space thumbnail: SWITCH to that desktop and close (macOS).
+ *    Preview-only was the owner's "can't open Desktop 2" bug (2026-12-28):
+ *    the click changed an internal selection and nothing on screen moved.
+ *    ←/→ + 1..5 still preview a desktop's windows; Enter switches.
+ *  - Hover a Space (2..5) with windows: an × closes that desktop — its
+ *    windows move to Desktop 1 (fixed five desktops, so closing empties
+ *    the slot rather than renumbering the rest).
+ *  - Click a window: close, then focus it (switching desktop if needed).
+ *  - Hover a window: a close button appears top-left (macOS Option-hover,
+ *    made plain hover here so it is discoverable).
+ *  - Drag a window onto a Space thumbnail (or the + tile): move it there
+ *    via `compositor.sendToWorkspace`. The + tile is the first empty
+ *    desktop — Veltrix has a fixed WS_COUNT desktops, so there is no
+ *    truly-new Space to create; the tile selects/moves to the first empty
+ *    one and dims when every desktop is occupied.
+ *  - ←/→ move the Space selection, Enter switches to it and closes,
+ *    1..5 jump, Esc closes.
  */
-const WO_EDGE_MARGIN = 10
 
-// Window count by plural form (bilingual fix pass, 2026-11-12): Arabic has six
-// plural forms, so the old bare "نوافذ" was wrong for n=2 (dual "نافذتان") and
-// n≥11 ("نافذة"). The form comes from Intl.PluralRules in the live locale; the
-// keys are the `overview.windows.*` per-form keys in en + es + ar. en/es only
-// ever select "one"/"other" — their zero/two/few/many keys exist for catalog
-// parity with ar. The rules object is built once at module load: the shell's
-// locale is process-fixed (detectLanguage runs at import; the shell has no live
-// language switch — only the greeter and installer do), so it cannot go stale.
-// n=0 never reaches this helper — it renders overview.empty.
+const MC_EDGE = 8          // hairline of desktop left around the glass
+const MC_PAD = 44          // inset from glass edge to content (overscan-safe, design3)
+const MC_STRIP_GAP = 22
+const MC_TILE_GAP = 36
+
 const WINDOWS_PLURAL = {
     zero: "overview.windows.zero",
     one: "overview.windows.one",
@@ -44,85 +75,47 @@ const windowsLabel = (n: number): string => {
     return `${n} ${t(WINDOWS_PLURAL[windowsPluralRules.select(n)])}`
 }
 
-/**
- * Chrome around the previews, in px — and 🔑 **the only definition of these
- * numbers anywhere**. They are applied as GTK margins from right here, not
- * declared as CSS padding, precisely because the panel's width is *solved* from
- * them: a layout computed in JS cannot read a CSS padding, so a padding in
- * `_workspace.scss` would have to be mirrored here, and a mirror drifts silently.
- *
- * The tempting alternative was to ASK GTK (`get_style_context().get_padding()`
- * resolves correctly even on an unrooted widget — verified 2026-08-06, it returns
- * 16/1). It was rejected: it only works because `_workspace.scss` is currently
- * UNSCOPED. Scope it under `window#…` — which commandment 2 says it should be —
- * and a not-yet-rooted probe stops matching the selector, the read comes back 0,
- * and the layout silently falls back to a stale constant. Replicating the real
- * ancestry in the probe just trades a mirror of numbers for a mirror of
- * structure. Owning the number outright has no such failure mode.
- *
- * `WO_CARD_BORDER` is the one thing still declared in CSS (`.wo-item`'s
- * `border: 1px`) — a border is not a spacing token and does not move; if it ever
- * did, the cost is 2px of edge margin, not a broken layout.
- */
-const WO_PANEL_PAD   = 30  // inset from the glass panel's edge to the card grid
-const WO_GRID_GAP    = 16  // between cards
-const WO_CARD_PAD    = 16  // inset from a card's border to its content
-const WO_CARD_BORDER = 1   // .wo-item border-width — mirrors CSS, see above
-const WO_CARD_CHROME = 2 * WO_CARD_PAD + 2 * WO_CARD_BORDER
-
-/** Below this a card is unreadable whatever the screen — a floor, not a target.
- *  Reaching it needs a monitor under ~900px wide, where the panel is the least
- *  of anyone's problems. */
-const WO_PREVIEW_MIN = 120
-
-/**
- * Card size comes FROM THE MONITOR, never from a constant.
- *
- * The previews used to be a hardcoded 300px, which made the panel a hardcoded
- * 1798px: 70% of a 2560 screen (so the thumbnails were smaller than they needed
- * to be), and WIDER THAN a 1600px laptop, where it would simply have overflowed.
- * A capture you cannot read is a render pass spent for nothing, so the size is
- * the feature — but the right size is a fraction of the screen, not a number.
- *
- * Solving `2·margin + 2·pad + (n−1)·gap + n·(preview + chrome) = monitorWidth`
- * for `preview`. Measured against the real widget tree (offscreen GTK probe,
- * 2026-08-06): 2560 → 449, panel 2539 (its glass), 10px of wallpaper each side.
- *
- * ⚠️ The gain is NOT uniform: on a 1920 laptop the same formula gives 321, barely
- * above the old 300. Wide screens are where this pays.
- */
-function previewWidthFor(gdkmonitor: Gdk.Monitor): number {
-    // Logical pixels — GTK has already divided by the scale factor, which is the
-    // same space the panel is laid out in.
-    const monW = gdkmonitor.get_geometry().width
-    const chrome = 2 * WO_EDGE_MARGIN + 2 * WO_PANEL_PAD
-        + (WS_COUNT - 1) * WO_GRID_GAP + WS_COUNT * WO_CARD_CHROME
-    return Math.max(WO_PREVIEW_MIN, Math.floor((monW - chrome) / WS_COUNT))
-}
-
 // Glass recipe for the island container — exported so the bar's MorphRevealer
-// paints its interpolated Cairo clone with the exact same params and the
-// handoff at the morph's endpoints is pixel-perfect (see MorphRevealer.ts).
+// paints its interpolated Cairo clone with the exact same params.
 export const WO_GLASS = { radius: RADIUS.xl, n: 3.2, border: { r: 1, g: 1, b: 1, a: 0.1 } }
 
-export default function WorkspaceOverview(gdkmonitor: Gdk.Monitor) {
-    let previewWidth = previewWidthFor(gdkmonitor)
+interface McGeometry { panelW: number; panelH: number; stripW: number; contentW: number }
+function geometryFor(gdkmonitor: Gdk.Monitor): McGeometry {
+    const g = gdkmonitor.get_geometry()
+    const panelW = Math.max(720, g.width - 2 * MC_EDGE)
+    // The island revealer is top-anchored at the capsule; leave room for that
+    // offset so the panel never runs off the bottom of the monitor.
+    const panelH = Math.max(520, g.height - 28)
+    const contentW = panelW - 2 * MC_PAD
+    // WS_COUNT spaces + the add tile, capped so the strip reads as a strip
+    // (macOS thumbnails are ~1/8 of the screen), not a second window grid.
+    const stripW = Math.max(110, Math.min(196,
+        Math.floor((contentW - WS_COUNT * MC_STRIP_GAP) / (WS_COUNT + 1))))
+    return { panelW, panelH, stripW, contentW }
+}
 
-    // The panel's inset is a MARGIN here, not a padding in `_workspace.scss`, so
-    // `previewWidthFor` and the layout are reading the same number rather than two
-    // copies of it. `.workspace-overview` paints nothing (the glass is the
-    // SquircleContainer wrapping it), so margin and padding are interchangeable
-    // for it: the squircle's DrawingArea fills the whole grid either way.
+export default function WorkspaceOverview(gdkmonitor: Gdk.Monitor) {
+    let geo = geometryFor(gdkmonitor)
+    let selectedSpace = compositor.focusedWorkspace?.id || 1
+    // Address of the window tile being dragged (the DropTarget idiom used by
+    // the bar edit mode / IslandGrid: the drop reads this, not the value).
+    let draggingAddress = ""
+    // Captures are one-shot per open, keyed by address+size in WindowCapture;
+    // this set stops a rebuild storm re-asking for the same tile.
+    let captureGeneration = 0
+
     const overview = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL,
-        spacing: 32,
-        css_classes: ["workspace-overview"],
+        spacing: 26,
+        css_classes: ["workspace-overview", "mc-root"],
         halign: Gtk.Align.CENTER,
         valign: Gtk.Align.CENTER,
-        margin_top: WO_PANEL_PAD,
-        margin_bottom: WO_PANEL_PAD,
-        margin_start: WO_PANEL_PAD,
-        margin_end: WO_PANEL_PAD,
+        width_request: geo.panelW - 2 * MC_PAD,
+        height_request: geo.panelH - 2 * MC_PAD,
+        margin_top: MC_PAD,
+        margin_bottom: MC_PAD,
+        margin_start: MC_PAD,
+        margin_end: MC_PAD,
     })
 
     const windowContent = new Gtk.Box({
@@ -130,239 +123,479 @@ export default function WorkspaceOverview(gdkmonitor: Gdk.Monitor) {
         halign: Gtk.Align.CENTER,
         valign: Gtk.Align.CENTER,
         hexpand: true,
-        vexpand: true
+        vexpand: true,
     })
 
-    // SquircleContainer wraps the entire overview, providing a unified glass background
     const overviewSquircle = SquircleContainer({
         child: overview,
         n: WO_GLASS.n,
         radius: WO_GLASS.radius,
         useShellOpacity: true,
         gloss: true,
-        borderColor: WO_GLASS.border
+        borderColor: WO_GLASS.border,
     })
-
     windowContent.append(overviewSquircle)
 
-    const list = new Gtk.Grid({
-        column_spacing: WO_GRID_GAP,
-        row_spacing: WO_GRID_GAP,
-        halign: Gtk.Align.CENTER,
-        valign: Gtk.Align.CENTER
-    })
-
-    const slots = new Map<number, { itemBox: Gtk.Box, label: Gtk.Label, count: Gtk.Label, schematic: (geom?: ClientGeometry) => void, refreshThumbs: () => void, setWidth: (px: number) => void }>()
-
-    // Keyboard-focused slot (1..WS_COUNT), -1 = keyboard nav idle. Set on open to
-    // the active workspace; moved by ←/→; committed by Enter. Purely a visual
-    // cursor (the `keyboard-focus` class) — we never grab GTK focus, so the bar's
-    // CAPTURE-phase key controller owns navigation the same way Prism does.
-    let navIdx = -1
-
-    // Close first, THEN switch — the same order the app grid now follows, through the
-    // same entry point (`focusWorkspaceFromShell`), so the two workspace switchers
-    // cannot drift apart again. No grab is lent: closing the island releases a
-    // COMPOSITOR focus grab, and unlike layer-shell EXCLUSIVE that one never made
-    // Hyprland refuse to move window focus, so there is nothing to wait for here.
+    const isOpen = () => status.island_mode === ISLAND_OVERVIEW
+    const close = () => { status.island_mode = "" }
     const switchToWorkspace = (id: number) => {
-        status.island_mode = ""
+        close()
         compositor.focusWorkspaceFromShell(id)
     }
+    const focusWindow = (address: string) => {
+        close()
+        // Let the island hand the keyboard grab back before focusing, the
+        // same order switchToWorkspace relies on.
+        GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            compositor.focusWindow(address)
+            return GLib.SOURCE_REMOVE
+        })
+    }
+    const firstEmptySpace = (): number => {
+        const occupied = new Set<number>()
+        for (const c of compositor.clients) {
+            const id = c?.workspace?.id
+            if (typeof id === "number") occupied.add(id)
+        }
+        for (let i = 1; i <= WS_COUNT; i++) if (!occupied.has(i)) return i
+        return 0
+    }
+    const closeDesktop = (id: number) => {
+        if (id <= 1) return
+        for (const c of compositor.clients ?? [])
+            if (c?.workspace?.id === id) compositor.sendToWorkspace(c.address, 1)
+        if ((compositor.focusedWorkspace?.id || 1) === id) { switchToWorkspace(1); return }
+        if (selectedSpace === id) selectedSpace = 1
+        syncAll()
+    }
 
-    // Each card carries the SAME state dot as the bar capsule (shared
-    // makeWorkspaceDot, identical CSS): the morph's traveling ghosts land
-    // exactly on these — the capsule's dot row fans out into the card headers.
+    // ── Spaces strip ────────────────────────────────────────────────────
+    const strip = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: MC_STRIP_GAP,
+        halign: Gtk.Align.CENTER,
+        valign: Gtk.Align.START,
+        css_classes: ["mc-strip"],
+    })
+
+    interface SpaceSlot {
+        frame: Gtk.Box
+        label: Gtk.Label
+        schematic: (geom?: ClientGeometry) => void
+        refreshThumbs: () => void
+        setWidth: (px: number) => void
+    }
+    const slots = new Map<number, SpaceSlot>()
+    const closeBtns = new Map<number, Gtk.Button>()
     const cardDots: Gtk.Widget[] = []
 
-    for (let i = 1; i <= WS_COUNT; i++) {
-        const schematic = createSchematicMap(i, previewWidth, { thumbnails: true })
-        const dot = makeWorkspaceDot(i)
-        dot.halign = Gtk.Align.CENTER
-        dot.margin_bottom = 2
-        cardDots.push(dot)
-        const label = new Gtk.Label({ label: `${t("overview.workspace")} ${i}`, css_classes: ["wo-label"] })
-        const count = new Gtk.Label({ css_classes: ["wo-count"] })
-        const header = new Gtk.Box({
-            orientation: Gtk.Orientation.VERTICAL,
-            spacing: 2,
-            halign: Gtk.Align.CENTER,
-            margin_bottom: 4
+    const addDropTarget = (widget: Gtk.Widget, targetSpace: () => number, frame: Gtk.Box) => {
+        const drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        drop.connect("enter", () => { frame.add_css_class("drop-hover"); return Gdk.DragAction.MOVE })
+        drop.connect("leave", () => frame.remove_css_class("drop-hover"))
+        drop.connect("drop", () => {
+            frame.remove_css_class("drop-hover")
+            const address = draggingAddress
+            const dest = targetSpace()
+            if (!address || !dest) return false
+            compositor.sendToWorkspace(address, dest)
+            selectedSpace = dest
+            return true
         })
-        // The label and the mode badge share one line: the badge is a property OF
-        // this workspace, so it reads next to its name rather than as a third
-        // stacked item. Clicking it flips the mode (#513) — see the CAPTURE-phase
-        // gesture in WorkspaceModeControl for why it does not switch workspace.
-        const titleRow = new Gtk.Box({ spacing: 6, halign: Gtk.Align.CENTER })
-        titleRow.append(label)
-        titleRow.append(makeWorkspaceModeBadge(i))
-        header.append(dot); header.append(titleRow); header.append(count)
+        widget.add_controller(drop)
+    }
 
-        // `.wo-item` is the PAINTED box (fill, border, radius, hover/active
-        // states) and holds no spacing of its own. Its inset is the inner box's
-        // margin, set from WO_CARD_PAD — same number `previewWidthFor` solved
-        // with. Visually identical to the CSS padding it replaced: a margin
-        // inside a styled parent is a padding.
+    for (let i = 1; i <= WS_COUNT; i++) {
+        const schematic = createSchematicMap(i, geo.stripW, { thumbnails: false })
+        const dot = makeWorkspaceDot(i)
+        cardDots.push(dot)
+        const label = new Gtk.Label({
+            label: `${t("overview.workspace")} ${i}`,
+            css_classes: ["mc-space-label"],
+        })
+        const labelRow = new Gtk.Box({ spacing: 6, halign: Gtk.Align.CENTER })
+        labelRow.append(dot)
+        labelRow.append(label)
+        labelRow.append(makeWorkspaceModeBadge(i))
+
+        const frame = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 8,
+            css_classes: ["mc-space"],
+            width_request: geo.stripW + 12,
+        })
+        const thumbWrap = new Gtk.Box({ css_classes: ["mc-space-thumb"], halign: Gtk.Align.CENTER })
+        thumbWrap.append(schematic.wrapper)
+        frame.append(thumbWrap)
+        frame.append(labelRow)
+
+        const btn = new Gtk.Button({ child: frame, css_classes: ["mc-space-btn"] })
+        btn.set_focus_on_click(false)
+        btn.connect("clicked", () => switchToWorkspace(i))
+        addDropTarget(btn, () => i, frame)
+        // Close-desktop × (hover, top-left of the thumbnail, macOS): sibling
+        // of the button in an overlay so its click never switches. Desktop 1
+        // cannot close; an empty desktop has nothing to close (syncAll hides
+        // it then). Windows move to Desktop 1, never close with it.
+        const closeSpaceBtn = new Gtk.Button({
+            css_classes: ["mc-space-close"],
+            halign: Gtk.Align.START, valign: Gtk.Align.START,
+            margin_top: 2, margin_start: 2,
+            visible: i > 1,
+        })
+        closeSpaceBtn.set_focus_on_click(false)
+        closeSpaceBtn.set_child(new Gtk.Image({
+            gicon: uiIcon("nd-window-close"), pixel_size: 11,
+            css_classes: ["nd-icon"], halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER,
+        }))
+        closeSpaceBtn.update_property([Gtk.AccessibleProperty.LABEL], [`Close Desktop ${i}`])
+        closeSpaceBtn.connect("clicked", () => closeDesktop(i))
+        const wrap = new Gtk.Overlay({ css_classes: ["mc-space-wrap"], valign: Gtk.Align.START })
+        wrap.set_child(btn)
+        if (i > 1) wrap.add_overlay(closeSpaceBtn)
+        strip.append(wrap)
+        closeBtns.set(i, closeSpaceBtn)
+        slots.set(i, { frame, label, schematic: schematic.sync, refreshThumbs: schematic.refresh, setWidth: schematic.setWidth })
+    }
+
+    // Add-space tile: first empty desktop (see header — fixed desktop count).
+    const addFrame = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 8,
+        css_classes: ["mc-space", "mc-space-add"],
+        width_request: geo.stripW + 12,
+    })
+    const addThumb = new Gtk.Box({
+        css_classes: ["mc-space-thumb", "mc-space-add-thumb"],
+        halign: Gtk.Align.CENTER,
+        width_request: geo.stripW,
+        height_request: Math.round(geo.stripW * 9 / 16),
+    })
+    const plus = new Gtk.Image({
+        gicon: uiIcon("nd-value-increase"),
+        pixel_size: 30,
+        css_classes: ["mc-space-plus", "nd-icon"],
+        halign: Gtk.Align.CENTER,
+        valign: Gtk.Align.CENTER,
+        hexpand: true,
+        vexpand: true,
+    })
+    addThumb.append(plus)
+    const addLabel = new Gtk.Label({ label: "+", css_classes: ["mc-space-label", "mc-space-add-label"], halign: Gtk.Align.CENTER })
+    addFrame.append(addThumb)
+    addFrame.append(addLabel)
+    const addBtn = new Gtk.Button({ child: addFrame, css_classes: ["mc-space-btn"], valign: Gtk.Align.START })
+    addBtn.set_focus_on_click(false)
+    addBtn.connect("clicked", () => {
+        // Create = open the first empty desktop and go there (macOS + tile).
+        const dest = firstEmptySpace()
+        if (dest) switchToWorkspace(dest)
+    })
+    addDropTarget(addBtn, () => firstEmptySpace(), addFrame)
+    strip.append(addBtn)
+    overview.append(strip)
+
+    // ── Window area ─────────────────────────────────────────────────────
+    const groupsBox = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 30,
+        css_classes: ["mc-groups"],
+        halign: Gtk.Align.CENTER,
+        valign: Gtk.Align.START,
+    })
+    const scroll = new Gtk.ScrolledWindow({
+        css_classes: ["mc-scroll"],
+        hexpand: true,
+        vexpand: true,
+        hscrollbar_policy: Gtk.PolicyType.NEVER,
+        vscrollbar_policy: Gtk.PolicyType.AUTOMATIC,
+    })
+    scroll.set_child(groupsBox)
+    overview.append(scroll)
+
+    const appIconImage = (cls: string, initialClass: string, size: number): Gtk.Image => {
+        const iconId = appService.resolveWindowApp(cls || "") || cls || "application-x-executable"
+        const resolved = appService.getIconName(iconId)
+            || appService.getIconName(initialClass || "")
+            || "application-x-executable"
+        const img = new Gtk.Image({ pixel_size: size, halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER })
+        if (resolved.startsWith("/")) img.gicon = Gio.FileIcon.new(Gio.File.new_for_path(resolved))
+        else img.icon_name = resolved
+        return img
+    }
+
+    const tileWidthFor = (count: number): number => {
+        const byCount = count <= 1 ? 640 : count <= 2 ? 540 : count <= 4 ? 460
+            : count <= 6 ? 390 : count <= 9 ? 330 : 280
+        return Math.max(240, Math.min(byCount, geo.contentW - 80))
+    }
+
+    const buildWindowTile = (client: any, tileW: number, generation: number): Gtk.Widget => {
+        const address: string = client.address
+        const appName = appService.appNameForWindow(client)
+        const title: string = client.title || appName
+        const aspect = client.width > 0 && client.height > 0
+            ? Math.max(0.42, Math.min(0.85, client.height / client.width))
+            : 0.62
+        const thumbH = Math.round(tileW * aspect)
+
+        const thumb = makeWindowThumbnail()
+        thumb.setRadius(12)
+        thumb.set_size_request(tileW, thumbH)
+        const placeholder = appIconImage(client.class, client.initialClass, 72)
+        placeholder.hexpand = true
+        placeholder.vexpand = true
+        const frame = new Gtk.Overlay({ css_classes: ["mc-win-frame"] })
+        frame.set_size_request(tileW, thumbH)
+        const frameBg = new Gtk.Box({ css_classes: ["mc-win-frame-bg"] })
+        frameBg.set_size_request(tileW, thumbH)
+        frame.set_child(frameBg)
+        frame.add_overlay(thumb)
+        frame.add_overlay(placeholder)
+
+        const sf = windowContent.get_scale_factor() || 1
+        captureWindow(address, Math.round(tileW * sf), Math.round(thumbH * sf))
+            .then(texture => {
+                if (!texture || generation !== captureGeneration) return
+                thumb.setTexture(texture)
+                placeholder.pixel_size = 30
+                placeholder.halign = Gtk.Align.END
+                placeholder.valign = Gtk.Align.END
+                placeholder.hexpand = false
+                placeholder.vexpand = false
+                placeholder.margin_end = 12
+                placeholder.margin_bottom = 12
+                placeholder.add_css_class("mc-win-badge")
+            })
+            .catch(() => { /* placeholder stays — a missing thumb is not an error */ })
+
+        const captionIcon = appIconImage(client.class, client.initialClass, 20)
+        const caption = new Gtk.Label({
+            label: title === appName ? appName : `${appName} — ${title}`,
+            css_classes: ["mc-win-caption"],
+            halign: Gtk.Align.CENTER,
+            justify: Gtk.Justification.CENTER,
+            max_width_chars: 42,
+            ellipsize: (Pango as any).EllipsizeMode.END,
+            lines: 1,
+        })
+        const captionRow = new Gtk.Box({ spacing: 7, halign: Gtk.Align.CENTER })
+        captionRow.append(captionIcon)
+        captionRow.append(caption)
+
+        const minimized = isMinimizedClient(client)
         const content = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
             spacing: 12,
-            margin_top: WO_CARD_PAD,
-            margin_bottom: WO_CARD_PAD,
-            margin_start: WO_CARD_PAD,
-            margin_end: WO_CARD_PAD,
+            css_classes: minimized ? ["mc-win", "minimized"] : ["mc-win"],
+            width_request: tileW,
         })
-        content.append(header); content.append(schematic.wrapper)
+        content.append(frame)
+        content.append(captionRow)
 
-        const itemBox = new Gtk.Box({
-            orientation: Gtk.Orientation.VERTICAL,
-            css_classes: ["wo-item"],
-            // The card's own chrome, not a guess: this used to ask for +24 while
-            // the real figure is 34, so the request was dead — the natural width
-            // always won. Asking for the true figure keeps the request and the
-            // layout describing the same card.
-            width_request: previewWidth + WO_CARD_CHROME,
-            hexpand: false
-        })
-        itemBox.append(content)
-
-        const btn = new Gtk.Button({ child: itemBox, css_classes: ["wo-btn"] })
+        const btn = new Gtk.Button({ child: content, css_classes: ["mc-win-btn"] })
         btn.set_focus_on_click(false)
-        btn.connect("clicked", () => switchToWorkspace(i))
+        let suppressClick = false
+        btn.connect("clicked", () => { if (!suppressClick) focusWindow(address) })
 
-        slots.set(i, { itemBox, label, count, schematic: schematic.sync, refreshThumbs: schematic.refresh, setWidth: schematic.setWidth })
-        const col = (i - 1) % WS_COUNT
-        const row = Math.floor((i - 1) / WS_COUNT)
-        list.attach(btn, col, row, 1, 1)
+        // Drag the window onto a Space thumbnail to move it there.
+        const drag = new Gtk.DragSource({ actions: Gdk.DragAction.MOVE })
+        drag.connect("prepare", () => {
+            const val = new GObject.Value()
+            val.init(GObject.TYPE_STRING)
+            val.set_string(address)
+            return Gdk.ContentProvider.new_for_value(val)
+        })
+        drag.connect("drag-begin", (_s: any, d: any) => {
+            draggingAddress = address
+            suppressClick = true
+            try {
+                Gtk.DragIcon.set_from_paintable(d, new Gtk.WidgetPaintable({ widget: content }),
+                    Math.round(tileW / 2), Math.round(thumbH / 2))
+            } catch { /* drag still works without a custom icon */ }
+            content.add_css_class("dragging")
+        })
+        drag.connect("drag-end", () => {
+            draggingAddress = ""
+            content.remove_css_class("dragging")
+            GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { suppressClick = false; return GLib.SOURCE_REMOVE })
+        })
+        btn.add_controller(drag)
+
+        // Hover close button, top-left over the thumbnail (sibling of the
+        // button in the overlay, so its click never focuses the window).
+        const closeBtn = new Gtk.Button({
+            css_classes: ["mc-win-close"],
+            halign: Gtk.Align.START,
+            valign: Gtk.Align.START,
+            margin_top: 10,
+            margin_start: 10,
+        })
+        closeBtn.set_focus_on_click(false)
+        closeBtn.set_child(new Gtk.Image({
+            gicon: uiIcon("nd-window-close"),
+            pixel_size: 12,
+            css_classes: ["nd-icon"],
+            halign: Gtk.Align.CENTER,
+            valign: Gtk.Align.CENTER,
+        }))
+        closeBtn.connect("clicked", () => { compositor.closeWindow(address) })
+
+        const overlay = new Gtk.Overlay({ css_classes: ["mc-win-overlay"] })
+        overlay.set_child(btn)
+        overlay.add_overlay(closeBtn)
+        if (minimized) {
+            const badge = new Gtk.Label({
+                label: t("overview.minimized"),
+                css_classes: ["mc-win-minimized-badge"],
+                halign: Gtk.Align.END, valign: Gtk.Align.START,
+                margin_top: 10, margin_end: 10,
+            })
+            overlay.add_overlay(badge)
+        }
+        return overlay
+    }
+
+    const rebuildWindows = () => {
+        clearChildren(groupsBox)
+        // Minimized windows SHOW here (macOS Mission Control): dimmed,
+        // badged, click restores (focusWindow unminimizes/un-parks).
+        // Hyprland-parked ones file under their origin desktop.
+        const clients = missionControlClients(
+            compositor.clients ?? [], selectedSpace, compositor.focusedWorkspaceId)
+        if (!clients.length) {
+            const empty = new Gtk.Box({
+                orientation: Gtk.Orientation.VERTICAL,
+                spacing: 10,
+                halign: Gtk.Align.CENTER,
+                valign: Gtk.Align.CENTER,
+                margin_top: 90,
+                css_classes: ["mc-empty"],
+            })
+            empty.append(new Gtk.Label({
+                label: `${t("overview.workspace")} ${selectedSpace}`,
+                css_classes: ["mc-empty-title"],
+            }))
+            empty.append(new Gtk.Label({
+                label: windowsLabel(0),
+                css_classes: ["mc-empty-sub"],
+            }))
+            groupsBox.append(empty)
+            return
+        }
+        // Grouped by app (apps alphabetical, windows together), labelled by
+        // the caption under each thumbnail — one grid, sized to FIT the
+        // screen the way Mission Control scales every window down rather
+        // than scrolling. Tile width is solved from both axes: the count
+        // table, the content width per column, and the height left under
+        // the Spaces strip per row.
+        const sorted = [...clients].sort((a: any, b: any) => {
+            const byApp = appService.appNameForWindow(a).localeCompare(appService.appNameForWindow(b))
+            return byApp !== 0 ? byApp : String(a.title || "").localeCompare(String(b.title || ""))
+        })
+        const n = sorted.length
+        const cols = Math.max(1, Math.min(n, Math.ceil(Math.sqrt(n * 1.7))))
+        const rows = Math.ceil(n / cols)
+        const stripH = Math.round(geo.stripW * 9 / 16) + 64
+        const availH = Math.max(240, geo.panelH - 2 * MC_PAD - stripH - 22)
+        const byWidth = Math.floor((geo.contentW - (cols - 1) * MC_TILE_GAP) / cols)
+        const byHeight = Math.floor(((availH - (rows - 1) * MC_TILE_GAP) / rows - 52) / 0.62)
+        const tileW = Math.max(220, Math.min(tileWidthFor(n), byWidth, byHeight))
+        const generation = captureGeneration
+        const flow = new Gtk.FlowBox({
+            halign: Gtk.Align.CENTER,
+            valign: Gtk.Align.START,
+            max_children_per_line: cols,
+            min_children_per_line: 1,
+            selection_mode: Gtk.SelectionMode.NONE,
+            column_spacing: MC_TILE_GAP,
+            row_spacing: MC_TILE_GAP,
+            homogeneous: false,
+            css_classes: ["mc-flow"],
+        })
+        for (const c of sorted) flow.append(buildWindowTile(c, tileW, generation))
+        groupsBox.append(flow)
     }
 
     const syncAll = (geom?: ClientGeometry) => {
         try {
             const focusedId = compositor.focusedWorkspace?.id || 1
-            // One pass over the client list instead of a filter per slot.
-            const countByWs = new Map<number, number>()
-            for (const c of compositor.clients) {
-                const id = c?.workspace?.id
-                if (typeof id === "number") countByWs.set(id, (countByWs.get(id) ?? 0) + 1)
-            }
-
             slots.forEach((ctx, i) => {
-                const isActive = focusedId === i
-                ctx.itemBox.set_css_classes(["wo-item", isActive ? "active" : "", navIdx === i ? "keyboard-focus" : ""])
-                ctx.label.set_css_classes(["wo-label", isActive ? "active" : ""])
-
-                const n = countByWs.get(i) ?? 0
-                ctx.count.label = windowsLabel(n)
-
+                const classes = ["mc-space"]
+                if (i === selectedSpace) classes.push("selected")
+                if (i === focusedId) classes.push("active")
+                ctx.frame.set_css_classes(classes)
+                ctx.label.set_css_classes(["mc-space-label", i === selectedSpace ? "selected" : ""])
                 ctx.schematic(geom)
             })
+            closeBtns.forEach((b, i) => {
+                b.visible = i > 1 && (compositor.clients ?? []).some((c: any) => c?.workspace?.id === i)
+            })
+            const empty = firstEmptySpace()
+            addFrame.set_css_classes(["mc-space", "mc-space-add", empty ? "" : "full"])
+            addLabel.label = empty ? `${t("overview.workspace")} ${empty}` : "+"
+            rebuildWindows()
         } catch (e) {
-            console.error(`[WO-Error] syncAll failed: ${e}`)
+            console.error(`[MissionControl] syncAll failed: ${e}`)
         }
     }
-
-    /**
-     * The overview is the one surface whose tiles are big enough to be caught out
-     * by geometry that is a few events old — and, since the tiles now hold real
-     * captures, the one where being caught out means a squashed picture rather than
-     * a rectangle nobody could measure by eye. Hyprland announces no resize and no
-     * in-workspace move (`compositor.readGeometry` has the full reasoning), so the layout is
-     * re-asked for here, on every pass, instead of trusted from the cached list.
-     *
-     * It has to land BEFORE the captures are requested, not alongside them: the tile
-     * size is what the capture is sized to, and a capture is taken once per open.
-     * One hyprctl per pass, only while the overview is open.
-     */
     const syncAllFresh = () => {
         compositor.readGeometry().then(geom => { if (isOpen()) syncAll(geom) })
     }
 
-
-    // Only re-sync while the overview is actually open. syncAll churns per-window
-    // icon widgets and queue_draw()s every workspace schematic; running it on every
-    // HyprlandState "changed" while the overview is CLOSED needlessly repaints the bar
-    // window each event (a real cost when "changed" storms — see tech-debt #11). The
-    // overview is re-synced on open via notify::island-mode below.
-    const isOpen = () => status.island_mode === ISLAND_OVERVIEW
     const subs = subscriptionBag(windowContent)
     subs.connect(compositor, "changed", () => { if (isOpen()) syncAllFresh() })
-
     subs.connect(status, "notify::island-mode", () => {
         if (!isOpen()) return
-        // Thumbnails are captured once per open, never refreshed while the surface
-        // sits there: each capture is a compositor render pass, and re-running them
-        // on a timer is exactly the continuous GPU draw the animation budget bans.
+        captureGeneration++
+        selectedSpace = compositor.focusedWorkspace?.id || 1
         slots.forEach(ctx => ctx.refreshThumbs())
         syncAllFresh()
     })
 
-    overview.append(list)
-
-    // Lightweight repaint for arrow-key moves: only toggles the cursor class, no
-    // schematic rebuild (unlike syncAll). add/remove so it never wipes `active`.
-    const refreshKbFocus = () => {
-        slots.forEach((ctx, i) => {
-            if (navIdx === i) ctx.itemBox.add_css_class("keyboard-focus")
-            else ctx.itemBox.remove_css_class("keyboard-focus")
-        })
-    }
-
-    // Nav API consumed by the bar's key controller (see Bar.tsx). onOpen seeds the
-    // cursor on the active workspace each time the overview is shown.
     ;(windowContent as any).onOpen = () => {
-        navIdx = compositor.focusedWorkspace?.id || 1
-        refreshKbFocus()
+        captureGeneration++
+        selectedSpace = compositor.focusedWorkspace?.id || 1
+        syncAll()
     }
-    // The monitor changed shape, so the equation `previewWidthFor` solved has a
-    // different answer — and this panel is sized to land 8px from each screen
-    // edge, so a stale card width is a panel WIDER THAN THE SCREEN it is centred
-    // on (2560's 449px cards make a 2543px panel; on a 1920 display that is
-    // 600px of overflow). Called by the bar through ActivityIsland.onMonitorResized;
-    // this widget deliberately does not watch the monitor itself.
     ;(windowContent as any).onMonitorResized = () => {
-        const w = previewWidthFor(gdkmonitor)
-        if (w === previewWidth) return
-        previewWidth = w
-        slots.forEach(ctx => {
-            ctx.itemBox.width_request = previewWidth + WO_CARD_CHROME
-            ctx.setWidth(previewWidth)
-        })
+        const next = geometryFor(gdkmonitor)
+        if (next.panelW === geo.panelW && next.panelH === geo.panelH) return
+        geo = next
+        overview.width_request = geo.panelW - 2 * MC_PAD
+        overview.height_request = geo.panelH - 2 * MC_PAD
+        slots.forEach(ctx => ctx.setWidth(geo.stripW))
+        addThumb.width_request = geo.stripW
+        addThumb.height_request = Math.round(geo.stripW * 9 / 16)
+        if (isOpen()) syncAll()
     }
     ;(windowContent as any).handleKey = (keyval: number): boolean => {
-        if (keyval === Gdk.KEY_Escape) { status.island_mode = ""; return true }
-        if (keyval === Gdk.KEY_Left)  { if (navIdx > 1)        { navIdx--; refreshKbFocus() } return true }
-        if (keyval === Gdk.KEY_Right) { if (navIdx < WS_COUNT) { navIdx++; refreshKbFocus() } return true }
-        if (keyval === Gdk.KEY_Return || keyval === Gdk.KEY_KP_Enter) {
-            if (navIdx >= 1) switchToWorkspace(navIdx)
+        if (keyval === Gdk.KEY_Escape) { close(); return true }
+        if (keyval === Gdk.KEY_Left) {
+            if (selectedSpace > 1) { selectedSpace--; syncAll() }
             return true
         }
-        // 1..5 (top row or keypad) jump straight to that workspace — same muscle
-        // memory as the Super+N binds, no cursor dance.
+        if (keyval === Gdk.KEY_Right) {
+            if (selectedSpace < WS_COUNT) { selectedSpace++; syncAll() }
+            return true
+        }
+        if (keyval === Gdk.KEY_Return || keyval === Gdk.KEY_KP_Enter) {
+            switchToWorkspace(selectedSpace)
+            return true
+        }
         const digit = keyval >= Gdk.KEY_1 && keyval < Gdk.KEY_1 + WS_COUNT ? keyval - Gdk.KEY_0
-                    : keyval >= Gdk.KEY_KP_1 && keyval < Gdk.KEY_KP_1 + WS_COUNT ? keyval - Gdk.KEY_KP_0
-                    : 0
-        if (digit) { switchToWorkspace(digit); return true }
+            : keyval >= Gdk.KEY_KP_1 && keyval < Gdk.KEY_KP_1 + WS_COUNT ? keyval - Gdk.KEY_KP_0
+            : 0
+        if (digit) { selectedSpace = digit; syncAll(); return true }
         return false
     }
 
-    // Morph handles for the bar's MorphRevealer (see common/MorphRevealer.ts):
-    // - morphContent: the content layer (labels + schematics) that fades in
-    //   over the last stretch of the capsule→island morph;
-    // - morphGlass: the glass container — final rect of the interpolated
-    //   squircle, and its `.glassArea` is suppressed mid-morph so the painted
-    //   clone owns the shape;
-    // - morphDots: the card dots the traveling ghosts land on.
     ;(windowContent as any).morphContent = overview
     ;(windowContent as any).morphGlass = overviewSquircle
     ;(windowContent as any).morphDots = cardDots
 
-    // Load the capture shim now, while the shell is idle, so the first Super+Tab
-    // does not pay the dynamic import on top of its captures.
     warmUpCapture()
-
-    GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
-        syncAll()
-        return GLib.SOURCE_REMOVE
-    })
+    GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { syncAll(); return GLib.SOURCE_REMOVE })
 
     return windowContent
 }

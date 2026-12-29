@@ -10,6 +10,41 @@
 # parity (#680).
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Session output goes to the journal, never discarded (see bin/veltrix):
+# `journalctl -t veltrix-session -b`. The preflight below still writes its
+# own load-error log, which veltrix-doctor reads.
+if command -v systemd-cat >/dev/null 2>&1; then
+    exec 1> >(exec systemd-cat -t veltrix-session -p info 2>/dev/null) \
+         2> >(exec systemd-cat -t veltrix-session -p warning 2>/dev/null)
+fi
+
+# Session-failure breadcrumb for the greeter card — same contract as
+# bin/veltrix (duplicated there; see the note in that file).
+_breadcrumb="${VELTRIX_SESSION_FAILURE_FILE:-/var/tmp/veltrix/last-session-failure}"
+_failure_window="${VELTRIX_SESSION_FAILURE_WINDOW_S:-15}"
+case "$_failure_window" in ''|*[!0-9]*) _failure_window=15 ;; esac
+_session_started="$(date +%s)"
+
+_write_breadcrumb() { # $1=exit code $2=duration s $3=reason (one line)
+    local dir="${_breadcrumb%/*}" reason
+    reason="$(printf '%s' "$3" | tr '\n' ' ' | cut -c1-300)"
+    mkdir -p "$dir" 2>/dev/null || return 0
+    if {
+        printf 'version=1\n'
+        printf 'session=veltrix-hyalo\n'
+        printf 'user=%s\n' "${USER:-$(id -un 2>/dev/null)}"
+        printf 'started=%s\n' "$_session_started"
+        printf 'duration_s=%s\n' "$2"
+        printf 'exit_code=%s\n' "$1"
+        printf 'reason=%s\n' "$reason"
+    } > "$_breadcrumb.tmp.$$" 2>/dev/null; then
+        chmod 0644 "$_breadcrumb.tmp.$$" 2>/dev/null
+        mv -f "$_breadcrumb.tmp.$$" "$_breadcrumb" 2>/dev/null \
+            || rm -f "$_breadcrumb.tmp.$$" 2>/dev/null
+    fi
+    return 0
+}
+
 # Loader failures (missing soname after a library bump) must be VISIBLE, not
 # a silent bounce to the greeter: check the binary loads before exec, and
 # leave the reason in a log veltrix-doctor reads. The check runs with the
@@ -20,11 +55,17 @@ export LD_LIBRARY_PATH="/usr/lib:/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_P
 _hyalo_log="${XDG_RUNTIME_DIR:-}/veltrix-hyalo-load-error.log"
 [ -n "${XDG_RUNTIME_DIR:-}" ] && : > "$_hyalo_log" 2>/dev/null || _hyalo_log=/dev/null
 if ! veltrix-hyalo --version >/dev/null 2>"$_hyalo_log"; then
-    echo "veltrix-hyalo cannot start: $(cat "$_hyalo_log" 2>/dev/null)" >&2
+    _hyalo_reason="veltrix-hyalo cannot start: $(cat "$_hyalo_log" 2>/dev/null | tail -1)"
+    echo "$_hyalo_reason" >&2
     echo "Try: sudo pacman -Syu (a library soname bump needs a rebuilt veltrix-hyalo)" >&2
+    _write_breadcrumb 1 0 "$_hyalo_reason"
     exit 1
 fi
-exec 1>/dev/null 2>&1
+if ! command -v uwsm >/dev/null 2>&1; then
+    echo "veltrix-hyalo session preflight: uwsm not found in PATH — the session cannot start" >&2
+    _write_breadcrumb 1 0 "preflight: uwsm not found in PATH"
+    exit 1
+fi
 
 export GDK_BACKEND=wayland,x11
 export XDG_SESSION_TYPE=wayland
@@ -46,5 +87,31 @@ if [ ! -d "$HOME/.config/veltrix" ] && command -v veltrix-setup >/dev/null 2>&1;
 fi
 
 # `--session`: this is a real session, so Hyalo runs its autostart. Its log goes to the
-# journal through uwsm's unit (`journalctl --user -u 'wayland-wm@*'`).
-exec uwsm start -e -D Veltrix -N "Veltrix — Hyalo preview" -- veltrix-hyalo --session
+# journal through uwsm's unit (`journalctl --user -u 'wayland-wm@*'`) and this
+# launcher's own streams. Wrapped, not exec'd, so a fast death leaves the
+# breadcrumb (see bin/veltrix); greetd's signals are forwarded to the child.
+echo "veltrix-hyalo session starting (uwsm + Hyalo preview)"
+uwsm start -e -D Veltrix -N "Veltrix — Hyalo preview" -- veltrix-hyalo --session &
+_child=$!
+_forwarded=""
+trap '_forwarded=TERM; kill -TERM "$_child" 2>/dev/null' TERM
+trap '_forwarded=INT; kill -INT "$_child" 2>/dev/null' INT
+trap '_forwarded=HUP; kill -HUP "$_child" 2>/dev/null' HUP
+wait "$_child"
+_rc=$?
+while [ -n "$_forwarded" ] && kill -0 "$_child" 2>/dev/null; do
+    _forwarded=""
+    wait "$_child"
+    _rc=$?
+done
+trap - TERM INT HUP
+
+_duration=$(( $(date +%s) - _session_started ))
+if [ "$_duration" -lt "$_failure_window" ] && [ "$_rc" -ne 0 ]; then
+    _reason="Hyalo session exited after ${_duration}s with code $_rc — journalctl -t veltrix-session -b has the reason; veltrix-doctor from a TTY gathers it"
+    echo "veltrix-hyalo session: $_reason" >&2
+    _write_breadcrumb "$_rc" "$_duration" "$_reason"
+elif [ "$_duration" -ge "$_failure_window" ]; then
+    rm -f "$_breadcrumb" 2>/dev/null
+fi
+exit "$_rc"

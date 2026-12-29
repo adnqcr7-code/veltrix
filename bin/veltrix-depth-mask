@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+# ─────────────────────────────────────────────────────────────────────────────
+# veltrix-depth-mask — foreground segmentation for the lock-screen depth
+# effect (owner, 2026-12-28: the iOS lock screen, where the huge clock sits
+# BEHIND the wallpaper's foreground — peaks and palms occlude the digits).
+#
+#   veltrix-depth-mask segment <wallpaper> [--force]
+#       → one JSON line: {ok, cached, cutout, coverage, subject, verdict,
+#         seconds, hash, wallpaper}
+#   veltrix-depth-mask status
+#       → one JSON line: {model, modelPath, runtime}
+#   veltrix-depth-mask download-model
+#       → fetches the model (see below), verifies its pinned sha256.
+#
+# WHEN IT RUNS: once, when a wallpaper is SET (WallpaperManager) or the
+# effect is turned on in Settings — never at lock or login time. The cutout
+# is cached per wallpaper CONTENT hash in ~/.cache/veltrix/depth/, so
+# re-setting the same image is a cache hit and rotation back to a seen
+# wallpaper costs nothing. The lock screen and greeter only ever READ the
+# finished PNG (ui/lib/lock-depth.ts); a missing/stale cutout is a plain
+# clock on top, never a wait and never a failure to unlock.
+#
+# THE MODEL: Depth Anything V2 Small (Apache-2.0), int8-quantized ONNX
+# from onnx-community. 37 MB total (graph + external weights). A depth
+# map, not a salient-object mask — measured 2026-12-28: u2netp (4.4 MB)
+# finds NO subject in the bundled forest/mist/lake wallpapers (subject
+# ≈0.000), because landscapes have no salient object; the depth model's
+# near plane is exactly the peaks/treeline/palms the clock sits behind,
+# which is also how iOS does it. It is NOT bundled and NOT downloaded
+# silently: Settings offers "Download depth model (37 MB)" and only that
+# click (or this subcommand, run by hand) fetches it, into
+# ~/.local/share/veltrix/models/, sha256-pinned below. A distro-packaged
+# copy under /usr/share/veltrix/models/ is honoured if one exists.
+# Inference is fully local (onnxruntime CPU); the wallpaper never leaves
+# the machine. Runtime deps are optdepends, not depends — a desktop that
+# never enables depth carries none of this:
+#   python-onnxruntime-cpu (extra, ~15 MB pkg) · python-pillow · python-numpy
+# The per-user venv (~/.local/share/veltrix/venv, the hijri-date pattern)
+# is the fallback interpreter when the system python lacks the imports.
+#
+# THE VERDICT (readability is the contract): the clock must stay readable.
+# `coverage` is the mean foreground alpha over the clock band (rows
+# 6–44%, cols 12–88% — where the digits live); `subject` is the fraction
+# of the frame the foreground claims. verdict is "depth" only when
+# 0.03 ≤ subject ≤ 0.80 AND coverage ≤ 0.40. Anything else — an abstract
+# silk with no subject, a forest that is ALL foreground — is "flat": the
+# surfaces draw the clock normally, on top, exactly as before this
+# feature. The cutout is still cached either way, so the verdict is
+# re-read, never re-computed, when the wallpaper comes back.
+#
+# Exit codes: 0 = JSON printed (verdict may still be "flat");
+# 2 = bad arguments; 3 = runtime deps missing; 4 = model missing;
+# 5 = wallpaper unreadable / inference failed. Every failure is a JSON
+# line with ok:false — callers never parse stderr.
+# ─────────────────────────────────────────────────────────────────────────────
+
+import hashlib
+import json
+import os
+import sys
+import time
+import urllib.request
+
+MODEL_DIR_NAME = "depth-anything-v2-small"
+MODEL_BASE = "https://huggingface.co/onnx-community/depth-anything-v2-small-ONNX/resolve/main/onnx/"
+# (filename, sha256) — both files, pinned; a mismatch deletes the download.
+MODEL_FILES = [
+    ("model_quantized.onnx",
+     "ed7680047cd210143f9f9c4468d049c1f19f8a7a58631d52868831376fe152c9"),
+    ("model_quantized.onnx_data",
+     "1595c419ac7d75a356c6835890f2e64fd370a38444ddfcb741ca6b6b96e1a42a"),
+]
+MODEL_BYTES = 38576853  # 36.8 MiB total — stated in Settings before any download
+
+MAX_CUTOUT_W = 1600        # the lock surface never needs more than this
+COVERAGE_CAP = 0.40        # digits never more than ~40% covered
+SUBJECT_MIN, SUBJECT_MAX = 0.03, 0.80
+MIRROR_DIR = "/var/tmp/veltrix"   # greeter-readable copies (region.json pattern)
+
+
+def emit(obj, code=0):
+    print(json.dumps(obj))
+    return code
+
+
+def cache_dir():
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return os.path.join(base, "veltrix", "depth")
+
+
+def model_dirs():
+    env = os.environ.get("VELTRIX_DEPTH_MODEL_DIR")
+    data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return [p for p in (
+        env,
+        os.path.join(data, "veltrix", "models", MODEL_DIR_NAME),
+        os.path.join("/usr/share/veltrix/models", MODEL_DIR_NAME),
+    ) if p]
+
+
+def find_model():
+    for d in model_dirs():
+        graph = os.path.join(d, MODEL_FILES[0][0])
+        if all(os.path.isfile(os.path.join(d, name)) for name, _ in MODEL_FILES):
+            return graph
+    return None
+
+
+def try_venv():
+    """Re-exec under the per-user venv when system python lacks the deps
+    (same contract as veltrix-hijri-date). Guarded against loops."""
+    if os.environ.get("VELTRIX_DEPTH_VENV") == "1":
+        return False
+    venv = os.environ.get("VELTRIX_DEPTH_VENV_PYTHON") or os.path.expanduser("~/.local/share/veltrix/venv/bin/python3")
+    # NB: no realpath comparison — a venv python IS a symlink to the system
+    # python; what differs is sys.prefix/site-packages. The env guard above
+    # is the loop protection.
+    if os.path.isfile(venv) and os.path.abspath(venv) != os.path.abspath(sys.executable):
+        os.environ["VELTRIX_DEPTH_VENV"] = "1"
+        os.execv(venv, [venv, os.path.abspath(__file__)] + sys.argv[1:])
+    return False
+
+
+def load_runtime():
+    try:
+        import numpy  # noqa: F401
+        import onnxruntime  # noqa: F401
+        from PIL import Image  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def file_hash(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def mirror(cutout_png, wallpaper_img):
+    """World-readable copies for the greeter user, who cannot read the
+    session user's home/cache. Best-effort: the lock screen (same user)
+    works without them; only the greeter's depth layer needs them."""
+    try:
+        os.makedirs(MIRROR_DIR, exist_ok=True)
+        with open(cutout_png, "rb") as src:
+            data = src.read()
+        tmp = os.path.join(MIRROR_DIR, ".lock-depth-foreground.tmp")
+        with open(tmp, "wb") as dst:
+            dst.write(data)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, os.path.join(MIRROR_DIR, "lock-depth-foreground.png"))
+        # The greeter paints the wallpaper itself when depth is on (awww's
+        # generic login image has no matching foreground), so it needs the
+        # image too — resized, never the multi-MB original.
+        bg = wallpaper_img.convert("RGB")
+        if bg.width > MAX_CUTOUT_W:
+            bg = bg.resize((MAX_CUTOUT_W, round(bg.height * MAX_CUTOUT_W / bg.width)))
+        tmp = os.path.join(MIRROR_DIR, ".lock-depth-wallpaper.tmp")
+        bg.save(tmp, "JPEG", quality=88)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, os.path.join(MIRROR_DIR, "lock-depth-wallpaper.jpg"))
+        return True
+    except OSError:
+        return False
+
+
+def segment(wallpaper, force=False):
+    started = time.monotonic()
+    if not os.path.isfile(wallpaper):
+        return emit({"ok": False, "error": "wallpaper-not-found", "wallpaper": wallpaper}, 5)
+    digest = file_hash(wallpaper)
+    cdir = cache_dir()
+    cutout = os.path.join(cdir, digest + ".png")
+    meta_path = os.path.join(cdir, digest + ".json")
+    if not force and os.path.isfile(cutout) and os.path.isfile(meta_path):
+        try:
+            with open(meta_path) as f:
+                meta = json.load(f)
+            meta.update({"ok": True, "cached": True, "cutout": cutout,
+                         "hash": digest, "wallpaper": wallpaper,
+                         "seconds": round(time.monotonic() - started, 3)})
+            # Refresh the greeter mirror even on a hit: /var/tmp does not
+            # survive a reboot, and the wallpaper being re-set is exactly
+            # when the greeter needs its copy back.
+            if meta.get("verdict") == "depth":
+                try:
+                    from PIL import Image
+                    mirror(cutout, Image.open(wallpaper))
+                except Exception:
+                    pass
+            return emit(meta)
+        except (OSError, ValueError):
+            pass  # corrupt cache entry: recompute below
+
+    model = find_model()
+    if not model:
+        return emit({"ok": False, "error": "model-missing", "wallpaper": wallpaper,
+                     "modelBytes": MODEL_BYTES}, 4)
+    if not load_runtime():
+        if try_venv():
+            return 0  # unreachable; exec replaced us
+        return emit({"ok": False, "error": "runtime-missing", "wallpaper": wallpaper,
+                     "needs": ["python-onnxruntime-cpu", "python-pillow", "python-numpy"]}, 3)
+
+    import numpy as np
+    import onnxruntime as ort
+    from PIL import Image, ImageFilter
+
+    try:
+        img = Image.open(wallpaper).convert("RGB")
+    except Exception:
+        return emit({"ok": False, "error": "wallpaper-unreadable", "wallpaper": wallpaper}, 5)
+    orig_w, orig_h = img.size
+
+    # Depth Anything preprocessing: 518×518, ImageNet mean/std. Output is
+    # inverse depth (near = large). The foreground is the NEAR PLANE:
+    # alpha ramps in between the 34th and 58th percentile of the frame's
+    # own depth range (2–98 pct clipped, so one hot pixel cannot flatten
+    # the scene). On the bundled wallpapers that plane is the peaks /
+    # treeline / silk ribbons; the sky and far ridges stay behind the
+    # clock. Feathered ~1.5px at render size so the edge sits in the
+    # photo instead of on it.
+    small = img.resize((518, 518), Image.LANCZOS)
+    arr = np.asarray(small, dtype=np.float32) / 255.0
+    arr = (arr - np.array([0.485, 0.456, 0.406], dtype=np.float32)) \
+        / np.array([0.229, 0.224, 0.225], dtype=np.float32)
+    tensor = arr.transpose(2, 0, 1)[None, :, :, :].astype(np.float32)
+
+    try:
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, min(4, (os.cpu_count() or 2) // 2))
+        session = ort.InferenceSession(model, opts, providers=["CPUExecutionProvider"])
+        depth = session.run(None, {session.get_inputs()[0].name: tensor})[0][0]
+    except Exception as e:
+        return emit({"ok": False, "error": "inference-failed", "detail": str(e)[:200],
+                     "wallpaper": wallpaper}, 5)
+
+    lo, hi = np.percentile(depth, 2), np.percentile(depth, 98)
+    dn = (depth - lo) / (hi - lo) if hi > lo else np.zeros_like(depth)
+    alpha = np.clip((dn - 0.34) / 0.24, 0.0, 1.0)
+    alpha_img = Image.fromarray((alpha * 255).astype(np.uint8), "L")
+
+    out_w = min(orig_w, MAX_CUTOUT_W)
+    out_h = round(orig_h * out_w / orig_w)
+    alpha_img = alpha_img.resize((out_w, out_h), Image.LANCZOS)
+    alpha_img = alpha_img.filter(ImageFilter.GaussianBlur(radius=max(1.0, out_w / 1280.0)))
+
+    a = np.asarray(alpha_img, dtype=np.float32) / 255.0
+    subject = float((a > 0.5).mean())
+    band = a[round(out_h * 0.06):round(out_h * 0.44), round(out_w * 0.12):round(out_w * 0.88)]
+    coverage = float(band.mean()) if band.size else 0.0
+    verdict = "depth" if (SUBJECT_MIN <= subject <= SUBJECT_MAX
+                          and coverage <= COVERAGE_CAP) else "flat"
+
+    cut = img.resize((out_w, out_h), Image.LANCZOS).convert("RGBA")
+    cut.putalpha(alpha_img)
+    os.makedirs(cdir, exist_ok=True)
+    tmp = cutout + ".tmp"
+    cut.save(tmp, "PNG", compress_level=1)
+    os.replace(tmp, cutout)
+
+    meta = {"verdict": verdict, "coverage": round(coverage, 4),
+            "subject": round(subject, 4), "model": "depth-anything-v2-small-q",
+            "width": out_w, "height": out_h}
+    with open(meta_path, "w") as f:
+        json.dump(meta, f)
+    mirrored = mirror(cutout, img) if verdict == "depth" else False
+
+    return emit({**meta, "ok": True, "cached": False, "cutout": cutout,
+                 "hash": digest, "wallpaper": wallpaper, "mirrored": mirrored,
+                 "seconds": round(time.monotonic() - started, 3)})
+
+
+def download_model():
+    dest_dir = model_dirs()[0]
+    graph = os.path.join(dest_dir, MODEL_FILES[0][0])
+    if all(os.path.isfile(os.path.join(dest_dir, n)) and
+           file_hash(os.path.join(dest_dir, n)) == sha for n, sha in MODEL_FILES):
+        return emit({"ok": True, "cached": True, "modelPath": graph, "bytes": MODEL_BYTES})
+    os.makedirs(dest_dir, exist_ok=True)
+    for name, sha in MODEL_FILES:
+        dest = os.path.join(dest_dir, name)
+        if os.path.isfile(dest) and file_hash(dest) == sha:
+            continue
+        tmp = dest + ".tmp"
+        try:
+            req = urllib.request.Request(MODEL_BASE + name,
+                                         headers={"User-Agent": "veltrix-depth-mask"})
+            with urllib.request.urlopen(req, timeout=300) as r, open(tmp, "wb") as f:
+                while True:
+                    chunk = r.read(1 << 16)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+        except Exception as e:
+            return emit({"ok": False, "error": "download-failed", "detail": str(e)[:200]}, 5)
+        if file_hash(tmp) != sha:
+            os.unlink(tmp)
+            return emit({"ok": False, "error": "checksum-mismatch", "file": name}, 5)
+        os.replace(tmp, dest)
+    return emit({"ok": True, "cached": False, "modelPath": graph, "bytes": MODEL_BYTES})
+
+
+def edges(wallpaper, preview=False):
+    """Local contrast masks for saturated backdrops, silhouettes and ridgelines."""
+    import tempfile
+    from PIL import Image, ImageFilter, ImageOps
+    import numpy as np
+    start = time.monotonic()
+    digest = file_hash(wallpaper)
+    folder = cache_dir()
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, digest + "-edges.png")
+    with Image.open(wallpaper) as src:
+        img = ImageOps.exif_transpose(src).convert("RGB")
+    img.thumbnail((MAX_CUTOUT_W, 1800), Image.Resampling.LANCZOS)
+    w, h = img.size
+    if min(w,h) < 32:
+        return emit({"ok":False,"error":"image-too-small"}, 2)
+    rgb = np.asarray(img, dtype=np.float32)
+    lum = np.asarray(img.convert("L"), dtype=np.float32)
+    # A saturated studio background can be removed by hue even when shaded.
+    corners = np.concatenate([rgb[:h//4,:w//6],rgb[:h//4,-w//6:]],axis=1)
+    key = np.median(corners,axis=(0,1))
+    chroma = key - key.mean()
+    strength = np.linalg.norm(chroma)
+    mode = "ridge"
+    if strength > 34 and strength > key.mean()*0.72:
+        mode = "color"
+        # Compare each pixel against the corner backdrop colour using both
+        # chroma angle/magnitude and luminance difference so similarly-warm
+        # highlights (e.g. gold/orange on red) stay in the foreground.
+        direction = chroma / strength
+        diff = rgb - rgb.mean(axis=2,keepdims=True)
+        projection = diff @ direction
+        perp = np.linalg.norm(diff - projection[:,:,None]*direction,axis=2)
+        key_lum = float(key.mean())
+        lum_ratio = lum / max(key_lum, 1.0)
+        # Allow natural vignette/shading on the studio backdrop (darker edges
+        # and gentle brighter glow) while rejecting large hue or brightness shifts.
+        # A pixel is backdrop-like only when it actually carries the backdrop's
+        # hue (positive projection onto `direction`), not neutral black/grey/white.
+        # Gold/orange highlights differ in `perp` (perpendicular chroma) and brightness.
+        has_hue = np.clip((projection - strength * 0.25) / max(10.0, strength * 0.20), 0.0, 1.0)
+        hue_match = 1.0 - np.clip(perp / max(14.0, strength * 0.26), 0.0, 1.0)
+        bright_excess = np.maximum(0.0, lum - key_lum * 1.95)
+        not_too_bright = 1.0 - np.clip(bright_excess / max(20.0, key_lum * 0.6), 0.0, 1.0)
+        bg_score = has_hue * hue_match * not_too_bright
+        # Only remove background regions connected to the left/top/right borders,
+        # so highlights or reflections inside the subject are never punched out.
+        bg_seed = bg_score > 0.35
+        sh, sw = max(32, h // 4), max(32, w // 4)
+        small_bg = np.asarray(
+            Image.fromarray((bg_seed * 255).astype(np.uint8), "L").resize((sw, sh), Image.Resampling.NEAREST)
+        ) > 127
+        vis = np.zeros((sh, sw), dtype=bool)
+        vis[0, :] = small_bg[0, :]
+        vis[:, 0] |= small_bg[:, 0]
+        vis[:, -1] |= small_bg[:, -1]
+        for _ in range(max(sh, sw)):
+            grown = vis.copy()
+            grown[1:, :] |= vis[:-1, :]
+            grown[:-1, :] |= vis[1:, :]
+            grown[:, 1:] |= vis[:, :-1]
+            grown[:, :-1] |= vis[:, 1:]
+            grown &= small_bg
+            if np.array_equal(grown, vis):
+                break
+            vis = grown
+        # Upsample the border-connected background region for a clean solid subject.
+        connected = np.asarray(
+            Image.fromarray((vis * 255).astype(np.uint8), "L").resize((w, h), Image.Resampling.BILINEAR)
+        ).astype(np.float32) / 255.0
+        alpha = np.clip(1.0 - connected, 0.0, 1.0)
+        # Fill interior gaps in a solid subject without filling open sky.
+        from PIL import ImageDraw, ImageOps
+        solid = Image.fromarray(((alpha > .55)*255).astype("uint8"))
+        closed = solid.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.MinFilter(7))
+        padded = ImageOps.expand(closed, 1, fill=0)
+        ImageDraw.floodfill(padded, (0,0), 128)
+        inside = np.asarray(padded)[1:-1,1:-1] != 128
+        alpha = np.maximum(alpha, inside)
+    elif np.percentile(lum,75)<70 and np.percentile(lum,10)<22:
+        mode = "silhouette"
+        dark = np.percentile(lum,15)
+        threshold = dark + (np.percentile(lum,70)-dark)*.32
+        alpha = np.clip((threshold-lum)/max(3,threshold*.3),0,1)
+    else:
+        # Trace a continuous high-contrast skyline. Penalize vertical jumps
+        # so isolated texture and lettering don't displace the whole ridge.
+        small = img.convert("L")
+        small.thumbnail((600,500))
+        a = np.asarray(small,dtype=np.float32)
+        H,W = a.shape
+        edge = np.roll(a,2,axis=0)-np.roll(a,-2,axis=0)
+        edge[:max(3,H//7)] = -500
+        edge[-max(3,H//5):] = -500
+        cost = edge[:,0]
+        links = np.zeros((W,H),dtype=np.int8)
+        for x in range(1,W):
+            pad = np.pad(cost,4,constant_values=-1e7)
+            choices = np.stack([pad[i:i+H]-abs(i-4)*6 for i in range(9)])
+            links[x] = choices.argmax(axis=0)-4
+            cost = choices.max(axis=0)+edge[:,x]
+        line = np.empty(W,dtype=int)
+        line[-1] = cost.argmax()
+        for x in range(W-1,0,-1):
+            line[x-1] = line[x]+links[x,line[x]]
+        ridge = np.interp(np.arange(w),np.arange(W)*w/W,line*h/H)
+        alpha = (np.arange(h)[:,None]>=ridge).astype(float)
+        if np.median(edge[line,np.arange(W)])<14:
+            alpha.fill(0)
+    coverage = float(alpha[int(.06*h):int(.44*h),int(.12*w):int(.88*w)].mean())
+    subject = float(alpha.mean())
+    valid = SUBJECT_MIN <= subject <= SUBJECT_MAX and coverage <= COVERAGE_CAP
+    mask = Image.fromarray((alpha*255).astype("uint8")).filter(ImageFilter.GaussianBlur(.65))
+    cut = img.copy()
+    cut.putalpha(mask)
+    with tempfile.NamedTemporaryFile(dir=folder,delete=False) as out:
+        cut.save(out,"PNG",compress_level=2)
+    os.replace(out.name,path)
+    if valid and not preview:
+        mirror(path,img)
+    return emit(dict(ok=True,verdict="depth" if valid else "flat",coverage=round(coverage,4),
+                     subject=round(subject,4),method=mode,cutout=path,wallpaper=wallpaper,
+                     seconds=round(time.monotonic()-start,3)))
+
+
+def main(argv):
+    if len(argv) < 2:
+        return emit({"ok": False, "error": "usage: segment <wallpaper> [--force] | status | download-model"}, 2)
+    cmd = argv[1]
+    if cmd == "edges" and len(argv) >= 3:
+        try:
+            return edges(argv[2], "--preview" in argv[3:])
+        except (OSError, ValueError, ImportError) as exc:
+            return emit({"ok": False, "error": str(exc)[:160]}, 3)
+    if cmd == "status":
+        if not load_runtime():
+            try_venv()  # re-execs when a venv python exists; else falls through
+        model = find_model()
+        return emit({"ok": True, "model": bool(model), "modelPath": model,
+                     "modelBytes": MODEL_BYTES, "runtime": load_runtime()})
+    if cmd == "download-model":
+        return download_model()
+    if cmd == "segment" and len(argv) >= 3:
+        return segment(argv[2], force="--force" in argv[3:])
+    if cmd == "precompute" and len(argv) >= 3:
+        # Bundled-wallpaper masks: run once after the model download
+        # (the package build has no model and no network, so this cannot
+        # happen at build time). Each image lands in the same content-hash
+        # cache the wallpaper-set path reads.
+        import glob
+        results = []
+        for path in sorted(glob.glob(os.path.join(argv[2], "*.jpg")) +
+                           glob.glob(os.path.join(argv[2], "*.png"))):
+            if "wallpaper-greeter" in path:
+                continue
+            # segment() prints; capture by re-running its logic inline is
+            # overkill — collect via a subprocess of ourselves is worse.
+            # Print each JSON line as it lands, then a summary line.
+            segment(path)
+            results.append(path)
+        return emit({"ok": True, "precomputed": len(results)})
+    return emit({"ok": False, "error": "bad-arguments"}, 2)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

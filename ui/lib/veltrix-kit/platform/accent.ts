@@ -28,7 +28,7 @@ export const ACCENT_HEX = {
   // is still cyan, and neither is ever the default or a fallback for a
   // missing value.
   cyan:   "#00E5FF",
-  blue:   "#0088FF",
+  blue:   "#0A84FF",  // macOS system blue, the factory default (2026-12-28)
   teal:   "#2190A4",
   green:  "#79B757",
   yellow: "#F3BA4B",

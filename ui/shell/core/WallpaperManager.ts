@@ -6,12 +6,21 @@ import Gdk from "gi://Gdk?version=4.0"
 import GdkPixbuf from "gi://GdkPixbuf"
 import { execAsync } from "../../lib/process"
 import { writeFile } from "../../lib/veltrix-kit/platform/file"
-import { readWallpaperConfig, resolveWallpaper, getBundledWallpapers, nextRotationPath } from "../../lib/wallpaper"
+import { readWallpaperConfig, resolveWallpaper, getBundledWallpapers, nextRotationPath, isAnimatedWallpaper } from "../../lib/wallpaper"
+import { AnimatedCaps, DEFAULT_CAPS, normaliseCaps } from "../../lib/animated-wallpaper"
+import AnimatedWallpaper from "./AnimatedWallpaper"
+import {
+    WALLPAPER_FIT_MODES, awwwResizeArg, cropGravity, needsFittedComposite,
+    normalizeFitMode, normalizeFocal, wallpaperGeometry, WALLPAPER_FILL_COLOR,
+    type WallpaperFitMode, type WallpaperFocal,
+} from "../../lib/wallpaper-scaling"
 import { t } from "./i18n"
 import { fireHook } from "./Hooks"
+import { readLockDepthConfig, ensureDepthCutout } from "../../lib/lock-depth"
 
 const CONFIG_PATH = `${GLib.get_user_config_dir()}/veltrix/wallpaper`
 const THUMB_CACHE_DIR = `${GLib.get_user_cache_dir()}/veltrix/wallpaper-thumbs`
+const FITTED_CACHE_DIR = `${GLib.get_user_cache_dir()}/veltrix/wallpaper-fitted`
 const MAX_THUMB_CACHE_ENTRIES = 120
 const MAX_MEM_CACHE_ENTRIES = 24
 
@@ -91,6 +100,21 @@ export const ROTATION_LABELS: Record<RotationType, string> = {
 
 export const ROTATIONS = Object.keys(ROTATION_LABELS) as readonly RotationType[]
 
+/** Scaling mode: how an image of one aspect meets a monitor of another.
+ *  Fill (cover + focal crop, aspect preserved) is the default; Stretch is
+ *  the only mode that distorts, and only when chosen explicitly. Geometry
+ *  lives in ui/lib/wallpaper-scaling.ts, shared with the Settings preview,
+ *  the lockscreen and the moving surface so all frame identically. */
+export type { WallpaperFitMode }
+export const FIT_LABELS: Record<WallpaperFitMode, string> = {
+    fill: t("wallpaper.fit.fill"),
+    fit: t("wallpaper.fit.fit"),
+    stretch: t("wallpaper.fit.stretch"),
+    centre: t("wallpaper.fit.centre"),
+    tile: t("wallpaper.fit.tile"),
+}
+export const FITS = WALLPAPER_FIT_MODES
+
 class WallpaperManager extends GObject.Object {
     static {
         GObject.registerClass({
@@ -108,6 +132,13 @@ class WallpaperManager extends GObject.Object {
     private _rotation: RotationType = "off"
     private _rotationIndex = -1
     private _rotationTimer = 0
+    private _fit: WallpaperFitMode = "fill"
+    private _focal: WallpaperFocal = { x: 0.5, y: 0.5 }
+    private _fitByPath: Record<string, { fit?: string; focal?: Partial<WallpaperFocal> }> = {}
+    private _selection = 0
+    private _animated = false
+    private _staticFrame = ""
+    private _caps: AnimatedCaps = { ...DEFAULT_CAPS }
     private _preview: any = null
     private _previewPath = ""
     private _previewLoading = false
@@ -131,11 +162,72 @@ class WallpaperManager extends GObject.Object {
             } catch (e) { console.warn("[WallpaperManager]", String(e)) }
         }
         this.pruneThumbnailCache()
+        // Animated wallpaper survives restart: awww restores only the static
+        // underlay, so the shell re-prepares (cache hits make this cheap)
+        // and restarts the moving surface. Settings never plays it.
+        // Scaling the boot path cannot express exactly (tile grid, blurred
+        // Fit backdrop, off-centre focal crop) is applied by hyprland.lua as
+        // the nearest awww-native mode; re-assert the exact fitted composite
+        // once the shell is up. Animated wallpapers are exempt: their still
+        // underlay takes the native mode and the moving surface frames the
+        // video itself (AnimatedWallpaper.tsx).
+        if (!isSettingsProcess && !this._animated && this._current
+            && GLib.file_test(this._current, GLib.FileTest.EXISTS)
+            && (needsFittedComposite(this.fit, this.focal) || this._fitByPath[this._current])) {
+            GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                void this._applyWallpaper(this._current, "none" as TransitionType)
+                    .catch(e => console.warn("[WallpaperManager] fitted re-apply failed:", e))
+                return GLib.SOURCE_REMOVE
+            })
+        }
+        if (!isSettingsProcess && this._animated && this._current
+            && GLib.file_test(this._current, GLib.FileTest.EXISTS)) {
+            void this._startAnimated(this._current).catch(e =>
+                console.error("[WallpaperManager] animated restore failed:", e))
+        }
+    }
+
+    /** Prepare + start the moving surface for `path`; returns the still. */
+    private async _startAnimated(path: string): Promise<string> {
+        const prepared = await AnimatedWallpaper.prepare(path, this._caps)
+        if (this._current !== path || !this._animated) return ""
+        this._staticFrame = prepared.staticFrame ?? ""
+        AnimatedWallpaper.start(prepared)
+        return this._staticFrame
+    }
+
+    /** Moving-wallpaper caps (Settings → Appearance). Re-prepares live. */
+    async setCaps(caps: Partial<AnimatedCaps>) {
+        if (isSettingsProcess) {
+            const next = normaliseCaps({ ...this._caps, ...caps })
+            await settingsShellRequest(["settingsWallpaper", "caps", String(next.fps), String(next.maxHeight)])
+            this._loadSaved(); this.emit("changed"); return
+        }
+        this._caps = normaliseCaps({ ...this._caps, ...caps })
+        this._save()
+        if (this._animated && this._current) await this._startAnimated(this._current)
+        this.emit("changed")
     }
 
     get current() { return this._current }
+    /** True when the current wallpaper moves (MP4/WebM/GIF). */
+    get animated() { return this._animated }
+    /** Extracted still of an animated wallpaper ("" for static ones). */
+    get staticFrame() { return this._staticFrame }
+    get caps(): AnimatedCaps { return { ...this._caps } }
     get transition() { return this._transition }
     get rotation() { return this._rotation }
+    /** Scaling for the CURRENT wallpaper (its override, else the global). */
+    get fit() { return this.scalingFor(this._current).fit }
+    get focal() { return this.scalingFor(this._current).focal }
+
+    scalingFor(path: string): { fit: WallpaperFitMode; focal: WallpaperFocal } {
+        const own = path ? this._fitByPath[path] : undefined
+        return {
+            fit: normalizeFitMode(own?.fit ?? this._fit),
+            focal: normalizeFocal(own?.focal ?? this._focal),
+        }
+    }
 
     private _getMemCache(key: string): Gdk.Texture | null {
         const tex = this._memThumbCache.get(key)
@@ -200,6 +292,11 @@ class WallpaperManager extends GObject.Object {
             if (uri) {
                 if (this._bgSettings.get_string("picture-uri") !== uri) this._bgSettings.set_string("picture-uri", uri)
                 if (this._bgSettings.get_string("picture-uri-dark") !== uri) this._bgSettings.set_string("picture-uri-dark", uri)
+                // GNOME's vocabulary for the same framing (zoom=fill,
+                // scaled=fit), so a GNOME app reading gsettings frames it
+                // the way we do instead of taking its own default.
+                const opt = { fill: "zoom", fit: "scaled", stretch: "stretched", centre: "centered", tile: "wallpaper" }[this.fit]
+                if (this._bgSettings.get_string("picture-options") !== opt) this._bgSettings.set_string("picture-options", opt)
             }
         } catch (e) {
             console.warn("[WallpaperManager] Failed to sync wallpaper to gsettings:", e)
@@ -217,6 +314,12 @@ class WallpaperManager extends GObject.Object {
         this._rotation = (ROTATIONS as readonly string[]).includes(data.rotation ?? "")
             ? (data.rotation as RotationType) : "off"
         this._rotationIndex = Number.isFinite(data.rotationIndex) ? (data.rotationIndex as number) : -1
+        this._fit = normalizeFitMode(data.fit)
+        this._focal = normalizeFocal(data.focal)
+        this._fitByPath = (data.fitByPath && typeof data.fitByPath === "object") ? data.fitByPath : {}
+        this._animated = !!data.animated || isAnimatedWallpaper(this._current)
+        this._staticFrame = data.staticFrame ?? ""
+        this._caps = normaliseCaps({ fps: data.animatedFps, maxHeight: data.animatedMaxHeight })
     }
 
     private _save() {
@@ -228,7 +331,8 @@ class WallpaperManager extends GObject.Object {
         // `rotation`/`rotationIndex` join the same merge, after `transition`,
         // so `path` stays serialized first (hyprland.lua pattern-matches it).
         const existing = readWallpaperConfig()
-        writeFile(CONFIG_PATH, JSON.stringify({ ...existing, path: this._current, transition: this._transition, rotation: this._rotation, rotationIndex: this._rotationIndex }))
+        // `path` stays first (hyprland.lua); animated/staticFrame/caps follow.
+        writeFile(CONFIG_PATH, JSON.stringify({ ...existing, path: this._current, transition: this._transition, rotation: this._rotation, rotationIndex: this._rotationIndex, animated: this._animated, staticFrame: this._staticFrame, animatedFps: this._caps.fps, animatedMaxHeight: this._caps.maxHeight, fit: this._fit, focal: this._focal, fitByPath: this._fitByPath }))
     }
 
     // ── Rotation ────────────────────────────────────────────────────────────
@@ -289,24 +393,61 @@ class WallpaperManager extends GObject.Object {
             console.error(`[WallpaperManager] File not found: ${path}`)
             return
         }
-        const previous = { path: this._current, transition: this._transition }
+        const selection = ++this._selection
+        const previous = { path: this._current, transition: this._transition, frame: this._staticFrame, media: AnimatedWallpaper.prepared }
         const t = transition ?? this._transition
+        const animated = isAnimatedWallpaper(path)
+        // Preserve the current wallpaper during conversion, including on bad files.
+        const media = animated ? await AnimatedWallpaper.prepare(path, this._caps) : null
+        if (selection !== this._selection) return
+        if (media && !media.staticFrame) {
+            const message = "Unable to read a frame from this video. Choose another MP4, WebM, GIF or MOV."
+            if (strict) throw Error(message)
+            console.warn("[WallpaperManager]", message)
+            return
+        }
         this._current = path
         this._transition = t
+        this._animated = animated
+        this._staticFrame = media?.staticFrame ?? ""
+        if (!animated) AnimatedWallpaper.stop()
         this._save()
-        this._syncToGsettings(path)
         try {
-            await execAsync(["awww", "img", path, "--transition-type", t])
+            // Animated: extract the still + capped copy first, paint the
+            // still through awww as underlay/fallback, then the moving
+            // surface plays over it. gsettings (portal/other apps) gets the
+            // still — never a video path. Static: the old path, unchanged.
+            const paintPath = media?.staticFrame ?? path
+            if (media) AnimatedWallpaper.start(media)
+            this._syncToGsettings(paintPath)
+            await this._applyWallpaper(paintPath, t, path)
+            if (selection !== this._selection) return
             this.emit("changed")
             fireHook("wallpaper-changed", path)
             // The surfaces that paint the wallpaper are closed right now — reheat
             // here rather than making each of them re-check on open.
             this.warmPreview()
+            // Lock-screen depth effect: segment the new wallpaper ONCE,
+            // here at set time — never at lock/login. Cache-hit when the
+            // image was seen before; a flat verdict (or no model yet)
+            // leaves the clock on top. Animated wallpapers segment their
+            // extracted still. Fire-and-forget: the wallpaper is already
+            // painted, and depth must never delay or fail a set.
+            if (readLockDepthConfig("user").enabled) {
+                const depthSource = animated && this._staticFrame ? this._staticFrame : path
+                void ensureDepthCutout(depthSource, path).catch(() => { /* flat */ })
+            }
             console.log(`[WallpaperManager] Set: ${path} (${t})`)
         } catch (e) {
+            if (selection !== this._selection) return
             if (strict) {
                 this._current = previous.path; this._transition = previous.transition
-                this._save(); if (previous.path) this._syncToGsettings(previous.path)
+                this._animated = isAnimatedWallpaper(previous.path)
+                this._staticFrame = previous.frame
+                if (this._animated && previous.media) AnimatedWallpaper.start(previous.media)
+                else AnimatedWallpaper.stop()
+                this._save()
+                if (previous.path) this._syncToGsettings(previous.frame || previous.path)
                 throw e
             }
             console.error("[WallpaperManager] awww error:", e)
@@ -319,6 +460,176 @@ class WallpaperManager extends GObject.Object {
     // because an awww transition under a fullscreen game froze halfway until the
     // game closed (2026-05).)
 
+
+    // ── Scaling ─────────────────────────────────────────────────────────────
+    // Mode + focal persist globally AND as a per-wallpaper override for the
+    // current image (scalingFor): framing one portrait photo as Fit must
+    // not reframe the next landscape, and returning to the photo restores
+    // its framing. Changing either re-applies live, no transition — the
+    // image is the same, only its framing moves.
+
+    async setFitMode(fit: WallpaperFitMode) {
+        if (isSettingsProcess) {
+            await settingsShellRequest(["settingsWallpaper", "fit", fit])
+            this._loadSaved(); this.emit("changed"); return
+        }
+        this._fit = normalizeFitMode(fit)
+        if (this._current) this._fitByPath[this._current] = { fit: this._fit, focal: this.focal }
+        this._save()
+        await this._reapplyCurrent()
+        this.emit("changed")
+    }
+
+    async setFocal(focal: WallpaperFocal) {
+        if (isSettingsProcess) {
+            const f = normalizeFocal(focal)
+            await settingsShellRequest(["settingsWallpaper", "focal", String(f.x), String(f.y)])
+            this._loadSaved(); this.emit("changed"); return
+        }
+        this._focal = normalizeFocal(focal)
+        if (this._current) this._fitByPath[this._current] = { fit: this.fit, focal: this._focal }
+        this._save()
+        await this._reapplyCurrent()
+        this.emit("changed")
+    }
+
+    private async _reapplyCurrent() {
+        if (!this._current || !GLib.file_test(this._current, GLib.FileTest.EXISTS)) return
+        const paintPath = this._animated
+            ? (this._staticFrame || resolveWallpaper("shell") || this._current)
+            : this._current
+        this._syncToGsettings(paintPath)
+        try { await this._applyWallpaper(paintPath, "none" as TransitionType, this._current) }
+        catch (e) { console.error("[WallpaperManager] scaling re-apply failed:", e) }
+    }
+
+    /** Outputs awww is painting, with sizes: [{name, w, h}]. Empty when the
+     *  daemon is unreachable — callers fall back to one all-outputs call,
+     *  which awww itself crops per output. */
+    private async _queryOutputs(): Promise<{ name: string; w: number; h: number }[]> {
+        try {
+            const out = await execAsync(["awww", "query"])
+            const outputs: { name: string; w: number; h: number }[] = []
+            for (const line of out.split("\n")) {
+                // ": DP-1: 2560x1440, scale: 1, currently displaying: …"
+                const m = line.match(/:\s*([^:\s]+):\s*(\d+)x(\d+)/)
+                if (m) outputs.push({ name: m[1], w: Number(m[2]), h: Number(m[3]) })
+            }
+            return outputs
+        } catch { return [] }
+    }
+
+    /**
+     * Paint `paintPath` on every output under the scaling chosen for
+     * `sourcePath` (the same file, except an animated wallpaper paints its
+     * extracted still). Explicit `--resize` always: relying on awww's
+     * default is how the framing was nobody's decision. Modes awww cannot
+     * express exactly (tile, blurred Fit, off-centre focal) render a
+     * fitted composite PER OUTPUT — each monitor's own size and crop, so a
+     * 16:9 TV and a portrait second screen are both undistorted — and awww
+     * paints that 1:1. Any composite failure falls back to the nearest
+     * native mode rather than leaving the old wallpaper up.
+     */
+    private async _applyWallpaper(paintPath: string, t: TransitionType, sourcePath = paintPath) {
+        const { fit, focal } = this.scalingFor(sourcePath)
+        const native = ["awww", "img", paintPath,
+            "--resize", awwwResizeArg(fit),
+            "--crop-gravity", cropGravity(focal),
+            "--fill-color", WALLPAPER_FILL_COLOR,
+            "--transition-type", t]
+        if (this._animated || !needsFittedComposite(fit, focal)) {
+            await execAsync(native)
+            return
+        }
+        const outputs = await this._queryOutputs()
+        if (outputs.length === 0) { await execAsync(native); return }
+        for (const output of outputs) {
+            const fitted = await this._renderFitted(paintPath, output.w, output.h, fit, focal)
+            if (!fitted) { await execAsync(native); return }
+            await execAsync(["awww", "img", fitted,
+                "--outputs", output.name, "--resize", "no",
+                "--fill-color", WALLPAPER_FILL_COLOR,
+                "--transition-type", t])
+        }
+    }
+
+    /** Render (or reuse the cached) exact-output-size composite for a mode
+     *  awww cannot express. Cached by path+mtime+size+output+mode+focal,
+     *  the thumbnail cache's convention. Null on any decode failure. */
+    private async _renderFitted(
+        path: string, outW: number, outH: number,
+        fit: WallpaperFitMode, focal: WallpaperFocal,
+    ): Promise<string | null> {
+        try {
+            const info = Gio.File.new_for_path(path).query_info(
+                "time::modified,time::modified-usec,standard::size", Gio.FileQueryInfoFlags.NONE, null)
+            const key = [path, info.get_attribute_uint64("time::modified"),
+                info.get_attribute_uint32("time::modified-usec"), info.get_size(),
+                `${outW}x${outH}`, fit, focal.x.toFixed(3), focal.y.toFixed(3)].join(":")
+            const hash = GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, key, -1)
+            const dest = `${FITTED_CACHE_DIR}/${hash}.png`
+            if (GLib.file_test(dest, GLib.FileTest.EXISTS)) return dest
+
+            const src = await new Promise<any>((resolve, reject) => {
+                Gio.File.new_for_path(path).read_async(GLib.PRIORITY_DEFAULT, null, (file: any, res: any) => {
+                    let stream: any
+                    try { stream = file.read_finish(res) } catch (e) { reject(e); return }
+                    GdkPixbuf.Pixbuf.new_from_stream_async(stream, null, (_s: any, r: any) => {
+                        try { resolve(GdkPixbuf.Pixbuf.new_from_stream_finish(r)) }
+                        catch (e) { reject(e) }
+                    })
+                })
+            })
+            // A phone photo's EXIF orientation is part of its framing: bake
+            // it in, or the composite (and only the composite) is sideways.
+            const img = src.apply_embedded_orientation() ?? src
+            const iw = img.get_width(), ih = img.get_height()
+            const g = wallpaperGeometry(fit, iw, ih, outW, outH, focal)
+            const out = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, false, 8, outW, outH)
+            out.fill(0x09090bff)
+
+            if (g.backdrop === "blur") {
+                // Blurred backdrop: cover-scale from a ≤48px downscale.
+                const bs = Math.min(1, 48 / Math.max(iw, ih))
+                const small = bs >= 1 ? img : img.scale_simple(
+                    Math.max(1, Math.round(iw * bs)), Math.max(1, Math.round(ih * bs)),
+                    GdkPixbuf.InterpType.BILINEAR)
+                const bg = wallpaperGeometry("fill", iw, ih, outW, outH)
+                small.composite(out, 0, 0, outW, outH, bg.offsetX, bg.offsetY,
+                    bg.scaleX * iw / small.get_width(), bg.scaleY * ih / small.get_height(),
+                    GdkPixbuf.InterpType.BILINEAR, 255)
+                const dim = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, false, 8, 1, 1)
+                dim.fill(0x000000ff)
+                dim.composite(out, 0, 0, outW, outH, 0, 0, outW, outH,
+                    GdkPixbuf.InterpType.NEAREST, 90)
+            }
+            if (fit === "tile") {
+                for (let ty = 0; ty < g.tilesY; ty++)
+                    for (let tx = 0; tx < g.tilesX; tx++)
+                        img.composite(out,
+                            tx * iw, ty * ih,
+                            Math.min(iw, outW - tx * iw), Math.min(ih, outH - ty * ih),
+                            tx * iw, ty * ih, 1, 1, GdkPixbuf.InterpType.NEAREST, 255)
+            } else {
+                // One composite for fill/fit/centre: dest rect clipped to
+                // the output, offset = where the image origin lands, scale
+                // from the shared geometry (equal x/y — no distortion).
+                const dx = Math.max(0, Math.round(g.offsetX))
+                const dy = Math.max(0, Math.round(g.offsetY))
+                img.composite(out, dx, dy,
+                    Math.min(outW - dx, Math.ceil(g.drawW + g.offsetX) - dx),
+                    Math.min(outH - dy, Math.ceil(g.drawH + g.offsetY) - dy),
+                    g.offsetX, g.offsetY, g.scaleX, g.scaleY,
+                    GdkPixbuf.InterpType.BILINEAR, 255)
+            }
+            if (!GLib.file_test(FITTED_CACHE_DIR, GLib.FileTest.IS_DIR))
+                GLib.mkdir_with_parents(FITTED_CACHE_DIR, 0o755)
+            return out.savev(dest, "png", [], []) ? dest : null
+        } catch (e) {
+            console.warn(`[WallpaperManager] fitted composite failed for ${path}: ${e}`)
+            return null
+        }
+    }
 
     async setTransition(t: TransitionType) {
         if (isSettingsProcess) {
@@ -340,9 +651,11 @@ class WallpaperManager extends GObject.Object {
         this._transition = t
         this._save()
         if (!this._current || !GLib.file_test(this._current, GLib.FileTest.EXISTS)) return
+        const paintPath = this._animated ? (this._staticFrame || resolveWallpaper("shell")) : this._current
+        if (!paintPath) return
         try {
             await execAsync(["awww", "clear"])
-            await execAsync(["awww", "img", this._current, "--transition-type", t])
+            await this._applyWallpaper(paintPath, t, this._current)
             this.emit("changed")
         } catch (e) {
             if (strict) throw e
@@ -431,6 +744,19 @@ class WallpaperManager extends GObject.Object {
      *    write scaled PNG to disk cache, and cache in memory.
      */
     async getThumbnailTexture(srcPath: string, width: number, height: number): Promise<Gdk.Texture | null> {
+        // A moving wallpaper's thumbnail is its extracted still. In the
+        // Settings process the frame comes from the config the shell wrote;
+        // in the shell, prepare() extracts it on demand (cache-hit cheap).
+        if (isAnimatedWallpaper(srcPath)) {
+            let frame = srcPath === this._current ? this._staticFrame : ""
+            if (!frame || !GLib.file_test(frame, GLib.FileTest.EXISTS)) {
+                if (isSettingsProcess) return null
+                try { frame = (await AnimatedWallpaper.prepare(srcPath, this._caps)).staticFrame ?? "" }
+                catch { return null }
+            }
+            if (!frame) return null
+            srcPath = frame
+        }
         const cacheInfo = getCacheKeyAndPath(srcPath, width, height)
         if (!cacheInfo) return null
 

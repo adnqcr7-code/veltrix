@@ -1,5 +1,5 @@
 import Gtk from "gi://Gtk?version=4.0"
-import { BAR_ICON_SIZE, BAR_ITEM_PAD, AtomicWidget, ContentBudget, WidgetSize } from "../common/widget-kit"
+import { BAR_ICON_SIZE, BAR_ITEM_PAD, AtomicWidget, ContentBudget, WidgetSize, makeWidgetCard } from "../common/widget-kit"
 import { t } from "../core/i18n"
 import { uiIcon } from "../core/Icons"
 import { safeDisconnect } from "../core/signals"
@@ -77,27 +77,29 @@ function buildBarContent(): Gtk.Widget {
 }
 
 function buildContent(size: WidgetSize, _budget: ContentBudget): Gtk.Widget {
-    // The widget lives in the bar only (locations ["bar"]) — this is the
-    // catalog/Settings preview, the same icon + temperature as the bar.
-    const box = new Gtk.Box({ spacing: 6, halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER })
-    const image = new Gtk.Image({ pixel_size: BAR_ICON_SIZE, css_classes: ["nd-icon"] })
-    const temp = new Gtk.Label({ label: "", css_classes: ["bar-weather-temp"] })
-    box.append(image)
-    box.append(temp)
+    // CC / desktop card. Honest data only: with no live read it says
+    // "Weather unavailable" in words — never a placeholder temperature and
+    // never a blank tile.
+    const card = makeWidgetCard({
+        icon: uiIcon("nd-weather-cloudy"),
+        title: t("widget.weather.name"),
+        size,
+    })
     const sync = () => {
         const w = weatherService.weather
         if (w) {
-            const icon = iconFor(w)
-            if (image.gicon !== icon) image.gicon = icon
-            const next = tempText(w.tempC)
-            if (temp.label !== next) temp.label = next
+            card.hero.label = tempText(w.tempC)
+            card.sub.label = `${conditionName(w.condition)} · London, ON · Open-Meteo`
+        } else {
+            card.hero.label = t("widget.weather.unavailable")
+            card.sub.label = "Open-Meteo"
         }
     }
     sync()
     const id = weatherService.connect("changed", sync)
-    box.connect("unrealize", () => safeDisconnect(weatherService, id))
+    card.root.connect("unrealize", () => safeDisconnect(weatherService, id))
     weatherService.start()
-    return box
+    return card.root
 }
 
 function buildBarExpanded(_onClose: () => void): Gtk.Widget {
@@ -126,7 +128,8 @@ const weatherWidget: AtomicWidget = {
     barOrder: 85,
     name: t("widget.weather.name"),
     icon: uiIcon("nd-weather-cloudy"),
-    locations: ["bar"],
+    locations: ["bar", "cc", "desktop"],
+    defaultInCc: false,
     defaultInBar: true,
     // Presence, not hardware: show the pill only while there is weather to
     // show (contract.ts `barActive` alone — no choice to offer, the CC is
@@ -136,8 +139,8 @@ const weatherWidget: AtomicWidget = {
         const id = weatherService.connect("changed", cb)
         return () => safeDisconnect(weatherService, id)
     },
-    defaultSize: WidgetSize.SINGLE,
-    supportedSizes: [WidgetSize.SINGLE],
+    defaultSize: WidgetSize.WIDE,
+    supportedSizes: [WidgetSize.SINGLE, WidgetSize.WIDE, WidgetSize.SQUARE],
     buildContent,
     buildBarContent,
     barTooltipState: () => {

@@ -20,12 +20,14 @@ import inputYield from "../../core/InputYield"
 import widgetConfig from "../../core/WidgetConfig"
 import regionConfig from "../../core/RegionConfig"
 import hijriService from "../../core/HijriService"
-import { notifications } from "../../core/NotifService"
+import { SHELL_ROOT } from "../../core/Paths"
+import { notifications, watchNotified, watchResolved } from "../../core/NotifService"
 import registry, { widgetAvailable, watchWidgetAvailability } from "../../widgets/index"
 import Tray from "./Tray"
 import { SEARCH_KEY, defaultOrder, isBarHidden, knownTrayItems, moveBefore, parseBarKey, resolveOrder, savedBarOrder, setSavedBarOrder, trayKey, watchBarOrder, widgetKey } from "../../core/BarOrder"
 import { SystemMenuOverlay } from "./SystemMenu"
 import { AppTitle } from "./AppTitle"
+import { AppMenus } from "./AppMenus"
 import { statefulIcon } from "../../common/StatefulIcon"
 
 // Overlay panels mounted on the bar window (avoids separate layer-shell surfaces)
@@ -55,20 +57,33 @@ import { clearChildren, disposeWidget, subscriptionBag } from "../../common/disp
 function SystemMenuIcon(connector: string, subs: ReturnType<typeof subscriptionBag>): Gtk.Widget {
   // The same size and air as every other bar icon (it was 2px larger, with 1px less
   // air a side, until 2026-10-06: one icon size across the bar and the island).
-  const img = new Gtk.Image({ pixel_size: BAR_ICON_SIZE, css_classes: ["bar-distro-icon"], margin_start: BAR_ITEM_PAD, margin_end: BAR_ITEM_PAD })
+  // The V mark on a navy-glass chip (design3, 2026-12-28): design2's white
+  // chip read as a boxed app icon against the concept's bare V. Navy glass
+  // + blue rim/glow (_bar.scss) lets the navy half read by slit and rim;
+  // the mark itself is never recoloured. 18px tight-crop mark in a 26px
+  // chip, centred in the 36px strip; the chip's start margin keeps it
+  // clear of the Dell HDMI left overscan.
+  const img = new Gtk.Image({ pixel_size: 18, css_classes: ["bar-distro-icon"], halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER })
+  const chip = new Gtk.Box({ css_classes: ["bar-logo-chip"], halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER, margin_start: 6, margin_end: 2 })
+  chip.append(img)
 
   const applyIcon = () => {
     // Fall back to the built-in mark for unknown presets (e.g. a stale "arch"
     // from before the rebrand) or a custom path that no longer exists.
     const path = resolveLauncherIcon(barSettings.launcherIcon || DEFAULT_LAUNCHER_ICON)
       ?? LAUNCHER_ICON_PRESETS[DEFAULT_LAUNCHER_ICON]
-    img.gicon = Gio.FileIcon.new(Gio.File.new_for_path(path))
+    const builtin = path === LAUNCHER_ICON_PRESETS[DEFAULT_LAUNCHER_ICON]
+    if (builtin) chip.add_css_class("mono-mark")
+    else chip.remove_css_class("mono-mark")
+    img.pixel_size = builtin ? 24 : 18
+    img.gicon = Gio.FileIcon.new(Gio.File.new_for_path(builtin
+      ? `${SHELL_ROOT}/assets/veltrix/assets/veltrix-symbolic.svg` : path))
   }
 
   applyIcon()
   subs.add(onBarSettingsChanged(applyIcon))
 
-  const item = barItem({ child: img, ...barOpen(() => status.system_menu_open && status.isPanelMonitor(connector)), onClick: () => status.toggleSystemMenu() })
+  const item = barItem({ child: chip, ...barOpen(() => status.system_menu_open && status.isPanelMonitor(connector)), onClick: () => status.toggleSystemMenu() })
   barTooltip(item, () => t("bar.tooltip.system-menu"))
   return item
 }
@@ -157,8 +172,8 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // panel is a squircle like every other floating popup of the shell, so 6. See
   // rowInsetFor in tokens.ts.
   const expansionInner = new Gtk.Box({
-      margin_top: rowInsetFor(RADIUS.lg), margin_bottom: rowInsetFor(RADIUS.lg),
-      margin_start: rowInsetFor(RADIUS.lg), margin_end: rowInsetFor(RADIUS.lg),
+      margin_top: rowInsetFor(RADIUS.sm), margin_bottom: rowInsetFor(RADIUS.sm),
+      margin_start: rowInsetFor(RADIUS.sm), margin_end: rowInsetFor(RADIUS.sm),
   })
   // Pop animation (grow toward the anchor + fade) shared by every overlay —
   // the wrapper is the variable, so all the existing alignment/margin/region
@@ -173,7 +188,9 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // sitting right under it.
   const expansionCapsule = new ScaleRevealer(SquircleContainer({
       child: expansionInner, gloss: true, useShellOpacity: true,
-      borderColor: { r: 1, g: 1, b: 1, a: 0.2 }, radius: RADIUS.lg,
+      // 10px corner (RADIUS.sm): a macOS menu popover, not the shell's old
+      // 24px floating-popup squircle (macOS-copy pass, 2026-12-28).
+      borderColor: { r: 1, g: 1, b: 1, a: 0.2 }, radius: RADIUS.sm,
       css_classes: ["bar-expansion-panel"],
   }), { ...OVERLAY_POP, pivot: "top-center" })   // grows down from its bar item
   expansionCapsule.valign = Gtk.Align.START
@@ -514,7 +531,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
 
   cc.valign = Gtk.Align.START; cc.halign = Gtk.Align.END
   nc.valign = Gtk.Align.START; nc.halign = Gtk.Align.END
-  prism.valign = Gtk.Align.CENTER; prism.halign = Gtk.Align.CENTER
+  prism.valign = Gtk.Align.START; prism.halign = Gtk.Align.CENTER   // Spotlight sits in the upper third, not dead centre
   // Notification banners: phone-style, top-CENTER (Adnan, 2026-11-13) — they
   // slide down from the top edge like a phone's, show briefly, then slide
   // away. NOT top-right under the clock (the old spot), NOT persistent.
@@ -523,7 +540,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // `riseFrom` in the popups widget (paint-only, ends at identity — see
   // commandment 9). The Control Center keeps the full history, so a
   // dismissed banner loses nothing.
-  popups.valign = Gtk.Align.START; popups.halign = Gtk.Align.CENTER
+  popups.valign = Gtk.Align.START; popups.halign = Gtk.Align.END  // macOS: banners top-right (2026-12-28 copy-macOS order; was phone-style top-center)
   // (Island revealers set their own top-anchored/centered alignment — see
   // ActivityIsland's registerMode.)
   // The wrapper MUST be aligned (its root keeps top-left margins inside): an
@@ -537,7 +554,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // user-configurable) instead of hardcoded magic numbers.
 
   // Where a panel's glass starts below the bar: 12 under the strip's glass (which ends at BAR_H).
-  const PANEL_TOP = BAR_H + 12
+  const PANEL_TOP = BAR_H + 6   // menus hang 6 under the bar, macOS-style
   const SAFETY = 28
   const DOCK_VPAD = 20           // dock padding around its icons
 
@@ -553,7 +570,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // edge). The strip's glass now reaches the edge, so the inset is stated on
   // its own instead of following BAR_MARGIN (0 since the strip); a panel
   // flush with the screen edge would clip its shadow and read as stuck to it.
-  const SIDE_GAP = 4
+  const SIDE_GAP = 8   // TV-overscan-safe inset from the screen edge
 
   // The CC and the NC are panels with their own margin (ControlCenter.tsx, CC_PANEL_PAD):
   // the PANEL hangs 8 below the strip's glass, and its content lands where the margin puts
@@ -591,12 +608,12 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   syncPanelMargins()
   subs.add(dockSideState.subscribe(syncPanelMargins))
 
-  prism.margin_top = 0
+  prism.margin_top = Math.round(geo().height * 0.18)
   // Phone-style: the banners hang just under the top edge (6 px), not below
   // the bar like a panel — they slide DOWN from the edge, they don't drop
   // out of the bar. (The bar strip is 40 px; a banner at PANEL_TOP would
   // read as "under the bar", not "from the top".)
-  popups.margin_top = 6
+  popups.margin_top = BAR_H + 8; popups.margin_end = SIDE_GAP
 
   // Panels are CONTENT-sized, capped to the bar→dock budget — never forced
   // taller. The old approach (height_request on the wrappers) inflated the
@@ -610,6 +627,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // until the list overflows, then it scrolls); CC needs no cap — its content
   // maxes out at the fixed 8-row board. Reactive to dock size.
   const applyPanelHeights = () => {
+    prism.margin_top = Math.round(geo().height * 0.18)
     const maxH = geo().height - BAR_H - dockBottomFootprint() - SAFETY
     ;(ncWidget as any).setMaxHeight?.(maxH)
   }
@@ -1271,9 +1289,9 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // CAPTURE phase so they fire before any focused child.
   const modeKeys = new Gtk.EventControllerKey()
   modeKeys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-  modeKeys.connect("key-pressed", (_c: any, keyval: number) => {
+  modeKeys.connect("key-pressed", (_c: any, keyval: number, _code: number, state: Gdk.ModifierType) => {
     if (!mine()) return false
-    if (status.island_mode) return island.handleKey(keyval)
+    if (status.island_mode) return island.handleKey(keyval, state)
     if (status.app_grid_open) return grid.handleKey(keyval)
     return false
   })
@@ -1362,8 +1380,8 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
       }
       // A flush panel reaches the capsule's glass horizontally (its scroll bar has to live
       // there); it keeps the vertical breathing room either way.
-      expansionInner.margin_start = flush ? 0 : rowInsetFor(RADIUS.lg)
-      expansionInner.margin_end = flush ? 0 : rowInsetFor(RADIUS.lg)
+      expansionInner.margin_start = flush ? 0 : rowInsetFor(RADIUS.sm)
+      expansionInner.margin_end = flush ? 0 : rowInsetFor(RADIUS.sm)
       // Direct pill→pill switch (one click, no dismissal in between): the
       // capsule is still fully revealed at the PREVIOUS anchor's position, so
       // snap it to the hidden state first — otherwise the new content paints
@@ -1458,6 +1476,9 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   appTitleWidget.set_visible(barSettings.showAppTitle)
   left.append(sysMenuWidget)
   left.append(appTitleWidget)
+  // File · Edit · View · Go · Window · Help, after the bold app name (AppMenus.ts).
+  const appMenus = AppMenus(openCustomExpansion)
+  for (const menuTitle of appMenus) left.append(menuTitle)
 
   // ── Fullscreen exit + focused-window close (v7, Adnan 2026-11-13) ─────────
   // Two fixed buttons in the left group, built once like the overflow capsule.
@@ -1508,6 +1529,16 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   closeWindowItem.set_visible(false)
   barTooltip(closeWindowItem, () => t("bar.window-menu.close"))
   left.append(exitFullscreenItem)
+  const minimizeItem = barItem({
+      child: new Gtk.Image({ icon_name: "window-minimize-symbolic", pixel_size: BAR_ICON_SIZE,
+          margin_start: BAR_ITEM_PAD, margin_end: BAR_ITEM_PAD, css_classes: ["nd-icon"] }),
+      onClick: () => {
+          const client = compositor.focusedClient
+          if (client) compositor.minimizeWindow(client.address).catch(console.error)
+      },
+  })
+  barTooltip(minimizeItem, () => t("bar.window-menu.minimize"))
+  left.append(minimizeItem)
   left.append(closeWindowItem)
   // Both buttons' visibility follows the state that decides it: fullscreen + the bar
   // revealed over it for the exit, a focused window for the close. Called from
@@ -1515,6 +1546,7 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // `setBarOverlayMode` (Super+B / top edge), and once at startup below.
   const syncBarWindowButtons = () => {
       exitFullscreenItem.set_visible(barFullscreenMode && barOverlayActive)
+      minimizeItem.set_visible(!!compositor.focusedClient)
       closeWindowItem.set_visible(!!compositor.focusedClient)
   }
 
@@ -1603,7 +1635,8 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   const timeContent = new Gtk.Box({ margin_start: BAR_TEXT_PAD, margin_end: BAR_TEXT_PAD })
   const timeLabel = new Gtk.Label({ label: "...", css_classes: ["bar-time-label"] })
   const updateClock = () => {
-    const next = regionConfig.formatClock()
+    // macOS clock: "Mon Dec 28  4:00 PM" — two spaces between date and time.
+    const next = regionConfig.formatClock().replace(/ (\d{1,2}:\d{2})/, "  $1")
     if (timeLabel.label !== next) timeLabel.label = next
   }
   // Arm on realize, clear+zero on unrealize: a const timer removed on the
@@ -1642,6 +1675,20 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   updateHijri()
   // No bell beside the date (owner, 2026-09-26): inside one group with the widgets it
   // read as another widget's icon. The pending count lives in the clock's tooltip.
+  // The history snapshot arrives through watchResolved(0) on login.
+  const alerts = new Gtk.Box({ spacing: 4, margin_end: 9, valign: Gtk.Align.CENTER })
+  alerts.append(new Gtk.Image({ gicon: uiIcon("nd-notifications"), pixel_size: 15, css_classes: ["nd-icon"] }))
+  const pending = new Gtk.Label({ css_classes: ["bar-alert-count"] })
+  alerts.append(pending)
+  const syncAlerts = () => {
+      const n = notifications().length
+      pending.label = n > 99 ? "99+" : String(n)
+      alerts.visible = n > 0
+  }
+  subs.add(watchNotified(syncAlerts))
+  subs.add(watchResolved(syncAlerts))
+  syncAlerts()
+  timeContent.append(alerts)
   timeContent.append(timeLabel)
   timeContent.append(hijriLabel)
 
@@ -2012,8 +2059,11 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // ── Flank budget & dynamic collision prevention ───────────────────────────
   // Calculate available space on each flank before reaching the Activity Island zone,
   // guaranteeing consistent ISLAND_GAP separation regardless of island mutation or title length.
+  // A side reservation can narrow the allocated surface during a layer
+  // transition. Never budget more space than the monitor or surface has.
+  const stripWidth = () => Math.min(geo().width, win.get_width() || geo().width)
   const getAvailableFlankWidth = () => {
-    const monW = geo().width
+    const monW = stripWidth()
     const islandW = center.measure(Gtk.Orientation.HORIZONTAL, -1)[1] || 100
     return Math.max(0, (monW / 2) - (islandW / 2) - BAR_MARGIN - ISLAND_GAP)
   }
@@ -2032,17 +2082,19 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     // The fullscreen-exit and close buttons share the left group: when visible they
     // take room the title cannot have (measured 0 while hidden, so a hidden button
     // costs nothing here).
-    const windowButtonsW = [exitFullscreenItem, closeWindowItem].reduce((s, w) => s + (w.get_visible() ? ((w.measure(Gtk.Orientation.HORIZONTAL, -1)[1] || 0) + BAR_ITEM_GAP) : 0), 0)
+    const windowButtonsW = [exitFullscreenItem, minimizeItem, closeWindowItem].reduce((s, w) => s + (w.get_visible() ? ((w.measure(Gtk.Orientation.HORIZONTAL, -1)[1] || 0) + BAR_ITEM_GAP) : 0), 0)
     // The title shares the left group's glass with the system menu: what it costs
     // besides the menu item is the group's own padding at both ends and the gap
     // between the two items.
-    const groupPad = 2 * BAR_GROUP_PAD + BAR_ITEM_GAP
+    const menuWidth = appMenus.reduce((sum, item) =>
+      sum + (item.get_visible() ? item.measure(Gtk.Orientation.HORIZONTAL, -1)[1] + BAR_ITEM_GAP : 0), 0)
+    const groupPad = 2 * BAR_GROUP_PAD + BAR_ITEM_GAP + menuWidth
     let appTitleBudget: number
     if (overflowHere()) {
       // No island in the middle: the title gets whatever the unfolded right group
       // leaves, up to the same gap the island would have kept.
       const rightW = right.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
-      appTitleBudget = Math.max(0, geo().width - 2 * BAR_END_PAD - rightW - sysMenuW - windowButtonsW - groupPad - ISLAND_GAP)
+      appTitleBudget = Math.max(0, stripWidth() - 2 * BAR_END_PAD - rightW - sysMenuW - windowButtonsW - groupPad - ISLAND_GAP)
     } else {
       appTitleBudget = Math.max(0, getAvailableFlankWidth() - sysMenuW - windowButtonsW - groupPad)
     }
@@ -2104,7 +2156,9 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     // edge, so no BAR_MARGIN term); the folded budget above charges the right
     // flank's own BAR_END_PAD the same way, so the island keeps its ISLAND_GAP
     // on both sides instead of lending it 8px to the overflow count.
-    const unfoldedBudget = geo().width - (sysMenuW + 2 * BAR_END_PAD) - ISLAND_GAP - fixedW - overflowW
+    const leftFixedW = [...appMenus, exitFullscreenItem, minimizeItem, closeWindowItem]
+      .reduce((sum, item) => sum + (item.get_visible() ? natW(item) + BAR_ITEM_GAP : 0), 0)
+    const unfoldedBudget = stripWidth() - (sysMenuW + leftFixedW + 2 * BAR_END_PAD) - ISLAND_GAP - fixedW - overflowW
     fitUnfolded = fitFromClock(unfoldedBudget)
     // Only on an absurd widget count: the farthest ones stay out of reach even
     // unfolded. Said once per measurement so it cannot be mistaken for a bug.
@@ -2147,16 +2201,9 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   // surface; a content-bearing surface like the bar or dock never storms).
   // Reserving from the bar itself deletes that surface and the storm.
   //
-  // A "trade-off" documented here — that the bar would now respect a side dock's
-  // exclusive zone and start after it — WAS WRONG, and cost real time in 2026-07
-  // because it reads plausibly. Layer-shell arranges a surface requesting
-  // `exclusive_zone > 0` against the FULL output area; only surfaces asking for
-  // zone 0 get pushed into the remaining usable area. The bar asks for BAR_H, so it
-  // spans the whole monitor no matter what anyone else reserves. Measured:
-  // `hyprctl monitors -j` reports reserved [0,40,0,100] with a bottom dock while
-  // `hyprctl layers -j` still puts veltrix-bar at 0 0 2560 1440. That is also why
-  // syncPanelMargins has to dodge a side dock by hand a few lines up — the dock
-  // covers the bar, it does not displace it.
+  // Reserve the top edge before the dock maps. On a side-docked display
+  // the first mapped exclusive surface gets the corner. Mapping the dock
+  // first moves the entire strip inward by its reserved width.
 
   try {
     Gtk4LayerShell.init_for_window(win)
@@ -2165,6 +2212,17 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.TOP, true)
     Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.LEFT, true)
     Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.RIGHT, true)
+    // Zero layer margins on every edge, stated — never inherited. The bar's
+    // BACKGROUND spans the full monitor width edge to edge (the true macOS
+    // menu bar); overscan safety is a CONTENT inset (BAR_END_PAD + the logo
+    // chip's margin = 14px, SIDE_GAP for panels), never a surface inset.
+    // The Dell HDMI photo (2026-12-28) showed the whole strip — glass and
+    // logo together — starting well in from the left edge, i.e. the inset
+    // had landed on the background instead of the content.
+    Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.TOP, 0)
+    Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.LEFT, 0)
+    Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.RIGHT, 0)
+    Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.BOTTOM, 0)
     // No bottom anchor — required for the exclusive zone to reserve only the top strip.
     // The ONLY place this surface's keyboard interactivity is ever set. It stays NONE
     // for the life of the session: modality comes from the compositor focus grab
@@ -2174,6 +2232,11 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     // spacer surface — see "Top zone reservation" above). Independent of the surface's
     // own height; the bar surface stays full-height for the CC/NC overlays.
     Gtk4LayerShell.set_exclusive_zone(win, BAR_H)
+    // Name the reserved edge: anchored TOP+LEFT+RIGHT, the zone is the TOP
+    // strip — a compositor must not read it as a side reservation and push
+    // the surface in from the left/right (the floating-bar photo above).
+    // Guarded: older gtk4-layer-shell has no set_exclusive_edge.
+    try { (Gtk4LayerShell as any).set_exclusive_edge?.(win, Gtk4LayerShell.Edge.TOP) } catch (e) {}
     Gtk4LayerShell.set_monitor(win, gdkmonitor)
     layerShellReady = true
   } catch (e) {
@@ -2183,9 +2246,6 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   win.set_child(masterOverlay)
   win.connect("realize", () => updateInputRegion())
   
-  // Present invisible → measure → show, so the bar is never visible with a wrong layout.
-  GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => { if (!destroyed) win.present(); return GLib.SOURCE_REMOVE })
-
   // Measure after first layout pass (bar realized but still invisible)
   GLib.timeout_add(GLib.PRIORITY_DEFAULT, 220, () => { if (!destroyed) scheduleBarLayoutSync(0); return GLib.SOURCE_REMOVE })
 
@@ -2208,6 +2268,14 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
     if (geometrySync) GLib.source_remove(geometrySync)
     geometrySync = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
       geometrySync = 0
+      // The window's desired size was captured from the monitor at build
+      // time (default_width/default_height above). A TV that renegotiates
+      // its mode/scale after login (the Dell HDMI) leaves that desired size
+      // describing a monitor that no longer exists, and a layer surface
+      // whose desired width is narrower than the output can be placed
+      // inset instead of stretched edge to edge. Re-state it from the live
+      // geometry so the surface always asks for exactly this monitor.
+      win.set_default_size(geo().width, geo().height)
       applyPanelHeights()
       appTitle.setMonitorWidth(geo().width)
       scheduleBarLayoutSync(0)
@@ -2410,5 +2478,8 @@ export default function Bar(gdkmonitor: Gdk.Monitor, gridPeers: () => Gtk.Window
   ;(win as any).isBarOverlayActive = () => barOverlayActive
   ;(win as any).isBarFullscreenMode = () => barFullscreenMode
 
+  // app.ts constructs the dock immediately after Bar returns. Map now,
+  // with the existing transparent first pass, to claim both top corners.
+  win.present()
   return win
 }

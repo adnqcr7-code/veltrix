@@ -175,6 +175,7 @@ pub const TRANSITIONS: &[&str] = &[
     "bottom",
 ];
 const WINDOW_BACKGROUNDS: &[&str] = &["opaque", "tinted", "translucent"];
+const MATERIALS: &[&str] = &["liquid", "glass", "frosted", "solid", "auto"];
 const SIDES: &[&str] = &["right", "left"];
 /// The built-in GTK theme's name, offered though no directory holds it
 /// (`ui/lib/veltrix-kit/platform/gtk-theme.ts`).
@@ -253,6 +254,24 @@ fn table() -> Vec<Key> {
             set: Some(|st, v| put_string(st, INTERFACE, "accent-color", text(v))),
             ui: None,
             watch: &[(INTERFACE, "accent-color")],
+            file: false,
+        },
+        Key {
+            name: "appearance.material",
+            desc: "The material of the interface — menu bar, dock, Control Center, Spotlight, notifications, widgets, Finder and Settings chrome, the Assistant. Liquid Glass: specular lensing edges over thinner glass. Glass: the shipped material (default). Frosted: thick and heavily blurred, readable over a white or light wallpaper. Solid: opaque. Auto: frosted over a bright wallpaper, glass over a dark one. Applies live. Ignored (solid) while accessibility.reduceTransparency is on.",
+            kind: Kind::Enum,
+            writable: true,
+            needs: &[APPEARANCE],
+            values: Some(|_| owned(MATERIALS)),
+            catalogue: None,
+            validate: None,
+            get: |st| Value::Text(string(st, APPEARANCE, "material")),
+            set: Some(|st, v| put_string(st, APPEARANCE, "material", text(v))),
+            ui: Some(|_| {
+                json!({"i18n": "settings.appearance.material", "control": "segmented",
+                    "options": options_i18n(&owned(MATERIALS), "settings.appearance.material")})
+            }),
+            watch: &[(APPEARANCE, "material")],
             file: false,
         },
         Key {

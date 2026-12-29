@@ -61,19 +61,59 @@ local function readWallpaperCfg()
     if not f then return nil, "fade" end
     local raw = f:read("*a"); f:close()
     return raw:match('"path"%s*:%s*"([^"]+)"'),
-           raw:match('"transition"%s*:%s*"([^"]+)"') or "fade"
+           raw:match('"transition"%s*:%s*"([^"]+)"') or "fade",
+           raw:match('"staticFrame"%s*:%s*"([^"]+)"'),
+           raw:match('"fit"%s*:%s*"([^"]+)"'),
+           raw:match('"focal"%s*:%s*{%s*"x"%s*:%s*([%d%.]+)%s*,%s*"y"%s*:%s*([%d%.]+)')
+end
+
+-- Moving wallpapers (MP4/WebM/GIF) are played by the shell's own layer-shell
+-- surface; awww only ever paints the extracted still frame underneath it.
+local function isAnimatedPath(path)
+    local lower = path:lower()
+    return lower:sub(-4) == ".mp4" or lower:sub(-5) == ".webm"
+        or lower:sub(-4) == ".gif" or lower:sub(-4) == ".m4v"
+        or lower:sub(-4) == ".mov"
 end
 
 -- Path the desktop should paint: the saved wallpaper if it still exists on disk
 -- (a deleted image or an unmounted drive falls through), else the shipped
 -- default. Mirrors resolveWallpaper() in ui/lib/wallpaper.ts.
 local function resolveWallpaper()
-    local saved = readWallpaperCfg()
+    local saved, _, staticFrame = readWallpaperCfg()
+    if saved and saved ~= "" and isAnimatedPath(saved) then
+        -- Never hand awww a video: its still frame, or the default until the
+        -- shell re-extracts it.
+        if staticFrame and staticFrame ~= "" then
+            local f = io.open(staticFrame, "r")
+            if f then f:close(); return staticFrame end
+        end
+        return DEFAULT_WALLPAPER
+    end
     if saved and saved ~= "" then
         local f = io.open(saved, "r")
         if f then f:close(); return saved end
     end
     return DEFAULT_WALLPAPER
+end
+
+-- Scaling (ui/lib/wallpaper-scaling.ts): the awww-native approximation of
+-- the saved mode for the boot paint. Fill=crop (the default -- aspect
+-- preserved, focal crop), Fit=fit, Stretch=stretch, Centre/Tile=no.
+-- Tile's grid, Fit's blurred backdrop, an off-centre focal point and any
+-- per-wallpaper override are exacted by the shell moments after login
+-- (WallpaperManager constructor); this paint only has to be undistorted
+-- and close. Focal maps to awww's nearest crop-gravity anchor.
+local function wallpaperScalingArgs()
+    local _, _, _, fit, fx, fy = readWallpaperCfg()
+    local resize = ({ fill = "crop", fit = "fit", stretch = "stretch",
+                      centre = "no", tile = "no" })[fit or "fill"] or "crop"
+    local x, y = tonumber(fx) or 0.5, tonumber(fy) or 0.5
+    local col = x < 1/3 and "left" or (x > 2/3 and "right" or "")
+    local row = y < 1/3 and "top" or (y > 2/3 and "bottom" or "")
+    local gravity = (row ~= "" and col ~= "") and (row .. "-" .. col)
+        or (row ~= "" and row or (col ~= "" and col or "center"))
+    return resize, gravity
 end
 
 -- Single-quote a string for the shell (POSIX: close, escape, reopen), so paths
@@ -116,7 +156,10 @@ hl.monitor({ output = "Virtual1",  mode = "1920x1080@60", position = "auto", sca
 -- the margin on every side and the window reads as 2px wider than its tiled self.
 local GAPS_OUT    = 4   -- = BAR_MARGIN (ui/shell/surfaces/bar/capsule.ts): the bar's ends line up with the windows. 8 until 2026-09-29.
 local BORDER_SIZE = 1
-local ROUNDING    = 24
+-- Window corner: 16 px (Tahoe went rounder than Sequoia's ~11; 24 was the old
+-- capsule corner and read bubbly tiled). MUST match the GTK CSD radius in
+-- defaults/gtk-{3,4}.0/gtk.css or GTK and compositor corners disagree.
+local ROUNDING    = 16
 
 hl.config({
     general = {
@@ -130,8 +173,11 @@ hl.config({
         float_gaps = GAPS_OUT,
         border_size = BORDER_SIZE,
         col = {
-            active_border   = { colors = {"rgba(ffffff4d)", "rgba(ffffff1a)"}, angle = 45 },
-            inactive_border = "rgba(59595933)",
+            -- macOS hairline: a 1 px semi-transparent dark edge, not a glowing
+            -- frame. Focus is read from the shadow's depth and the title bar
+            -- (traffic lights coloured vs grey), exactly as on macOS.
+            active_border   = "rgba(0a1e4099)",  -- logo navy #0A1E40, not neutral black
+            inactive_border = "rgba(0a1e404d)",
         },
         layout           = "dwindle",
         resize_on_border = true,
@@ -140,9 +186,14 @@ hl.config({
 
     decoration = {
         rounding       = ROUNDING,
-        rounding_power = 3.2,
+        rounding_power = 2.0,   -- a plain circular corner, macOS-style (was 3.2, the squircle capsule)
         active_opacity   = 1.0,
         inactive_opacity = 1.0,
+        -- Inactive windows recede a touch, macOS-style: content stays readable,
+        -- the window just stops competing with the focused one. Dim, not
+        -- transparency — see-through text is not what macOS does either.
+        dim_inactive = true,
+        dim_strength = 0.07,  -- 0.05 barely receded; title/lights still do most of it
 
         blur = {
             enabled            = true,
@@ -185,11 +236,19 @@ hl.config({
             vibrancy_darkness  = 0.1,
         },
 
+        -- Shadow: deep and soft under the focused window, visibly shallower
+        -- under an unfocused one — that depth difference IS the focus cue.
+        -- Navy-tinted (logo #0A1E40 family), never muddy neutral black.
+        -- Hyprland's shadow is centred (no y-offset is set here: the Lua vec2
+        -- spelling for `offset` is unverified on the target build, and a wrong
+        -- key must not take the whole config down), so it reads as a soft halo
+        -- weighted by range/power rather than a cast shadow. Closest real thing.
         shadow = {
-            enabled      = true,
-            range        = 4,
-            render_power = 2,
-            color        = "rgba(00000055)",
+            enabled        = true,
+            range          = 48,  -- design3: deeper fall, matches --mac-shadow-window 0 28px 72px @55%
+            render_power   = 2,
+            color          = "rgba(0208188c)",
+            color_inactive = "rgba(02081859)",
         },
 
         -- Inner glow (Hyprland ≥ 0.56) — OFF here and owned by the SHELL, which
@@ -212,7 +271,7 @@ hl.config({
             -- (9b6cff + 4fc3ff) — a non-cyan accent path, even disabled by
             -- default. Two cyan tones keep the gradient's depth in the house
             -- accent only.
-            color          = { colors = {"rgba(00e5ffcc)", "rgba(00b8d4cc)"}, angle = 45 },
+            color          = { colors = {"rgba(027cfecc)", "rgba(0333bbcc)"}, angle = 45 },  -- logo gradient #027CFE→#0333BB
             color_inactive = "rgba(00000000)",
         },
     },
@@ -225,10 +284,10 @@ hl.config({
     -- made afterwards (verified live 2026-06-11).
     group = {
         col = {
-            border_active          = { colors = {"rgba(ffffff4d)", "rgba(ffffff1a)"}, angle = 45 },
-            border_inactive        = "rgba(59595933)",
-            border_locked_active   = { colors = {"rgba(ffffff4d)", "rgba(ffffff1a)"}, angle = 45 },
-            border_locked_inactive = "rgba(59595933)",
+            border_active          = "rgba(0a1e4099)",
+            border_inactive        = "rgba(0a1e404d)",
+            border_locked_active   = "rgba(0a1e4099)",
+            border_locked_inactive = "rgba(0a1e404d)",
         },
         groupbar = {
             -- "Floating capsules": full-pill tabs deliberately DETACHED from
@@ -309,17 +368,30 @@ hl.config({
 
 
 -- ── Animations ────────────────────────────────────────────────────────────────
-hl.curve("myBezier",  { type = "bezier", points = { {0.05, 0.9}, {0.1, 1.05} } })
+-- Apple easing family (apple-motion): a fast attack that settles long and soft,
+-- no overshoot on windows — macOS windows never bounce. `speed` is tenths of a
+-- second, so 3.5 ≈ the ~350 ms a macOS window takes to arrive.
+hl.curve("macEase",   { type = "bezier", points = { {0.16, 1.0}, {0.3,  1.0} } })  -- cubic-bezier(0.16,1,0.3,1)
+hl.curve("macGentle", { type = "bezier", points = { {0.22, 1.0}, {0.36, 1.0} } })  -- cubic-bezier(0.22,1,0.36,1)
+hl.curve("macSpace",  { type = "bezier", points = { {0.65, 0.0}, {0.35, 1.0} } })  -- space switch: symmetric glide
 hl.curve("easeOut",   { type = "bezier", points = { {0.0,  0.0}, {0.2,  1.0} } })
 
-hl.animation({ leaf = "windows",    enabled = true,  speed = 7,  bezier = "myBezier" })
-hl.animation({ leaf = "windowsOut", enabled = true,  speed = 4,  bezier = "default", style = "popin 80%" })
-hl.animation({ leaf = "border",     enabled = true,  speed = 10, bezier = "default" })
-hl.animation({ leaf = "fade",          enabled = true, speed = 4,   bezier = "easeOut" })
-hl.animation({ leaf = "layers",        enabled = true, speed = 3,   bezier = "easeOut" })
-hl.animation({ leaf = "layersIn",      enabled = true, speed = 3,   bezier = "easeOut", style = "fade" })
+-- Open: fade + scale from 95% (macOS grows a window out of its centre, barely).
+-- Close/minimize: shrink to 95% and fade, faster than the open. Move/resize
+-- (snap, zoom) glide on the same curve so a snapped window feels placed, not cut.
+hl.animation({ leaf = "windows",       enabled = true, speed = 2.8, bezier = "macEase",   style = "popin 97%" })
+hl.animation({ leaf = "windowsIn",     enabled = true, speed = 2.8, bezier = "macEase",   style = "popin 97%" })
+hl.animation({ leaf = "windowsOut",    enabled = true, speed = 2.0, bezier = "macGentle", style = "popin 97%" })
+hl.animation({ leaf = "windowsMove",   enabled = true, speed = 3.2, bezier = "macEase" })
+hl.animation({ leaf = "border",        enabled = true, speed = 4,   bezier = "macGentle" })
+hl.animation({ leaf = "fade",          enabled = true, speed = 3,   bezier = "easeOut" })
+hl.animation({ leaf = "fadeDim",       enabled = true, speed = 2.5, bezier = "macGentle" })
+hl.animation({ leaf = "fadeShadow",    enabled = true, speed = 2.5, bezier = "macGentle" })
+hl.animation({ leaf = "layers",        enabled = true, speed = 3,   bezier = "macEase" })
+hl.animation({ leaf = "layersIn",      enabled = true, speed = 3,   bezier = "macEase", style = "fade" })
 hl.animation({ leaf = "layersOut",     enabled = true, speed = 2,   bezier = "easeOut", style = "fade" })
-hl.animation({ leaf = "workspaces",    enabled = true, speed = 6,   bezier = "default" })
+-- Spaces slide sideways, the way macOS moves between desktops.
+hl.animation({ leaf = "workspaces",    enabled = true, speed = 5,   bezier = "macSpace", style = "slide" })
 
 -- The Assistant's "taking this window over" sweep: on every focus change
 -- Hyprland runs the glow gradient once around the border (onFocusAnimUpdate),
@@ -370,8 +442,9 @@ hl.on("hyprland.start", function()
     -- from ~/.config/veltrix/wallpaper over it. One authoritative apply, no race.
     -- The `||` is the last rung of the resolution chain: an existing but undecodable
     -- image falls through to the shipped default rather than leaving the desktop bare.
-    hl.exec_cmd([==[sh -c 'i=0; while [ $i -lt 30 ]; do q=$(awww query 2>/dev/null); t=$(printf "%s\n" "$q" | grep -c .); d=$(printf "%s\n" "$q" | grep -c "image:"); [ "$t" -gt 0 ] && [ "$t" = "$d" ] && break; i=$((i+1)); sleep 0.1; done; awww img "$1" --transition-type none || awww img "$2" --transition-type none' veltrix-wallpaper ]==]
-        .. shquote(resolveWallpaper()) .. " " .. shquote(DEFAULT_WALLPAPER))
+    hl.exec_cmd([==[sh -c 'i=0; while [ $i -lt 30 ]; do q=$(awww query 2>/dev/null); t=$(printf "%s\n" "$q" | grep -c .); d=$(printf "%s\n" "$q" | grep -c "image:"); [ "$t" -gt 0 ] && [ "$t" = "$d" ] && break; i=$((i+1)); sleep 0.1; done; awww img "$1" --resize "$3" --crop-gravity "$4" --fill-color 09090b --transition-type none || awww img "$2" --resize crop --transition-type none' veltrix-wallpaper ]==]
+        .. shquote(resolveWallpaper()) .. " " .. shquote(DEFAULT_WALLPAPER)
+        .. " " .. shquote((wallpaperScalingArgs())) .. " " .. shquote(select(2, wallpaperScalingArgs())))
     hl.exec_cmd("uwsm app -s b -- /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1")
     -- GNOME keyring, secrets component only. PAM started the daemon at login holding
     -- the login password (veltrix-setup wires pam_gnome_keyring into greetd) but left it
@@ -422,7 +495,7 @@ end)
 -- its parent, instead of inheriting Hyprland's. `uwsm app -- nautilus` gave the portal
 -- `nautilus`, which has no .desktop file — i.e. an anonymous app.
 local terminal    = "kitty.desktop"
-local fileManager = "org.gnome.Nautilus.desktop"
+local fileManager = "veltrix-finder.desktop" -- Files is our Finder (Exec=veltrix-ipc openFinder), never Nautilus
 local mainMod     = "SUPER"
 
 -- Forward declaration: the snap binds below capture this upvalue, and the
@@ -430,6 +503,8 @@ local mainMod     = "SUPER"
 -- after the binds). Assigned before any keypress can fire, so the binds below
 -- never see nil — do not call it at load time.
 local snapActiveWindow
+-- Same shape: macOS hide-others / minimize-all (defined with the snap code).
+local hideOtherWindows, minimizeAllWindows
 
 
 -- ── Keybinds — Veltrix UI ──────────────────────────────────────────────
@@ -462,24 +537,35 @@ hl.bind(mainMod .. " + CTRL + B", hl.dsp.exec_cmd("veltrix-ipc focusBar"))
 -- The dock's icons, by keyboard, on Super for the same reason. Arrows move,
 -- Enter/Space open, ↑ (the arrow away from the screen edge) or Menu the app menu, Esc leaves.
 hl.bind(mainMod .. " + CTRL + D", hl.dsp.exec_cmd("veltrix-ipc focusDock"))
-hl.bind(mainMod .. " + W",     hl.dsp.exec_cmd("veltrix-ipc toggleOverview")) -- Workspace Overview (keyboard-navigable: ←/→ move, Enter switch, Esc close)
+-- Mission Control. Super+W used to be this; W is macOS Cmd+W (close window)
+-- now, so Mission Control keeps Super+Up's neighbour chords: F3 (the Mac key)
+-- and Super+SHIFT+W. Launchpad is F4 / Super-tap (toggleAppGrid above).
+hl.bind("F3",                  hl.dsp.exec_cmd("veltrix-ipc toggleOverview"))
+hl.bind(mainMod .. " + SHIFT + W", hl.dsp.exec_cmd("veltrix-ipc toggleOverview"))
+hl.bind("F4",                  hl.dsp.exec_cmd("veltrix-ipc toggleAppGrid"))
 -- No exit-session bind on purpose (upstream ships SUPER+M = exit): one accidental
 -- chord must never kill the whole session. Log out via the System Menu instead.
--- Our SUPER+M is maximize (Window modes below) — never rebind it to exit.
+-- Our SUPER+M is minimize, macOS Cmd+M (Window modes below) — never rebind it to exit.
 
 -- ── Keybinds — Focus ─────────────────────────────────────────────────────────
 hl.bind(mainMod .. " + left",  hl.dsp.focus({ direction = "left" }))
 hl.bind(mainMod .. " + right", hl.dsp.focus({ direction = "right" }))
 hl.bind(mainMod .. " + up",    hl.dsp.focus({ direction = "up" }))
 hl.bind(mainMod .. " + down",  hl.dsp.focus({ direction = "down" }))
--- Alt+Tab cycles windows on the current workspace (the universal convention);
--- cycle_next({ next = false }) is the documented "previous" form (v0.55 Lua API).
-hl.bind("ALT + TAB",         hl.dsp.window.cycle_next())
-hl.bind("ALT + SHIFT + TAB", hl.dsp.window.cycle_next({ next = false }))
+-- Alt+Tab cycles windows on the current workspace, MINIMIZED ones included
+-- (2026-12-28): cycle_next cannot see a window parked on
+-- special:veltrix-dock, so the shell cycles (veltrix-ipc cycleWindows) and
+-- focusing a parked window restores it to its origin desktop.
+hl.bind("ALT + TAB",         hl.dsp.exec_cmd("veltrix-ipc cycleWindows next"))
+hl.bind("ALT + SHIFT + TAB", hl.dsp.exec_cmd("veltrix-ipc cycleWindows prev"))
 -- macOS muscle memory: Cmd+Tab is the app switcher there, so Super+Tab cycles
 -- windows too (same action as Alt+Tab, which stays the documented one).
-hl.bind(mainMod .. " + TAB",       hl.dsp.window.cycle_next())
-hl.bind(mainMod .. " + SHIFT + TAB", hl.dsp.window.cycle_next({ next = false }))
+hl.bind(mainMod .. " + TAB",       hl.dsp.exec_cmd("veltrix-ipc cycleWindows next"))
+hl.bind(mainMod .. " + SHIFT + TAB", hl.dsp.exec_cmd("veltrix-ipc cycleWindows prev"))
+-- macOS Cmd+` cycles the app's windows; here it cycles the workspace's (there
+-- is no per-app window group to cycle in Hyprland — closest real thing).
+hl.bind(mainMod .. " + grave",       hl.dsp.window.cycle_next())
+hl.bind(mainMod .. " + SHIFT + grave", hl.dsp.window.cycle_next({ next = false }))
 
 -- ── Keybinds — Mouse drag & resize ───────────────────────────────────────────
 hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
@@ -501,18 +587,37 @@ hl.bind(mainMod .. " + ALT + right", function() snapActiveWindow("right") end)
 hl.bind(mainMod .. " + ALT + up",    function() snapActiveWindow("top") end)
 hl.bind(mainMod .. " + ALT + down",  function() snapActiveWindow("bottom") end)
 hl.bind(mainMod .. " + ALT + C",     function() snapActiveWindow("center") end)
+-- Quarters, Rectangle-style (Ctrl+Option+U/I/J/K there; Super+Alt here so the
+-- whole snap family shares one modifier pair). Return fills the usable area
+-- (floating, so the bar/dock stay visible — macOS zoom, not fullscreen);
+-- Backspace puts the window back where it was before its first snap.
+hl.bind(mainMod .. " + ALT + U", function() snapActiveWindow("top-left") end)
+hl.bind(mainMod .. " + ALT + I", function() snapActiveWindow("top-right") end)
+hl.bind(mainMod .. " + ALT + J", function() snapActiveWindow("bottom-left") end)
+hl.bind(mainMod .. " + ALT + K", function() snapActiveWindow("bottom-right") end)
+hl.bind(mainMod .. " + ALT + RETURN",    function() snapActiveWindow("fill") end)
+hl.bind(mainMod .. " + ALT + BACKSPACE", function() snapActiveWindow("restore") end)
 
 -- ── Keybinds — Workspaces ────────────────────────────────────────────────────
 for i = 1, 5 do
     hl.bind(mainMod .. " + " .. i,         hl.dsp.focus({ workspace = i }))
     hl.bind(mainMod .. " + SHIFT + " .. i, hl.dsp.window.move({ workspace = i }))
 end
-hl.bind(mainMod .. " + mouse_down", hl.dsp.focus({ workspace = "e+1" }))
-hl.bind(mainMod .. " + mouse_up",   hl.dsp.focus({ workspace = "e-1" }))
-hl.bind(mainMod .. " + CTRL + right", hl.dsp.focus({ workspace = "e+1" }))
-hl.bind(mainMod .. " + CTRL + left",  hl.dsp.focus({ workspace = "e-1" }))
-hl.bind(mainMod .. " + CTRL + SHIFT + right", hl.dsp.window.move({ workspace = "e+1" }))
-hl.bind(mainMod .. " + CTRL + SHIFT + left",  hl.dsp.window.move({ workspace = "e-1" }))
+-- Relative switching goes through the shell, NOT `e+1`/`e-1`: those step
+-- only among workspaces that already EXIST, so on a fresh session (only
+-- Desktop 1) Ctrl+Right did nothing and Desktop 2 could not be opened
+-- (owner, 2026-12-28). `focusWorkspace +1` steps numerically through the
+-- fixed five desktops, empty ones included, clamped at the ends
+-- (ui/shell/core/workspace-nav.ts). Ctrl+Left/Right is the macOS Spaces
+-- chord; Super+Ctrl+arrows and Super+wheel keep working as aliases.
+hl.bind(mainMod .. " + mouse_down", hl.dsp.exec_cmd("veltrix-ipc focusWorkspace +1"))
+hl.bind(mainMod .. " + mouse_up",   hl.dsp.exec_cmd("veltrix-ipc focusWorkspace -1"))
+hl.bind("CTRL + right", hl.dsp.exec_cmd("veltrix-ipc focusWorkspace +1"))
+hl.bind("CTRL + left",  hl.dsp.exec_cmd("veltrix-ipc focusWorkspace -1"))
+hl.bind(mainMod .. " + CTRL + right", hl.dsp.exec_cmd("veltrix-ipc focusWorkspace +1"))
+hl.bind(mainMod .. " + CTRL + left",  hl.dsp.exec_cmd("veltrix-ipc focusWorkspace -1"))
+hl.bind(mainMod .. " + CTRL + SHIFT + right", hl.dsp.exec_cmd("veltrix-ipc moveWindowToWorkspace focused +1"))
+hl.bind(mainMod .. " + CTRL + SHIFT + left",  hl.dsp.exec_cmd("veltrix-ipc moveWindowToWorkspace focused -1"))
 
 -- ── Nothing floating hangs off the screen ────────────────────────────────────
 --
@@ -790,6 +895,11 @@ end
 -- without a monitor mid-transition. Hyalo has no absolute-move action yet, so the
 -- halves are Hyprland-only for now; centre IS mirrored there via its `center`
 -- action (same chord, same "keep size, move to middle" meaning).
+-- Where a window was before its first snap, keyed by address, so
+-- Super+Alt+Backspace (Rectangle's restore) can put it back. Cleared on
+-- restore and on window.destroy (with lastAsk/fsState below).
+local snapSaved = {}
+
 snapActiveWindow = function(where)
     local w = hl.get_active_window()
     if not w or not w.address then return end
@@ -806,20 +916,64 @@ snapActiveWindow = function(where)
         x, y, bw, bh = ox, oy, aw, halfH
     elseif where == "bottom" then
         x, y, bw, bh = ox, oy + halfH, aw, ah - halfH
+    elseif where == "top-left" then
+        x, y, bw, bh = ox, oy, halfW, halfH
+    elseif where == "top-right" then
+        x, y, bw, bh = ox + halfW, oy, aw - halfW, halfH
+    elseif where == "bottom-left" then
+        x, y, bw, bh = ox, oy + halfH, halfW, ah - halfH
+    elseif where == "bottom-right" then
+        x, y, bw, bh = ox + halfW, oy + halfH, aw - halfW, ah - halfH
+    elseif where == "fill" then
+        x, y, bw, bh = ox, oy, aw, ah
     elseif where == "center" then
         local cw, ch = w.size.x, w.size.y
         if not cw or not ch or cw <= 0 or ch <= 0 then return end
         if cw > aw then cw = aw end
         if ch > ah then ch = ah end
         x, y, bw, bh = ox + math.floor((aw - cw) / 2), oy + math.floor((ah - ch) / 2), cw, ch
+    elseif where == "restore" then
+        local saved = snapSaved[w.address]
+        if not saved then return end
+        snapSaved[w.address] = nil
+        x, y, bw, bh = saved.x, saved.y, saved.w, saved.h
     else
         return
+    end
+    -- Remember the pre-snap box once: a second snap must not overwrite the
+    -- place restore returns to. Only a floating window has a box worth
+    -- returning to; a tiled one's geometry belongs to the layout.
+    if where ~= "restore" and w.floating and not snapSaved[w.address] and w.at and w.size then
+        snapSaved[w.address] = { x = w.at.x, y = w.at.y, w = w.size.x, h = w.size.y }
     end
     if not w.floating then
         hl.dispatch(hl.dsp.window.float({ action = "enable", window = "address:" .. w.address }))
     end
     dispatchBox(w, x, y, bw, bh)
 end
+
+-- ── macOS hide-others / minimize-all — Super+Alt+H / Super+Alt+M ─────────────
+-- Cmd+Option+H hides every other app; Cmd+Option+M minimizes all of the app's
+-- windows. Hyprland has no per-app grouping, so both act on the active
+-- workspace: hide-others parks every other window on the dock's special
+-- workspace (the same place Super+H and a dock click hide to, so the dock
+-- brings them back), minimize-all parks all of them including the focused one.
+local function parkWindows(includeActive)
+    local active = hl.get_active_window()
+    if not active or not active.workspace then return end
+    for _, o in ipairs(hl.get_windows({ mapped = true }) or {}) do
+        local ows = o.workspace
+        if o.address and not o.hidden and ows and ows.id == active.workspace.id
+            and (includeActive or o.address ~= active.address) then
+            hl.dispatch(hl.dsp.window.move({
+                workspace = "special:veltrix-dock",
+                window = "address:" .. o.address,
+            }))
+        end
+    end
+end
+hideOtherWindows  = function() parkWindows(false) end
+minimizeAllWindows = function() parkWindows(true) end
 
 
 -- ── A new floating window does not land on top of the last one ───────────────
@@ -1092,6 +1246,7 @@ hl.on("window.destroy",      function(w)
     local sel = "address:" .. w.address
     lastAsk[sel]  = nil
     fsState[sel]  = nil
+    snapSaved[w.address] = nil
     for _, saved in pairs(offMonitor) do saved[sel] = nil end
 end)
 
@@ -1103,15 +1258,31 @@ hl.bind(mainMod .. " + P", hl.dsp.window.pseudo())
 -- window lands on is not known until the compositor has applied the float.
 -- Plain toggle: `window.update_rules` clamps it, whoever floats it.
 hl.bind(mainMod .. " + F", hl.dsp.window.float({ action = "toggle" }))
+-- Fullscreen the macOS way: Ctrl+Cmd+F (the green button). Super+Shift+F and
+-- F11 stay as the familiar Linux chords for the same thing.
+hl.bind(mainMod .. " + CTRL + F", hl.dsp.window.fullscreen())
 hl.bind(mainMod .. " + SHIFT + F", hl.dsp.window.fullscreen())
--- Maximize = full working area WITHOUT covering the bar (fullscreen mode 1).
-hl.bind(mainMod .. " + M", hl.dsp.window.fullscreen({ mode = "maximized" }))
--- Hide = move the focused window onto the dock's own special workspace
--- (`special:veltrix-dock`), the same place a dock click hides it — the app keeps
--- running, and the dock icon (or its right-click menu) brings it back. Caveat:
--- this bypasses the dock's hide-order bookkeeping, so a window hidden this way
--- sorts as the oldest hidden one when several are hidden (restore order only).
-hl.bind(mainMod .. " + H", hl.dsp.window.move({ workspace = "special:veltrix-dock" }))
+hl.bind("F11", hl.dsp.window.fullscreen())
+-- Zoom = Option+green on macOS: fill the working area WITHOUT covering the
+-- bar/dock (fullscreen mode 1, "maximized"). This was Super+M before the macOS
+-- pass; M is minimize now, as Cmd+M is.
+hl.bind(mainMod .. " + ALT + F", hl.dsp.window.fullscreen({ mode = "maximized" }))
+-- Close window, Cmd+W. Super+Q (above) closes too — macOS Cmd+Q quits the
+-- app; Hyprland cannot quit an app, only close its window, so both land here.
+hl.bind(mainMod .. " + W", hl.dsp.window.close())
+-- Hide/minimize = move the focused window onto the dock's own special
+-- workspace (`special:veltrix-dock`), the same place a dock click hides it —
+-- the app keeps running, and the dock icon (or its right-click menu) brings
+-- it back. Hyprland has no true minimize (no genie into the dock); parking
+-- plus the windowsOut shrink/fade is the closest real thing. Routed through
+-- the shell (veltrix-ipc minimizeWindow, 2026-12-28) so the origin desktop
+-- is remembered and the dock restores the window to the desktop it left.
+-- Cmd+H hides the app, Cmd+M minimizes the window — same park here.
+hl.bind(mainMod .. " + H", hl.dsp.exec_cmd("veltrix-ipc minimizeWindow"))
+hl.bind(mainMod .. " + M", hl.dsp.exec_cmd("veltrix-ipc minimizeWindow"))
+-- The Option variants: Cmd+Option+H hide others, Cmd+Option+M minimize all.
+hl.bind(mainMod .. " + ALT + H", function() hideOtherWindows() end)
+hl.bind(mainMod .. " + ALT + M", function() minimizeAllWindows() end)
 
 -- ── Keybinds — Screenshots ───────────────────────────────────────────────────
 hl.bind("Print", hl.dsp.exec_cmd('grim -g "$(slurp -d)" - | wl-copy'))
@@ -1126,6 +1297,25 @@ hl.bind(mainMod .. " + SHIFT + Print", hl.dsp.exec_cmd(
     [[grim ~/Pictures/Screenshot_$(date +'%Y-%m-%d_%H-%M-%S').png ]]
     .. [[&& notify-send "Captura" "Guardada en Imágenes"]]
 ))
+-- macOS screenshot chords, as close as this keyboard layout allows:
+-- Cmd+Shift+3/4/5 there; Super+Shift+3/4/5 here would collide with
+-- Super+Shift+1..5 (move window to workspace), so the family rides
+-- Alt+Shift instead — same numbers, same meanings: 3 = whole screen to a
+-- file, 4 = region to a file, 5 = region (macOS opens its toolbar; there is
+-- no toolbar here, region select is the closest real thing). Adding Ctrl
+-- sends it to the clipboard instead of a file, exactly as on macOS.
+hl.bind("ALT + SHIFT + 3", hl.dsp.exec_cmd(
+    [[grim ~/Pictures/Screenshot_$(date +'%Y-%m-%d_%H-%M-%S').png ]]
+    .. [[&& notify-send "Screenshot" "Saved to Pictures"]]))
+hl.bind("ALT + SHIFT + 4", hl.dsp.exec_cmd(
+    [[grim -g "$(slurp -d)" ~/Pictures/Screenshot_$(date +'%Y-%m-%d_%H-%M-%S').png ]]
+    .. [[&& notify-send "Screenshot" "Saved to Pictures"]]))
+hl.bind("ALT + SHIFT + 5", hl.dsp.exec_cmd(
+    [[grim -g "$(slurp -d)" ~/Pictures/Screenshot_$(date +'%Y-%m-%d_%H-%M-%S').png ]]
+    .. [[&& notify-send "Screenshot" "Saved to Pictures"]]))
+hl.bind("CTRL + ALT + SHIFT + 3", hl.dsp.exec_cmd("grim - | wl-copy"))
+hl.bind("CTRL + ALT + SHIFT + 4", hl.dsp.exec_cmd('grim -g "$(slurp -d)" - | wl-copy'))
+hl.bind("CTRL + ALT + SHIFT + 5", hl.dsp.exec_cmd('grim -g "$(slurp -d)" - | wl-copy'))
 
 -- ── Keybinds — Hardware / media keys ─────────────────────────────────────────
 -- `locked` so they keep working on the lockscreen (GNOME/KDE behaviour).

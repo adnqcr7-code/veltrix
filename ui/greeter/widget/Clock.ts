@@ -6,7 +6,7 @@ import { onLocaleChange } from "../lib/i18n"
 // The greeter's half of the shared clock: WHERE to read the clock format, which is a
 // privilege question this bundle is the only one that has. Everything the widget
 // does with the answer lives in ui/lib/clock.ts.
-function readRegionConfig(): RegionSettings {
+export function readRegionConfig(): RegionSettings {
   const fallback: RegionSettings = { timeFormat: "24h", showSeconds: false }
   // The mirror the shell writes to /var/tmp/veltrix (0644) — the only copy a system
   // user outside the session can read. The user's own region.json used to be tried
@@ -26,7 +26,26 @@ function readRegionConfig(): RegionSettings {
   return fallback
 }
 
-// Returns date + time labels for embedding inside a card (no container box)
+// Returns time + date labels — the hero at the top of the screen
+// (no logo plate above it; owner removed it 2026-12-28).
+// Concept order (login-concept.webp): the big thin clock first, the small
+// tracked date UNDER it. The shared VeltrixClock stacks date-over-time
+// (ui/lib/clock.ts is not this bundle's to edit), so the two labels are
+// swapped here — presentation only, both timers keep writing to the same
+// label widgets. Guarded: if the shared structure changes shape, the
+// original order stands rather than a broken hero.
 export default function Clock(): Gtk.Widget {
-  return VeltrixClock({ readRegion: readRegionConfig, onLocaleChange })
+  const box = VeltrixClock({ readRegion: readRegionConfig, onLocaleChange })
+  try {
+    if (box instanceof Gtk.Box) {
+      const date = box.get_first_child()
+      const time = date?.get_next_sibling()
+      if (date && time) {
+        box.remove(date)
+        box.insert_child_after(date, time)
+        date.margin_top = 2
+      }
+    }
+  } catch { /* date-over-time stands */ }
+  return box
 }

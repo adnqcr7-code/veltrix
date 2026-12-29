@@ -132,6 +132,17 @@ const glassFill = GLASS_FILL
 // sunken with nothing crisp to sit against.
 let accentRim = { r: 0, g: 229 / 255, b: 1, a: 1 } // --veltrix-accent default (cyan)
 
+let focusRimEnabled = true
+
+/** Lock-layout editor (ui/lib/lock-layout.ts): the auth surfaces let the
+ *  user pick the focus ring's colour (setAccentRim, process-local there)
+ *  or turn the painted ring off entirely. Off means the rim stays the
+ *  neutral specular ramp on focus — the caret and the field's own focus
+ *  state still show where typing lands. */
+export function setFocusRimEnabled(enabled: boolean) {
+  focusRimEnabled = enabled
+}
+
 /** Follow the user's accent, resolved the same way app.ts resolves it. */
 export function setAccentRim(hex: string | null | undefined) {
   if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) return
@@ -476,14 +487,14 @@ export class GlassCapsule extends Gtk.Box {
         pillPath(cr, 0, 0, w, h, radius)
         pillPath(cr, RIM_W, RIM_W, Math.max(0, w - RIM_W * 2), Math.max(0, h - RIM_W * 2),
                  Math.max(0, radius - RIM_W))
-        if (this.isFocused()) {
+        if (this.isFocused() && focusRimEnabled) {
           cr.setSourceRGBA(accentRim.r, accentRim.g, accentRim.b, accentRim.a)
         } else if (compositors) {
           cr.setSourceRGBA(0, 0, 0, 0)
         } else {
           // The shell's ONE ramp, scaled to this capsule's weight — see RIM_SCALE. The
           // gradient is vertical, so its x only fixes the axis; any x on the shape does.
-          cr.setSource(glassRimGradient(w / 2, 0, h, radius, RIM_SCALE[this.rim]))
+          cr.setSource(glassRimGradient(w / 2, 0, h, radius, RIM_SCALE[this.rim] * (kitAppearance().materialSpecular?.() ?? 1)))
         }
         cr.fill()
         cr.$dispose()

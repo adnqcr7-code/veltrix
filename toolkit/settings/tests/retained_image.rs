@@ -15,6 +15,7 @@ fn image_has_one_retained_identity_clipped_pixels_and_scoped_ownership() {
             dark: true,
             reduce_transparency: false,
             window_background: "opaque".into(),
+            material: "glass".into(),
             reduced_motion: false,
             font: "Inter Variable 11".into(),
             text_scale: 1.,

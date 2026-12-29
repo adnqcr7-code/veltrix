@@ -1,8 +1,10 @@
 /**
  * Veltrix — agent pointer overlay (the fake AI cursor).
  *
- * Draws the VISUAL for computer-use pointer actions: an accent-filled cursor
- * arrow with a glass "AI" badge that pops in at the real cursor's position,
+ * Draws the VISUAL for computer-use pointer actions: a BLUE cursor arrow
+ * (owner, 2026-12-28 — always blue, whatever the accent, so "the AI is
+ * driving" reads instantly) with a glass action-label pill ("Clicking
+ * Search", "Typing") that pops in at the real cursor's position,
  * travels to the target on a gently bowed ease-in-out path, ripples when the
  * real click lands, and lingers ~4s with a pulsing accent halo before fading.
  * The halo is load-bearing, not decoration: the moment the real injection
@@ -46,7 +48,6 @@ import Theme from "../../core/ThemeManager"
 import compositor from "../../core/CompositorState"
 import agentConfig from "../../core/AgentConfig"
 import { t } from "../../core/i18n"
-import { hexToFloatRgb } from "../../common/DrawingUtils"
 import { cairoDraw } from "../../../lib/veltrix-kit/platform/cairo-draw"
 
 type Kind = "click" | "rightclick" | "move" | "scroll" | "drag"
@@ -54,7 +55,7 @@ type Phase = "hidden" | "materialize" | "travel" | "landed" | "effect" | "dragGl
 
 const FADE_IN_MS = 120
 const FADE_OUT_MS = 280
-const MATERIALIZE_MS = 160  // pop-in hold at the origin BEFORE travelling — lets the eye lock on
+const MATERIALIZE_MS = 90  // pop-in hold at the origin BEFORE travelling — lets the eye lock on
 const POP_MS = 260          // scale-overshoot window of the pop-in (overlaps into early travel)
 const RIPPLE_MS = 250
 const HALO_R = 13           // resting halo radius — where the hover arrival ring docks
@@ -197,10 +198,13 @@ export default function AgentPointer(gdkmonitor: Gdk.Monitor): Gtk.Window {
     let idlePollAcc = 0, strayBusy = false
     let lastUs = 0
     let pending: ((v: string) => void) | null = null
+    let actionLabel = ""   // "Clicking Search" — pill text; "" falls back to the AI badge
     let orphanTimer = 0
     let tickId: number | null = null
 
-    const easeInOutCubic = (t: number) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+    // Damped spring: fast attack, slight overshoot past the target, settle.
+    // Reads as a hand flicking to a point, not a tween (owner: spring motion).
+    const spring = (t: number) => 1 - Math.exp(-6.5 * t) * Math.cos(7.5 * t)
     const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3)
 
     // The user always wins, also during the linger: if the REAL cursor strays
@@ -257,7 +261,7 @@ export default function AgentPointer(gdkmonitor: Gdk.Monitor): Gtk.Window {
             const tt = Math.min(1, (nowUs - travelStart) / (travelDur * 1000))
             // Ease-in-out along a gently bowed quadratic bezier — accelerate,
             // cruise, decelerate, like a hand would; never the robotic zip.
-            const e = easeInOutCubic(tt), u = 1 - e
+            const e = spring(tt), u = 1 - e
             x = u * u * fromX + 2 * u * e * cpX + e * e * tx
             y = u * u * fromY + 2 * u * e * cpY + e * e * ty
             if (tt >= 1) {
@@ -321,11 +325,14 @@ export default function AgentPointer(gdkmonitor: Gdk.Monitor): Gtk.Window {
 
     // ── Painter (colors resolved LIVE per frame — zero hardcoded accent) ─────
     let badgeLayout: Pango.Layout | null = null
+    let badgeText = ""
     const getBadgeLayout = () => {
-        if (!badgeLayout) {
+        const want = actionLabel || t("agentPointer.badge")
+        if (!badgeLayout || badgeText !== want) {
+            badgeText = want
             // The widget's own layout inherits the user's interface font — no
             // hardcoded family (first text-in-Cairo in the repo).
-            badgeLayout = da.create_pango_layout(t("agentPointer.badge"))
+            badgeLayout = da.create_pango_layout(want)
             const fd = da.get_pango_context().get_font_description() ?? new Pango.FontDescription()
             fd.set_size(Math.round(8.5 * Pango.SCALE))
             fd.set_weight(Pango.Weight.BOLD)
@@ -343,7 +350,9 @@ export default function AgentPointer(gdkmonitor: Gdk.Monitor): Gtk.Window {
 
     da.set_draw_func(cairoDraw((_widget: any, cr: any, _w: number, _h: number) => {
         if (phase === "hidden" || alpha <= 0) return
-        const accent = hexToFloatRgb(Theme.accentHex)
+        // Always BLUE (owner, 2026-12-28): the AI cursor must read as "the
+        // agent" at a glance, independent of the user's accent choice.
+        const accent = { r: 0.10, g: 0.44, b: 1.0 }
 
         // Click ripple — an accent ring expanding from where the REAL action fired.
         // Hover arrival (`inward`) — the same ring run backwards: it starts wide and
@@ -428,13 +437,21 @@ export default function AgentPointer(gdkmonitor: Gdk.Monitor): Gtk.Window {
         const bh = th + padV * 2
         const dark = Theme.chromeIsDark
         pillPath(cr, bx, by, bw, bh)
-        const base = dark ? 0 : 1
-        cr.setSourceRGBA(base, base, base, 0.72 * alpha)
-        cr.fillPreserve()
-        cr.setSourceRGBA(1, 1, 1, (dark ? 0.22 : 0.65) * alpha)
+        if (actionLabel) {
+            // Label pill: solid blue, white text — legible over any app.
+            cr.setSourceRGBA(accent.r, accent.g, accent.b, 0.92 * alpha)
+            cr.fillPreserve()
+            cr.setSourceRGBA(1, 1, 1, 0.35 * alpha)
+        } else {
+            const base = dark ? 0 : 1
+            cr.setSourceRGBA(base, base, base, 0.72 * alpha)
+            cr.fillPreserve()
+            cr.setSourceRGBA(1, 1, 1, (dark ? 0.22 : 0.65) * alpha)
+        }
         cr.setLineWidth(1)
         cr.stroke()
-        cr.setSourceRGBA(dark ? 1 : 0.1, dark ? 1 : 0.1, dark ? 1 : 0.1, 0.95 * alpha)
+        const ink = actionLabel || dark ? 1 : 0.1
+        cr.setSourceRGBA(ink, ink, ink, 0.95 * alpha)
         cr.moveTo(bx + padH, by + padV)
         PangoCairo.show_layout(cr, layout)
     }))
@@ -447,6 +464,7 @@ export default function AgentPointer(gdkmonitor: Gdk.Monitor): Gtk.Window {
     ;(win as any).agentPointerRun = (
         runKind: Kind, gx: number, gy: number,
         gx2?: number, gy2?: number, fbx?: number, fby?: number,
+        label?: string,
     ): Promise<string> => {
         const geo = gdkmonitor.get_geometry()
         clearOrphan()
@@ -454,6 +472,7 @@ export default function AgentPointer(gdkmonitor: Gdk.Monitor): Gtk.Window {
         ripple = null
         pressed = false
         kind = runKind
+        actionLabel = (label ?? "").slice(0, 42)
         tx = gx - geo.x
         ty = gy - geo.y
         if (runKind === "drag") {
@@ -474,8 +493,9 @@ export default function AgentPointer(gdkmonitor: Gdk.Monitor): Gtk.Window {
         fromX = x
         fromY = y
         const dist = Math.hypot(tx - fromX, ty - fromY)
-        // Deliberate, hand-like pace: ~0.3s for a nudge, ~1s across the screen.
-        travelDur = Math.min(1000, 280 + dist * 0.5)
+        // Fast, hand-like pace: ~0.2s for a nudge, ~0.65s across the screen.
+        // No artificial delay — the spring does the legibility work.
+        travelDur = Math.min(650, 200 + dist * 0.35)
         // Bow the path perpendicular to the straight line (capped) — see cpX/cpY.
         const bow = Math.min(36, dist * 0.10)
         if (dist > 1) {

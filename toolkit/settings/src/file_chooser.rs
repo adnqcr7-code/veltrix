@@ -236,6 +236,9 @@ async fn run(
             (1, "image/gif"),
             (1, "image/webp"),
             (1, "image/avif"),
+            // Moving wallpapers (MP4/WebM; GIF above already counts).
+            (1, "video/mp4"),
+            (1, "video/webm"),
         ],
     )];
     let mut options = HashMap::from([

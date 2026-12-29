@@ -20,6 +20,9 @@
 #         veltrix-doctor --log [file]  # only the shell log's warnings since the last
 #                                     # start, grouped and counted (also what CI's
 #                                     # smoke job prints)
+#         veltrix-doctor --install  # only the install-integrity checks
+#                                     # (broken symlinks, stale .dev, missing
+#                                     # bundles/config); exit 1 if any problem
 #         veltrix-doctor --report [args]  # collect a bug report and open a
 #                                     # pre-filled GitHub issue (see
 #                                     # bin/veltrix-bug-report; the user reviews
@@ -73,6 +76,116 @@ log_summary() {
         }' "$file"
 }
 
+# ── Install integrity ────────────────────────────────────────────────────────
+# The 2026-12-28 greeter loop, as checks: install.sh --dev (which bootstrap.sh
+# runs from ~/Downloads) symlinked /usr/share/veltrix/config/hypr/hyprland.lua
+# into that deletable tree and skipped the system shell bundle, so deleting
+# the folder removed the compositor config AND left the shell with only a
+# stale .dev marker. Each check below names its one-line fix. Read-only.
+# VELTRIX_SYS_SHARE overrides /usr/share/veltrix (fixture probes; also how a
+# sandboxed install root is inspected). Returns 1 if any problem was found.
+install_integrity_section() {
+    local sys="${VELTRIX_SYS_SHARE:-/usr/share/veltrix}"
+    local problems=0 fix_reinstall="re-run the installer (bootstrap.sh, or ./install.sh --dev from the release tree) or 'sudo pacman -Syu veltrix && veltrix-setup'"
+    echo '```'
+    # 1. Broken symlinks anywhere under the system tree. A symlink whose
+    #    target lives in a home/Downloads tree is the brick shape even while
+    #    it still resolves, so those are flagged too (hyprland.lua below).
+    local broken="" n_broken=0 link
+    if [ -d "$sys" ]; then
+        broken="$(find "$sys" -xtype l -print 2>/dev/null | head -20)"
+        n_broken="$(find "$sys" -xtype l -print 2>/dev/null | wc -l)"
+    else
+        echo "PROBLEM: $sys does not exist — Veltrix is not installed system-wide."
+        echo "  fix: $fix_reinstall"
+        problems=$((problems + 1))
+    fi
+    if [ "$n_broken" -gt 0 ]; then
+        echo "PROBLEM: $n_broken broken symlink(s) under $sys:"
+        printf '%s\n' "$broken" | while IFS= read -r link; do
+            [ -n "$link" ] && echo "  $link -> $(readlink "$link" 2>/dev/null) (target gone)"
+        done
+        [ "$n_broken" -gt 20 ] && echo "  … and $((n_broken - 20)) more"
+        echo "  fix: $fix_reinstall — it now writes real copies, never symlinks into a source tree"
+        problems=$((problems + 1))
+    elif [ -d "$sys" ]; then
+        echo "broken symlinks under $sys: none"
+    fi
+    # 2. The compositor config the session launcher passes to Hyprland.
+    local hypr="$sys/config/hypr/hyprland.lua" target=""
+    if [ -L "$hypr" ]; then
+        target="$(readlink "$hypr" 2>/dev/null)"
+        if [ ! -e "$hypr" ]; then
+            echo "PROBLEM: Hyprland config $hypr is a BROKEN symlink -> $target"
+            echo "  This alone loops the greeter: correct password, session dies, fresh greeter."
+            echo "  fix: $fix_reinstall (installs a real copy at $hypr)"
+            problems=$((problems + 1))
+        else
+            case "$target" in
+                "$HOME"/*|*/Downloads/*|/tmp/*|/var/tmp/*|/run/media/*|/media/*|/mnt/*)
+                    echo "PROBLEM: Hyprland config $hypr symlinks into a deletable tree: -> $target"
+                    echo "  Deleting that folder breaks login. Only an explicit --dev-live-config may do this, never into Downloads."
+                    echo "  fix: $fix_reinstall (replaces the symlink with a real copy)"
+                    problems=$((problems + 1)) ;;
+                *)
+                    echo "Hyprland config: $hypr -> $target (symlink, resolves; --dev-live-config?)" ;;
+            esac
+        fi
+    elif [ -f "$hypr" ]; then
+        echo "Hyprland config: $hypr (real copy, ok)"
+    else
+        echo "PROBLEM: Hyprland config missing: $hypr"
+        echo "  fix: $fix_reinstall"
+        problems=$((problems + 1))
+    fi
+    # 3. The four bundles. The shell bundle is the fallback that makes a
+    #    stale/deleted dev tree survivable; dev installs used to skip it.
+    local name path
+    for name in "ui/shell/build/veltrix" "ui/settings/build/veltrix-settings" \
+                "ui/greeter/build/veltrix-greeter" "ui/lockscreen/build/veltrix-lock"; do
+        path="$sys/$name"
+        if [ -x "$path" ]; then
+            echo "bundle ok: $path"
+        elif [ -e "$path" ]; then
+            echo "PROBLEM: bundle not executable: $path"
+            echo "  fix: sudo chmod 755 $path — or $fix_reinstall"
+            problems=$((problems + 1))
+        else
+            echo "PROBLEM: bundle missing: $path"
+            echo "  fix: $fix_reinstall (every install now ships the system shell bundle)"
+            problems=$((problems + 1))
+        fi
+    done
+    # 4. The .dev marker: stale = points at a tree that is gone/incomplete.
+    local dev_file="$CONFIG_DIR/.dev" dev_tree=""
+    if [ -f "$dev_file" ]; then
+        dev_tree="$(cat "$dev_file" 2>/dev/null | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        if [ -f "$dev_tree/ui/shell/app.ts" ]; then
+            case "$dev_tree" in
+                */Downloads/*|/tmp/*|/var/tmp/*|/run/media/*|/media/*|/mnt/*)
+                    echo "note: .dev points into a deletable tree: $dev_tree"
+                    echo "  Login no longer depends on it (real config copy + system bundle), but deleting it ends dev mode and delta updates until bootstrap runs again." ;;
+                *)
+                    echo ".dev: $dev_tree (dev tree present)" ;;
+            esac
+        else
+            echo "PROBLEM: stale .dev — $dev_file points to '$dev_tree', which has no ui/shell/app.ts (deleted or moved?)"
+            echo "  The shell falls back to the system bundle, but dev mode and updates follow this marker."
+            echo "  fix: rm $dev_file  (stay on the system bundle) — or re-run ./install.sh --dev from the tree's new home"
+            problems=$((problems + 1))
+        fi
+    else
+        echo ".dev: absent (system bundle mode)"
+    fi
+    if [ "$problems" -eq 0 ]; then
+        echo "install integrity: OK — config and bundles are real system copies; no login path depends on a deletable tree."
+    else
+        echo "install integrity: $problems problem(s) above — fix lines are under each."
+    fi
+    echo '```'
+    [ "$problems" -eq 0 ]
+}
+
 if [ "${1:-}" = "--report" ]; then
     shift
     # Prefer the reporter next to this script (dev checkout), else PATH.
@@ -86,6 +199,13 @@ fi
 
 if [ "${1:-}" = "--log" ]; then
     log_summary "${2:-$LOG}"
+    exit $?
+fi
+
+if [ "${1:-}" = "--install" ]; then
+    echo "# Veltrix — install integrity ($(date -u '+%Y-%m-%d %H:%M UTC'))"
+    section "Install integrity (symlinks / .dev / bundles / config)"
+    install_integrity_section
     exit $?
 fi
 
@@ -110,6 +230,107 @@ section "Versions"
     echo "os:            $(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" || echo n/a)"
     echo '```'
 }
+
+
+# ── Last login ───────────────────────────────────────────────────────────────
+# One section that answers a greeter loop (correct password, fresh greeter)
+# from a TTY: the breadcrumb the session launcher left, faillock state, the
+# uwsm env files uwsm sources as shell, root-owned files under the config
+# dirs, and disk headroom. Every line degrades on its own. Overrides exist
+# for the fixture probe (scripts/dev/session-launcher-probe.sh) and for
+# running under sudo, where $USER/id name root but the home is the user's:
+#   VELTRIX_SESSION_FAILURE_FILE  breadcrumb path
+#   VELTRIX_DOCTOR_OWNER          expected owner of ~/.config files
+last_login_section() {
+    local breadcrumb="${VELTRIX_SESSION_FAILURE_FILE:-/var/tmp/veltrix/last-session-failure}"
+    local owner="${VELTRIX_DOCTOR_OWNER:-$(id -un 2>/dev/null)}"
+    local runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    echo '```'
+    if [ -r "$breadcrumb" ]; then
+        echo "last session failure ($breadcrumb):"
+        sed 's/^/  /' "$breadcrumb"
+    else
+        echo "last session failure: none recorded ($breadcrumb absent)"
+    fi
+    local log
+    for log in "$runtime/veltrix-session-load-error.log" "$runtime/veltrix-hyalo-load-error.log"; do
+        if [ -s "$log" ]; then
+            echo "session load error ($log):"
+            sed 's/^/  /' "$log"
+        fi
+    done
+    # faillock: a lockout stacked on a session bug reads as "correct
+    # password refused" — rule it in or out first.
+    if command -v faillock >/dev/null 2>&1; then
+        local flock_out flock_rows
+        flock_out="$(faillock --user "$owner" 2>&1)"
+        flock_rows="$(printf '%s\n' "$flock_out" | grep -cE '^[0-9]{4}-' || true)"
+        echo "faillock ($owner): $flock_rows recorded failure(s)"
+        [ -n "$flock_out" ] && printf '%s\n' "$flock_out" | head -8 | sed 's/^/  /'
+    else
+        echo "faillock: n/a (faillock not installed)"
+    fi
+    # uwsm env sanity: these files are sourced as shell and win over the
+    # launcher's exports, so a syntax error or a stale AQ_DRM_DEVICES node
+    # in one kills the session before Hyprland. Read-only: named, not fixed.
+    local env_file
+    for env_file in "$HOME/.config/uwsm/env" "$HOME/.config/uwsm/env-hyprland"; do
+        if [ ! -e "$env_file" ]; then
+            echo "uwsm env: $env_file absent"
+            continue
+        fi
+        if bash -n "$env_file" 2>/dev/null; then
+            echo "uwsm env: $env_file syntax ok"
+        else
+            echo "uwsm env: $env_file SYNTAX ERROR (uwsm sources it as shell — this can abort the session)"
+            bash -n "$env_file" 2>&1 | head -3 | sed 's/^/  /'
+        fi
+        local aq_line aq_value node old_ifs="$IFS"
+        aq_line="$(grep -h '^export AQ_DRM_DEVICES=' "$env_file" 2>/dev/null | tail -1)"
+        if [ -n "$aq_line" ]; then
+            aq_value="${aq_line#export AQ_DRM_DEVICES=}"
+            aq_value="${aq_value%\"}"; aq_value="${aq_value#\"}"
+            aq_value="${aq_value%\'}"; aq_value="${aq_value#\'}"
+            IFS=:
+            for node in $aq_value; do
+                [ -n "$node" ] || continue
+                [ -e "$node" ] || echo "uwsm env: AQ_DRM_DEVICES node $node in $env_file does not exist (stale — aquamarine finds no GPU)"
+            done
+            IFS="$old_ifs"
+        fi
+    done
+    if command -v uwsm >/dev/null 2>&1; then
+        if timeout 2 uwsm check is-active >/dev/null 2>&1; then
+            echo "uwsm: a Wayland session is marked active for this user"
+        else
+            echo "uwsm: no active session marked (check is-active rc=$?)"
+        fi
+    else
+        echo "uwsm: n/a (not installed)"
+    fi
+    # Root-owned files from a sudo bootstrap: uwsm/Hyprland cannot write
+    # state next to them and the session dies silently.
+    local foreign
+    # Owner compared by name via -printf, not find's -user: -user errors
+    # out on a name with no passwd entry, and this must also work when the
+    # expected owner is not who is running the doctor (sudo).
+    foreign="$(find "$HOME/.config/uwsm" "$HOME/.config/veltrix" -maxdepth 2 -printf '%u %p\n' 2>/dev/null | awk -v o="$owner" '$1 != o { sub(/^[^ ]+ /, ""); print }' | head -20)"
+    if [ -n "$foreign" ]; then
+        echo "files under ~/.config/uwsm + ~/.config/veltrix not owned by $owner:"
+        printf '%s\n' "$foreign" | sed 's/^/  /'
+    else
+        echo "config ownership: all files under ~/.config/uwsm + ~/.config/veltrix owned by $owner (or dirs absent)"
+    fi
+    echo "disk headroom:"
+    df -h "$HOME" "$runtime" 2>/dev/null | sed 's/^/  /' || echo "  n/a (df failed)"
+    echo '```'
+}
+
+section "Last login (greeter loop / session bounce)"
+last_login_section
+
+section "Install integrity (symlinks / .dev / bundles / config)"
+install_integrity_section || true
 
 section "Content Safety & Audio Filter (halal protections)"
 # Read-only: the LIVE state of the two halal protections, so a report
@@ -165,6 +386,13 @@ section "Bluetooth & screen recording"
 # path? the recorder binaries? the render node the hardware gate checks?
 codeblock sh -c "{ if systemctl is-active --quiet bluetooth.service 2>/dev/null; then echo 'bluetooth.service: active'; else echo 'bluetooth.service: inactive'; fi; rfkill list bluetooth 2>/dev/null || echo 'rfkill: n/a'; _d=\$(ls /usr/lib/dri/*_drv_video.so 2>/dev/null | tr '\n' ' '); echo \"VAAPI drivers: \${_d:-none}\"; command -v wf-recorder slurp pactl 2>/dev/null; ls -l /dev/dri/renderD128 2>/dev/null || echo 'renderD128: absent'; } 2>&1"
 
+section "Moving wallpaper (animated decode)"
+# Config is masked to shape only (no personal path): animated? caps? does the
+# static frame the greeter/lock/depth consume exist? Plus the decode chain:
+# ffmpeg for prepare, GStreamer VAAPI plugin for hardware decode (absent =
+# software decode, honest), power-profiles-daemon for the saver pause.
+codeblock sh -c "{ python3 -c \"import json,os; c=json.load(open(os.path.expanduser('~/.config/veltrix/wallpaper'))); print('animated:', bool(c.get('animated'))); print('caps:', c.get('animatedFps', 30), 'fps /', c.get('animatedMaxHeight', 1080) or 'source'); sf=c.get('staticFrame',''); print('staticFrame:', 'present' if sf and os.path.exists(sf) else 'absent')\" 2>/dev/null || echo 'wallpaper config: n/a'; command -v ffmpeg ffprobe gst-inspect-1.0 2>/dev/null; if gst-inspect-1.0 va >/dev/null 2>&1; then echo 'gst VAAPI plugin: present (hardware decode available)'; else echo 'gst VAAPI plugin: absent (software decode)'; fi; command -v powerprofilesctl >/dev/null 2>&1 && powerprofilesctl get 2>/dev/null | sed 's/^/power profile: /' || echo 'power-profiles-daemon: n/a'; } 2>&1"
+
 section "Wi-Fi"
 # One paste that answers "wifi is bad": adapter + driver, radio blocked?,
 # NetworkManager up and which backend, power-save state (the 10-veltrix.conf
@@ -195,6 +423,10 @@ for d in /sys/class/net/*/wireless; do
 done
 [ "$_found" = 1 ] || echo "adapter: none found"
 if command -v iw >/dev/null 2>&1; then iw reg get 2>/dev/null | head -3; else echo "regdomain: n/a (iw missing)"; fi
+# Configured (persistent, survives reboot) vs current (live kernel): a
+# mismatch — or nothing configured, i.e. world domain — is the "my network
+# vanished after reboot" cause, and check prints the exact fix command.
+if command -v veltrix-regdomain >/dev/null 2>&1; then veltrix-regdomain check || true; else echo "regdomain check: n/a (veltrix-regdomain missing — update Veltrix)"; fi
 # Only OUR drop-in is named: listing every conf.d file would reveal e.g.
 # anonymity mode being on, in a report meant for public pasting.
 if [ -f /etc/NetworkManager/conf.d/10-veltrix.conf ]; then echo "NM conf.d: 10-veltrix.conf present"; else echo "NM conf.d: 10-veltrix.conf MISSING"; fi
@@ -237,6 +469,64 @@ codeblock sh -c "grep -iE 'error|critical|warning|failed|exception' '$LOG' 2>/de
 
 section "Config layer (what exists in $CONFIG_DIR)"
 codeblock sh -c "ls -la '$CONFIG_DIR' 2>/dev/null"
+
+# Boot splash (Plymouth): read-only. The theme is product-layer
+# (veltrix-system / installer), so "not installed" is a normal state on a
+# desktop-only install, not a problem. Env overrides exist for fixture
+# probes, same pattern as VELTRIX_SYS_SHARE above.
+section "Boot splash (Plymouth)"
+{
+    echo '```'
+    _ply_conf="${VELTRIX_PLYMOUTH_CONF:-/etc/plymouth/plymouthd.conf}"
+    _ply_theme=""
+    [ -f "$_ply_conf" ] && _ply_theme="$(sed -n 's/^[[:space:]]*Theme=//p' "$_ply_conf" | head -1 | tr -d '[:space:]')"
+    if command -v plymouth >/dev/null 2>&1 || [ -n "${VELTRIX_PLYMOUTH_CONF:-}" ]; then
+        echo "plymouth: present; default theme: ${_ply_theme:-<unset>}"
+    else
+        echo "plymouth: not installed (desktop-only install — no boot splash, normal)"
+    fi
+    if [ "$_ply_theme" = "veltrix" ]; then
+        _ply_dir="${VELTRIX_PLYMOUTH_THEMES:-/usr/share/plymouth/themes}/veltrix"
+        _missing=""
+        for _f in veltrix.plymouth veltrix.script mark.png slit.png dot.png bar-track.png bar-fill.png pill.png bullet.png; do
+            [ -s "$_ply_dir/$_f" ] || _missing="$_missing $_f"
+        done
+        if [ -n "$_missing" ]; then
+            echo "PROBLEM: veltrix theme is default but files are missing:$_missing"
+            echo "  fix: reinstall the theme (boot/install-boot-theme.sh) or roll back: plymouth-set-default-theme -R \$(cat /etc/plymouth/veltrix-previous-theme 2>/dev/null || echo bgrt)"
+        else
+            echo "veltrix theme files: complete in $_ply_dir"
+        fi
+        _prev="$(cat "$(dirname "$_ply_conf")/veltrix-previous-theme" 2>/dev/null)"
+        echo "previous theme (rollback target): ${_prev:-<none recorded>}"
+    fi
+    _mk="${VELTRIX_MKINITCPIO_CONF:-/etc/mkinitcpio.conf}"
+    if [ -f "$_mk" ]; then
+        if grep -q '\bplymouth\b' "$_mk"; then echo "mkinitcpio plymouth hook: present"; else echo "mkinitcpio plymouth hook: ABSENT (splash cannot show; veltrix-system owns this)"; fi
+    fi
+    _cmdline="${VELTRIX_CMDLINE:-/proc/cmdline}"
+    if [ -r "$_cmdline" ]; then
+        if grep -qw splash "$_cmdline"; then echo "kernel cmdline: splash present"; else echo "kernel cmdline: no splash (text boot; installer adds it to Veltrix entries only)"; fi
+    fi
+    echo '```'
+}
+
+# Cloud storage (bin/veltrix-cloud): rclone presence, saved-sign-in perms,
+# each mount's health, in plain words. The helper owns the checks (and fixes
+# config perms to 600); doctor only prints them. Sibling path first so a dev
+# checkout reports on its own helper, installed name as the fallback.
+section "Cloud storage"
+{
+    echo '```'
+    _cloud="$(dirname "$0")/veltrix-cloud"
+    [ -x "$_cloud" ] || _cloud="$(command -v veltrix-cloud || true)"
+    if [ -n "${_cloud:-}" ]; then
+        "$_cloud" doctor --plain 2>&1 || true
+    else
+        echo "veltrix-cloud: not installed — cloud storage unavailable"
+    fi
+    echo '```'
+}
 
 echo
 echo "_Generated by veltrix-doctor. Personal values (wallpaper, pinned apps,"

@@ -22,10 +22,23 @@ export function makeAvatar(size: number, cssClasses: string[] = ["greeter-avatar
   const picture = new Gtk.Picture({
     width_request: size,
     height_request: size,
-    content_fit: Gtk.ContentFit.SCALE_DOWN,
-    can_shrink: false,
+    hexpand: true,
+    vexpand: true,
+    content_fit: Gtk.ContentFit.COVER,
+    can_shrink: true,
+  })
+  // Wrap the Gtk.Picture in a rounded container with overflow: HIDDEN so GTK4
+  // actually clips the photo to the circle/squircle instead of drawing a square
+  // image inside a white border ring.
+  const pictureClip = new Gtk.Box({
+    width_request: size,
+    height_request: size,
+    halign: Gtk.Align.CENTER,
+    valign: Gtk.Align.CENTER,
+    overflow: Gtk.Overflow.HIDDEN,
     css_classes: cssClasses,
   })
+  pictureClip.append(picture)
   // Same glyph as Settings → Users (the shipped Lucide user-round.svg), so all
   // three surfaces show the SAME person icon — the old theme icon
   // (avatar-default-symbolic) came from Adwaita/the icon theme and looked
@@ -66,7 +79,7 @@ export function makeAvatar(size: number, cssClasses: string[] = ["greeter-avatar
         if (w !== h) pixbuf = pixbuf.new_subpixbuf((w - side) >> 1, (h - side) >> 1, side, side)
         pixbuf = pixbuf.scale_simple(size, size, GdkPixbuf.InterpType.BILINEAR)!
         picture.set_paintable(Gdk.Texture.new_for_pixbuf(pixbuf))
-        show(picture)
+        show(pictureClip)
         return
       } catch (_) { /* unreadable/corrupt file → glyph */ }
     }

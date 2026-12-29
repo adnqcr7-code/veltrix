@@ -727,14 +727,20 @@ export function visibleNetworks(limit = 12): NM.AccessPoint[] {
         .slice(0, limit)
 }
 
+/** Ask NM to rescan. REJECTS with nmcli's stderr when it cannot (radio
+ *  off, NM down, scan already running): swallowing that made Settings'
+ *  Scan button look dead and the empty list look like "no networks".
+ *  Fire-and-forget callers catch it themselves. */
 export function rescan(): Promise<string> {
-    return execAsync(["nmcli", "device", "wifi", "rescan"]).catch(() => "")
+    return execAsync(["nmcli", "device", "wifi", "rescan"])
 }
 
 /** Turn the WiFi radio on/off. The one true way — replaces direct `.enabled`
- *  assignment and ad-hoc `nmcli radio` / bash one-liners scattered across UI. */
+ *  assignment and ad-hoc `nmcli radio` / bash one-liners scattered across UI.
+ *  REJECTS on failure, same reason as rescan(): a switch that silently
+ *  snaps back with no explanation reads as broken. */
 export function setWifiEnabled(on: boolean): Promise<string> {
-    return execAsync(["nmcli", "radio", "wifi", on ? "on" : "off"]).catch(() => "")
+    return execAsync(["nmcli", "radio", "wifi", on ? "on" : "off"])
 }
 
 /** Flip the WiFi radio based on its current state. */

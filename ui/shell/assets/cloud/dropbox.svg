@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <!-- dropbox provider logo, drawn in-repo as vector paths for nominative identification of the service the user connects. -->
+  <rect x="1" y="1" width="46" height="46" rx="11" fill="#ffffff"/>
+
+  <g fill="#0061ff">
+    <polygon points="15,9 24,15.5 15,22 6,15.5"/>
+    <polygon points="33,9 42,15.5 33,22 24,15.5"/>
+    <polygon points="6,24.5 15,31 24,24.5 15,18" transform="translate(0,4)"/>
+    <polygon points="42,24.5 33,31 24,24.5 33,18" transform="translate(0,4)"/>
+    <polygon points="15,34.5 24,41 33,34.5 33,38.5 24,45 15,38.5" transform="translate(0,-5)"/>
+  </g>
+</svg>

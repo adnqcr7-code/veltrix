@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Veltrix
+Description=Veltrix boot animation: glowing dot, V slit of light, mark settles, thin progress bar. No text during boot.
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/veltrix
+ScriptFile=/usr/share/plymouth/themes/veltrix/veltrix.script

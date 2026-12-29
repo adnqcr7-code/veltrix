@@ -741,11 +741,25 @@ button.veltrix-icon-btn.sidebar-toggle {
 }
 
 // The window's own controls (`normalWindowControls`, platform/window-controls.ts):
-// the kit's icon button, but with a SMALL radius — a normal rectangular button,
-// not a circle. The icon is always visible, and there is no colour on any of
-// them: close, minimize and maximize all read the same.
-button.veltrix-window-control {
-    border-radius: $veltrix-radius-xs;
+// Keep all three title bar actions legible even on inactive windows.
+.veltrix-window-controls button.veltrix-window-control {
+    min-width: 36px;
+    min-height: 30px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--veltrix-text);
+    box-shadow: none;
+    transition: background-color 100ms ease;
+    image { color: inherit; opacity: 1; }
+    &:backdrop { color: var(--veltrix-text-secondary); }
+    &:hover { background: var(--veltrix-surface-active); }
+    &:active { background: var(--veltrix-surface-raised); }
+    &.veltrix-window-control--close:hover {
+        background: var(--veltrix-danger);
+        color: white;
+    }
 }
 
 // .veltrix-window-sidebar-scroll has no rules on purpose: the sidebar is a

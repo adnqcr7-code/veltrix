@@ -50,16 +50,18 @@ const buildContent = (size: WidgetSize, budget: ContentBudget): Gtk.Widget => {
 
 // ── Detail: presets when idle, countdown + pause/cancel when running ────────
 //
-// Rebuilt on every service emission while open (the tick is 1 Hz, the tree
-// is a dozen widgets). Focus is restored by role, not by widget: the
-// button that had focus is named in `focusedRole` and its replacement
-// grabs focus — the wifi panel's rule, at this panel's scale.
-
+// Update the timer in place to preserve pointer and keyboard focus.
 function buildDetail(_onClose: () => void): Gtk.Widget {
     const outer = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 0, hexpand: true })
     let focusedRole: string | null = null
+    let phase = ""
+    let minutes = 30
+    let tick = () => {}
 
     const rebuild = () => {
+        if (phase === focusService.phase) { tick(); return }
+        phase = focusService.phase
+        tick = () => {}
         let child = outer.get_first_child()
         while (child) { outer.remove(child); child = outer.get_first_child() }
 
@@ -67,7 +69,7 @@ function buildDetail(_onClose: () => void): Gtk.Widget {
             const btn = new Gtk.Button({ label, css_classes: classes, hexpand: true })
             btn.connect("clicked", () => { focusedRole = role; onClick() })
             btn.connect("state-flags-changed", () => { if (btn.is_focus()) focusedRole = role })
-            if (focusedRole === role) btn.grab_focus()
+            if (focusedRole === role) btn.connect("map", () => btn.grab_focus())
             return btn
         }
 
@@ -78,19 +80,28 @@ function buildDetail(_onClose: () => void): Gtk.Widget {
                 halign: Gtk.Align.CENTER, margin_top: 8, margin_bottom: 4,
             })
             outer.append(countdown)
-            outer.append(new Gtk.Label({
-                label: focusService.phase === "paused"
-                    ? t("focus.timer.paused").replace("%s", focusService.countdown())
-                    : t("focus.timer.dnd-note"),
-                css_classes: ["veltrix-row-subtitle"],
-                halign: Gtk.Align.CENTER, margin_bottom: 8, wrap: true,
-            }))
+            const progress = new Gtk.ProgressBar({ css_classes: ["focus-progress"], margin_bottom: 8 })
+            outer.append(progress)
+            const detail = new Gtk.Label({ css_classes: ["veltrix-row-subtitle"], margin_bottom: 8 })
+            outer.append(detail)
+            const extend = roleButton("extend", t("focus.extend"), ["veltrix-menu-row", "veltrix-confirm-secondary"], () => focusService.extend())
+            tick = () => {
+                countdown.label = focusService.countdown()
+                const total = Math.max(1, focusService.durationMin)
+                progress.fraction = Math.max(0, Math.min(1, 1 - focusService.remainingMs() / (total * 60000)))
+                detail.label = focusService.phase === "paused"
+                    ? t("focus.timer.paused").replace("%s", countdown.label)
+                    : t("focus.timer.preset").replace("%s", String(total)) + " · " + Math.floor(progress.fraction * 100) + "%"
+                extend.sensitive = total <= 175
+            }
+            tick()
             const row = new Gtk.Box({ spacing: 8, homogeneous: true, margin_bottom: 4 })
             row.append(focusService.phase === "paused"
                 ? roleButton("pause", t("focus.timer.resume"), ["veltrix-menu-row", "veltrix-confirm-primary"], () => focusService.resume())
                 : roleButton("pause", t("focus.timer.pause"), ["veltrix-menu-row", "veltrix-confirm-secondary"], () => focusService.pause()))
             row.append(roleButton("cancel", t("focus.timer.cancel"), ["veltrix-menu-row", "veltrix-confirm-secondary"], () => focusService.cancel()))
             outer.append(row)
+            outer.append(extend)
             return
         }
 
@@ -107,6 +118,19 @@ function buildDetail(_onClose: () => void): Gtk.Widget {
                 () => focusService.start(min)))
         }
         outer.append(presets)
+        const custom = new Gtk.Box({ spacing: 6, margin_bottom: 8 })
+        const duration = new Gtk.Label({ hexpand: true, css_classes: ["veltrix-row-title"] })
+        const change = (delta: number) => {
+            minutes = Math.min(180, Math.max(1, minutes + delta))
+            duration.label = t("focus.timer.preset").replace("%s", String(minutes))
+        }
+        change(0)
+        const secondary = ["veltrix-menu-row", "veltrix-confirm-secondary"]
+        custom.append(roleButton("less", "−", secondary, () => change(-1)))
+        custom.append(duration)
+        custom.append(roleButton("more", "+", secondary, () => change(1)))
+        custom.append(roleButton("start", t("focus.start"), ["veltrix-menu-row", "veltrix-confirm-primary"], () => focusService.start(minutes)))
+        outer.append(custom)
         outer.append(new Gtk.Label({
             label: t("focus.timer.dnd-note"),
             css_classes: ["veltrix-row-subtitle"],
@@ -139,7 +163,7 @@ const focusWidget: AtomicWidget = {
     buildBarContent,
     buildCCDetail: buildDetail,
     ccDetailSwitch: buildMasterSwitch,
-    ccDetailRows: 3,
+    ccDetailRows: 4,
     getActive: dontDisturb,
     watchActive: subscribe,
     // Active = Do Not Disturb on. Fixed in the CC, so "When active" can be offered:

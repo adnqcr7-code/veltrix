@@ -1,0 +1,455 @@
+@use 'base' as *;
+
+/* Finder — macOS Finder structure, Veltrix identity (design2, 2026-12-28).
+   Killed first idea: grey mac-clone + #0a84ff electric selection.
+   Chosen: navy-tinted graphite materials (sidebar/toolbar/footer are a
+   deeper navy-tint slab than content, like macOS sidebar vibrancy but
+   brand-tinted), logo blue (#027CFE→#0333BB) spent ONLY on selection,
+   focus and the sidebar glyphs. Neutrals come from --veltrix-* so light
+   mode flips through the same sheet; brand literals are mode-independent. */
+window.veltrix-finder-window,
+.finder-root {
+    color: var(--veltrix-text);
+    label { color: inherit; }
+}
+
+.finder-root {
+    background: transparent;
+
+    /* ── Toolbar: one band, everything optically centred ── */
+    .finder-toolbar {
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--veltrix-border);
+        background: rgba(10, 30, 64, 0.11);
+    }
+    .finder-title {
+        color: var(--veltrix-text);
+        font-size: 15px;
+        font-weight: $fw-semibold;
+        letter-spacing: -0.01em;
+        margin-left: 4px;
+    }
+    button.finder-tool-btn {
+        @include veltrix-reset;
+        min-width: 28px;
+        min-height: 26px;
+        padding: 4px 6px;
+        border-radius: 7px;
+        color: var(--veltrix-text-dim);
+        &:hover { background: var(--veltrix-state-hover); color: var(--veltrix-text); }
+        &:active { background: var(--veltrix-state-pressed); }
+        &:disabled { opacity: 0.28; }
+    }
+    button.finder-tool-text-btn {
+        @include veltrix-reset;
+        padding: 4px 11px;
+        min-height: 26px;
+        border-radius: 7px;
+        font-size: 12px;
+        font-weight: $fw-medium;
+        color: var(--veltrix-text);
+        background: var(--veltrix-surface);
+        border: 1px solid var(--veltrix-border);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+        &:hover { background: var(--veltrix-surface-hover); }
+        &:active { background: var(--veltrix-surface-active); }
+        &:disabled { opacity: 0.35; box-shadow: none; }
+    }
+    /* Segmented view switch: recessed track, raised active segment */
+    .finder-view-switch {
+        background: var(--veltrix-surface-back);
+        border: 1px solid var(--veltrix-border);
+        border-radius: 8px;
+        padding: 2px;
+    }
+    button.finder-view-btn {
+        @include veltrix-reset;
+        min-width: 32px;
+        min-height: 22px;
+        padding: 2px 7px;
+        border-radius: 6px;
+        opacity: 0.62;
+        &:hover { opacity: 0.9; }
+        &.active {
+            background: var(--veltrix-surface-raised);
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+            opacity: 1;
+        }
+    }
+    .finder-search {
+        background: var(--veltrix-surface);
+        border: 1px solid var(--veltrix-border);
+        border-radius: 8px;
+        padding: 0 9px;
+        min-height: 28px;
+        min-width: 184px;
+        &:focus-within {
+            border-color: #027cfe;
+            box-shadow: 0 0 0 3px rgba(2, 124, 254, 0.28);
+        }
+        > text {
+            background: transparent;
+            color: var(--veltrix-text);
+            caret-color: #027cfe;
+            font-size: 13px;
+        }
+    }
+
+    /* ── Sidebar: deeper navy-tint slab, pill selection ── */
+    .finder-sidebar {
+        background: rgba(10, 30, 64, 0.15);
+        border-right: 1px solid var(--veltrix-border);
+        padding: 10px 10px 12px;
+    }
+    .finder-side-section {
+        color: var(--veltrix-text-dim);
+        font-size: 11px;
+        font-weight: $fw-semibold;
+        letter-spacing: 0.02em;
+        margin: 16px 8px 5px;
+        &:first-child { margin-top: 2px; }
+    }
+    button.finder-side-row {
+        @include veltrix-reset;
+        color: var(--veltrix-text);
+        padding: 3px 8px;
+        margin: 1px 0;
+        border-radius: 7px;
+        min-height: 28px;
+        &:hover { background: var(--veltrix-state-hover); }
+        &.selected {
+            background: rgba(2, 124, 254, 0.20);
+            box-shadow: inset 0 0 0 1px rgba(2, 124, 254, 0.22);
+            .finder-side-label { font-weight: $fw-semibold; }
+        }
+    }
+    .finder-side-label { font-size: 13px; color: var(--veltrix-text); }
+    /* Subtle identity at the foot of the sidebar: mark + name, dim */
+    .finder-brand {
+        margin: 10px 8px 0;
+        padding-top: 10px;
+        border-top: 1px solid var(--veltrix-border);
+    }
+    .finder-brand-label {
+        font-size: 11px;
+        font-weight: $fw-medium;
+        color: var(--veltrix-text-dim);
+    }
+
+    .finder-content { background: transparent; }
+    .finder-scroll, .finder-scroll > viewport { @include veltrix-reset; background: transparent; }
+    .finder-empty { font-size: 13px; color: var(--veltrix-text-dim); }
+
+    /* ── Icon view: tighter grid, label pill only when selected ── */
+    .finder-icon-cell {
+        padding: 6px 2px;
+        border-radius: 10px;
+        .finder-icon-wrap { padding: 5px 7px; border-radius: 10px; }
+        &.selected {
+            .finder-icon-wrap { background: rgba(2, 124, 254, 0.18); }
+            .finder-icon-label {
+                background: #0355f9;
+                color: #ffffff;
+                border-radius: 5px;
+            }
+        }
+    }
+    .finder-icon-label { font-size: 12px; padding: 1px 6px; color: var(--veltrix-text); }
+
+    /* ── List view: 26px rows, whisper zebra, logo-blue selection ── */
+    .finder-list-header {
+        padding: 6px 14px;
+        border-bottom: 1px solid var(--veltrix-border);
+        background: rgba(10, 30, 64, 0.10);
+    }
+    button.finder-col-head {
+        @include veltrix-reset;
+        font-size: 11px;
+        font-weight: $fw-semibold;
+        letter-spacing: 0.01em;
+        color: var(--veltrix-text-dim);
+        padding: 1px 0;
+        &:hover { color: var(--veltrix-text); }
+    }
+    .finder-list-row {
+        padding: 3px 14px;
+        min-height: 26px;
+        &.alt { background: rgba(2, 124, 254, 0.045); }
+        &.selected {
+            background: linear-gradient(to bottom, #027cfe, #0355f9);
+            label { color: #ffffff; }
+        }
+    }
+    .finder-list-name { color: var(--veltrix-text); font-size: 13px; }
+    .finder-list-dim { font-size: 12px; color: var(--veltrix-text-dim); }
+
+    /* ── Column + gallery ── */
+    .finder-column { border-right: 1px solid var(--veltrix-border); }
+    .finder-column-row {
+        padding: 3px 9px;
+        margin: 1px 6px;
+        min-height: 26px;
+        border-radius: 7px;
+        &:hover { background: var(--veltrix-state-hover); }
+        &.selected {
+            background: linear-gradient(to bottom, #027cfe, #0355f9);
+            label { color: #ffffff; }
+        }
+    }
+    .finder-preview { padding: 24px 18px; background: rgba(10, 30, 64, 0.10); }
+    .finder-preview-name {
+        color: var(--veltrix-text); font-size: 15px; font-weight: $fw-semibold;
+        letter-spacing: -0.01em;
+    }
+    .finder-preview-meta { font-size: 12px; color: var(--veltrix-text-dim); }
+    /* Gallery stage: the preview sits on a card, not in a void */
+    .finder-stage {
+        background: var(--veltrix-surface-back);
+        border: 1px solid var(--veltrix-border);
+        border-radius: 16px;
+        padding: 30px 48px 24px;
+        margin: 22px;
+    }
+    .finder-filmstrip {
+        padding: 10px 14px;
+        border-top: 1px solid var(--veltrix-border);
+        background: rgba(10, 30, 64, 0.12);
+    }
+    .finder-strip-cell {
+        padding: 6px 5px 4px;
+        border-radius: 9px;
+        &:hover { background: var(--veltrix-state-hover); }
+        &.selected {
+            background: rgba(2, 124, 254, 0.18);
+            box-shadow: inset 0 0 0 1.5px #027cfe;
+            .finder-strip-label { color: var(--veltrix-text); font-weight: $fw-medium; }
+        }
+    }
+    .finder-strip-label { font-size: 11px; color: var(--veltrix-text-dim); }
+
+    /* ── One footer bar: path left, status right ── */
+    .finder-footer {
+        padding: 4px 10px;
+        border-top: 1px solid var(--veltrix-border);
+        background: rgba(10, 30, 64, 0.11);
+    }
+    .finder-pathbar { background: transparent; }
+    button.finder-crumb {
+        @include veltrix-reset;
+        padding: 2px 6px;
+        border-radius: 5px;
+        &:hover { background: var(--veltrix-state-hover); }
+    }
+    .finder-crumb-label { font-size: 12px; color: var(--veltrix-text-dim); }
+    .finder-crumb-current { font-size: 12px; font-weight: $fw-medium; color: var(--veltrix-text); }
+    .finder-crumb-sep { font-size: 12px; color: var(--veltrix-text-disabled); }
+    .finder-statusbar {
+        font-size: 11px;
+        color: var(--veltrix-text-dim);
+        padding: 2px 4px;
+    }
+}
+
+/* ── design3 (2026-12-28): Home dashboard + depth pass ────────────────────
+   Concept: screenshots-macos/design3/finder/concept-finder-settings.png
+   (from design-reference/desktop-concept.webp). Cards get real depth —
+   gradient face, hairline, top inset highlight, soft navy shadow — the
+   sidebar becomes a gradient slab with a storage foot, and type steps up
+   only where the concept does (greeting 28, section 13 semibold). */
+.finder-root {
+    .finder-toolbar { padding: 10px 14px; }
+    .finder-title { margin-left: 0; }
+    .finder-search {
+        box-shadow: inset 0 1px 3px rgba(2, 8, 24, 0.22);
+        min-width: 200px;
+    }
+
+    .finder-sidebar {
+        background: linear-gradient(to bottom, rgba(10, 30, 64, 0.22), rgba(10, 30, 64, 0.12));
+        padding: 12px 12px 14px;
+    }
+    button.finder-side-row {
+        min-height: 30px;
+        border-radius: 8px;
+        padding: 4px 9px;
+        &.selected {
+            background: linear-gradient(to bottom, rgba(2, 124, 254, 0.34), rgba(3, 85, 249, 0.26));
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16),
+                inset 0 0 0 1px rgba(2, 124, 254, 0.30),
+                0 2px 8px rgba(3, 51, 187, 0.22);
+        }
+    }
+    .finder-storage {
+        margin: 12px 8px 0;
+        padding-top: 12px;
+        border-top: 1px solid var(--veltrix-border);
+    }
+    progressbar.finder-storage-bar {
+        trough {
+            min-height: 5px;
+            border-radius: 9999px;
+            background: var(--veltrix-surface-raised);
+            box-shadow: inset 0 1px 2px rgba(2, 8, 24, 0.30);
+        }
+        progress {
+            min-height: 5px;
+            border-radius: 9999px;
+            background: linear-gradient(to right, #0355f9, #027cfe);
+        }
+    }
+    .finder-storage-label { font-size: 11px; color: var(--veltrix-text-dim); }
+
+    /* Home dashboard */
+    .finder-home { padding: 28px 32px 30px; }
+    .finder-home-head { margin-bottom: 6px; }
+    .finder-greeting {
+        font-size: 28px;
+        font-weight: $fw-semibold;
+        letter-spacing: -0.02em;
+        color: var(--veltrix-text);
+    }
+    .finder-home-date { font-size: 13px; color: var(--veltrix-text-dim); }
+    button.finder-home-tab {
+        @include veltrix-reset;
+        padding: 4px 13px;
+        min-height: 26px;
+        border-radius: 9999px;
+        font-size: 12px;
+        font-weight: $fw-medium;
+        color: var(--veltrix-text-dim);
+        &:hover { background: var(--veltrix-state-hover); color: var(--veltrix-text); }
+        &.active {
+            background: linear-gradient(to bottom, #027cfe, #0355f9);
+            color: #ffffff;
+            box-shadow: 0 2px 8px rgba(3, 85, 249, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+        }
+    }
+    .finder-home-section {
+        font-size: 13px;
+        font-weight: $fw-semibold;
+        letter-spacing: -0.005em;
+        color: var(--veltrix-text);
+        margin: 24px 2px 12px;
+    }
+    button.finder-card {
+        @include veltrix-reset;
+        padding: 24px 14px 19px;
+        border-radius: 16px;
+        background: linear-gradient(to bottom, var(--veltrix-surface-hover), var(--veltrix-surface-back));
+        border: 1px solid var(--veltrix-border);
+        box-shadow: 0 10px 26px rgba(3, 20, 50, 0.26), 0 2px 6px rgba(3, 20, 50, 0.16),
+            inset 0 1px 0 rgba(255, 255, 255, 0.12);
+        transition: background 160ms ease, box-shadow 160ms ease;
+        &:hover {
+            background: linear-gradient(to bottom, var(--veltrix-surface-active), var(--veltrix-surface));
+            border-color: rgba(2, 124, 254, 0.45);
+            box-shadow: 0 14px 32px rgba(3, 20, 50, 0.32), 0 3px 8px rgba(3, 20, 50, 0.18),
+                inset 0 1px 0 rgba(255, 255, 255, 0.16);
+        }
+        &:active { background: var(--veltrix-surface-active); }
+        &:focus-visible { box-shadow: 0 0 0 3px rgba(2, 124, 254, 0.35); }
+    }
+    .finder-card-icon { margin-bottom: 10px; }
+    .finder-card-name {
+        font-size: 14px;
+        font-weight: $fw-semibold;
+        letter-spacing: -0.01em;
+        color: var(--veltrix-text);
+    }
+    .finder-card-meta { font-size: 12px; color: var(--veltrix-text-dim); }
+    button.finder-smart-card { padding: 18px 18px 16px; }
+    .finder-smart-icon { margin-bottom: 12px; }
+
+    /* Icon/list depth: hover wash on cells, calmer zebra, taller rows */
+    .finder-icon-cell {
+        &:hover { background: var(--veltrix-state-hover); }
+        &.selected .finder-icon-wrap {
+            box-shadow: inset 0 0 0 1px rgba(2, 124, 254, 0.35);
+        }
+    }
+    .finder-list-row {
+        min-height: 28px;
+        padding: 4px 16px;
+        &.alt { background: rgba(2, 124, 254, 0.035); }
+    }
+    .finder-footer { padding: 5px 12px; }
+}
+.finder-root {
+    /* Title mark on a light plate so the navy half of the V reads on navy */
+    .finder-title-mark {
+        background: #f4f7fc;
+        border: 1px solid var(--veltrix-border);
+        border-radius: 6px;
+        padding: 2px 3px;
+    }
+}
+
+/* ── Cloud locations (Finder.tsx Locations + Home cloud cards) ──────────
+   Provider chip, honest offline/error state line, greyed offline row.
+   Scoped under .finder-root like the rest of this sheet. */
+.finder-root {
+    .finder-cloud-logo {
+        border-radius: 5px;
+        &.offline { opacity: 0.55; }
+    }
+    .finder-cloud-chip {
+        font-size: 10px;
+        font-weight: $fw-semibold;
+        letter-spacing: 0.02em;
+        color: var(--veltrix-text-dim);
+        background: var(--veltrix-surface);
+        border: 1px solid var(--veltrix-border);
+        border-radius: 999px;
+        padding: 1px 7px;
+    }
+    button.finder-cloud-row.offline {
+        .finder-side-label { color: var(--veltrix-text-dim); }
+        .finder-cloud-chip { opacity: 0.65; }
+    }
+    .finder-side-state {
+        font-size: 11px;
+        color: var(--veltrix-text-dim);
+        margin-left: 26px;
+        &.error { color: var(--veltrix-danger); }
+    }
+    button.finder-add-cloud .finder-side-label { color: var(--veltrix-text-dim); }
+    button.finder-empty-trash-btn { color: var(--veltrix-danger); }
+}
+
+/* ── fix1 (2026-12-28, Dell bug photo): navy glass + traffic lights ─────
+   The photo was Nautilus, but Finder itself still read graphite: the root
+   was transparent over the shell's graphite glass. The concept window is
+   navy glass end to end — toolbar, sidebar and content one material,
+   hairlines only. Traffic lights are the fallback row (Hyprland); on
+   Hyalo the compositor draws its controls in the same left slot. */
+.finder-root {
+    background: var(--mac-liquid-sheen),
+        linear-gradient(to bottom,
+        var(--mac-material-window, rgba(14, 27, 50, 0.92)),
+        var(--mac-material-sidebar, rgba(12, 24, 44, 0.94)));
+    .finder-toolbar {
+        background: transparent;
+        border-bottom: 1px solid var(--mac-separator, var(--veltrix-border));
+        padding: 9px 14px;
+    }
+    .finder-sidebar {
+        background: transparent;
+        border-right: 1px solid var(--mac-separator, var(--veltrix-border));
+    }
+    .finder-footer {
+        background: transparent;
+        border-top: 1px solid var(--mac-separator, var(--veltrix-border));
+    }
+    /* The asset carries its plate; no CSS box around it (that stretched it). */
+    .finder-title-mark { color: var(--veltrix-text-secondary); background: transparent; border: none; padding: 0; }
+    .finder-avatar {
+        min-width: 28px;
+        min-height: 28px;
+        border-radius: 9999px;
+        background: linear-gradient(to bottom, #0355f9, #0333bb);
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: $fw-semibold;
+    }
+
+}

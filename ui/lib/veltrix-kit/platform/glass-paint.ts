@@ -325,7 +325,12 @@ export const drawGlassEdgeLight = (
     if (width <= 0 || (alpha <= 0 && clear <= 0)) return
     const reach = Math.min(width, Math.min(w, h) / 2 - 1)
     if (reach <= 0) return
-    const steps = Math.max(2, Math.round(reach * 2))   // half-pixel rings
+    // Half-pixel rings, capped at 20: Liquid Glass reaches 14 px in, and 28
+    // rings would cost ~40% more than the shipped edge on every dock repaint
+    // (magnification repaints the capsule per frame; measured on CPU Cairo).
+    // At the cap the rings are 0.7 px — the quadratic fall-off still reads
+    // smooth — and the shipped width (10) is untouched.
+    const steps = Math.min(20, Math.max(2, Math.round(reach * 2)))
     const step = reach / steps
     const cx = x + w / 2
     const { r: lr, g: lg, b: lb } = GLASS_SPECULAR

@@ -6,10 +6,10 @@ usage: settings-tokens-check.py OUT_DIR
   colour set: a token used but defined nowhere is a declaration GTK silently drops (the
   installer shipped a hover that did nothing that way — token-contract-check.mjs).
 - One set per input of the engine: accents × dark/light × reduce transparency × window
-  transparency, each combination once.
+  transparency × material (effective), each combination once.
 - The mode really changes the ink, and the accent really reaches --veltrix-accent.
 - The static half carries the radius ladder and the type ramp.
-- The glass (glass.json, D7): one variant per dark/light × reduce transparency, each with the
+- The glass (glass.json, D7): one variant per dark/light × reduce transparency × material, each with the
   Control Center's veil (none with reduce transparency) and the
   same pieces, `panel` among them; each piece's steps start at side 0 and grow; the sized
   pieces really follow the size in the dark face, reduce transparency really makes them solid,
@@ -46,8 +46,9 @@ if len(used) < 10:
 
 sets = colors['sets']
 accents = colors['accents']
-want = set(product(accents, [True, False], [False, True], ['opaque', 'tinted', 'translucent']))
-got = [(s['accent'], s['dark'], s['reduceTransparency'], s['windowBackground']) for s in sets]
+MATERIALS = ['liquid', 'glass', 'frosted', 'solid']
+want = set(product(accents, [True, False], [False, True], ['opaque', 'tinted', 'translucent'], MATERIALS))
+got = [(s['accent'], s['dark'], s['reduceTransparency'], s['windowBackground'], s.get('material')) for s in sets]
 if set(got) != want or len(got) != len(want):
     fail.append(f'{len(got)} sets for {len(want)} engine inputs')
 
@@ -61,7 +62,8 @@ for s in sets:
         break
 
 pick = lambda dark: next(s['tokens'] for s in sets if s['accent'] == 'cyan' and s['dark'] == dark
-                         and not s['reduceTransparency'] and s['windowBackground'] == 'translucent')
+                         and not s['reduceTransparency'] and s['windowBackground'] == 'translucent'
+                         and s.get('material') == 'glass')
 if pick(True).get('--veltrix-text') == pick(False).get('--veltrix-text'):
     fail.append('dark and light sets have the same --veltrix-text')
 
@@ -69,9 +71,9 @@ if 'RADIUS' not in static.get('ts', {}) or 'fs-body' not in static.get('scss', {
     fail.append('static: no RADIUS (tokens.ts) or fs-body (_tokens.scss)')
 
 variants = glass.get('variants', [])
-keys = [(v['dark'], v['reduceTransparency']) for v in variants]
-if sorted(keys) != sorted(product([True, False], [False, True])):
-    fail.append(f'glass: variants {keys}, want dark/light × reduce transparency once each')
+keys = [(v['dark'], v['reduceTransparency'], v.get('material')) for v in variants]
+if sorted(keys) != sorted(product([True, False], [False, True], MATERIALS)):
+    fail.append(f'glass: variants {keys}, want dark/light × reduce transparency × material once each')
 pieces = {frozenset(v['pieces']) for v in variants}
 if len(pieces) != 1 or 'panel' not in next(iter(pieces), ()):
     fail.append(f'glass: the variants carry different pieces, or no panel: {[sorted(p) for p in pieces]}')
@@ -83,7 +85,7 @@ for v in variants:
 for b in ('panel', 'popover'):
     if not isinstance(glass.get('blur', {}).get(b, {}).get('passes'), int):
         fail.append(f'glass: no {b} blur')
-variant = lambda dark, reduce: next((v for v in variants if v['dark'] == dark and v['reduceTransparency'] == reduce), None)
+variant = lambda dark, reduce, material='glass': next((v for v in variants if v['dark'] == dark and v['reduceTransparency'] == reduce and v.get('material') == material), None)
 if all(variant(d, r) for d, r in product([True, False], [False, True])) and not fail:
     panel = lambda d, r: variant(d, r)['pieces']['panel']
     if len(panel(True, False)) < 2:
@@ -105,6 +107,14 @@ if all(variant(d, r) for d, r in product([True, False], [False, True])) and not 
             fail.append(f"glass: no veil a reader can apply (dark={d}: {variant(d, False).get('veil')})")
         if variant(d, True).get('veil') is not None:
             fail.append(f'glass: reduce transparency still casts the veil (dark={d})')
+    # The material really moves the glass: liquid refracts more than glass,
+    # frosted washes the panel, solid is opaque and measures no ink.
+    if not (variant(True, False, 'liquid')['glass']['refraction'] > variant(True, False)['glass']['refraction']):
+        fail.append('glass: liquid does not refract more than glass')
+    if not (variant(True, False, 'frosted')['pieces']['panel'][-1]['tone']['wash']['a'] > 0.5):
+        fail.append('glass: frosted panel carries no wash')
+    if variant(True, False, 'solid').get('ink') is not None:
+        fail.append('glass: solid still measures the ink')
 
 rgba = lambda c: isinstance(c, dict) and all(isinstance(c.get(k), (int, float)) for k in 'rgba')
 for v in variants:

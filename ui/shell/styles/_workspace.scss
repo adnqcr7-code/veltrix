@@ -1,96 +1,161 @@
 @use 'base' as *;
 
 /* ==========================================================================
-   WORKSPACE COCKPIT
+   MISSION CONTROL (workspace overview) + the workspace schematic
    ==========================================================================
 
    The schematic is drawn by `common/WorkspaceSchematic.ts`, which has TWO
-   callers: the overview (an island mode) and the app grid's workspace strip.
-   Both live in the bar's window since #708 point 3, so this file has one scope.
+   callers: Mission Control's Spaces strip and (historically) the app grid's
+   workspace strip. Both live in the bar's window since #708 point 3, so
+   this file has one scope.
 
-   ⚠️ It had two until then — and before that the grid's was `#veltrix-dock`. Each
-   time a caller changed window, a schematic rule left in the old scope would
-   have stopped painting in silence: nothing errors, the strip just goes flat.
-   If a caller ever leaves the bar's window, split the scope again. */
+   Mission Control (2026-12-28, macOS copy): the glass squircle wrapping
+   `.mc-root` is the compositor blur over the desktop; the root's own dark
+   scrim is what makes it read as Mission Control's dimmed, blurred
+   wallpaper rather than a floating panel. Spaces strip on top, grouped
+   window thumbnails below. Motion is Apple-eased
+   (cubic-bezier(0.16, 1, 0.3, 1), ~350ms family); the zoom-out itself is
+   the island MorphRevealer growing the capsule to this panel. */
 
-/* --- The schematic itself (island overview + app grid strip) -------------- */
 #veltrix-bar, .veltrix-bar-window {
     /* Cairo canvas reads 'color' to get the tile fill color */
     .wo-schematic-canvas {
         color: var(--veltrix-surface);
     }
 
-    /* Transparent overlay for icons only */
     .wo-schematic-icons,
     .wo-schematic-icon {
         background: transparent;
     }
 
-    /* The app icon is BOTH the placeholder and the identity mark: the captured
-       texture lands behind it (common/WindowThumbnail.ts), so a slow or failed
-       capture leaves the tile exactly as it opened — nothing swaps, nothing jumps.
-       Once a texture lands the icon does NOT disappear, it shrinks to a badge on the
-       bottom edge (geometry in applyIconLayout): at this scale the content says which
-       DOCUMENT a tile is, and only the icon says which APP. Same call GNOME and KDE
-       both make. */
     .wo-schematic-icon.has-thumb image {
-        /* The badge sits over arbitrary window content — light UIs, photos, video —
-           so it needs its own contrast floor rather than trusting the backdrop. */
         -gtk-icon-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
     }
 }
 
-/* --- Overview only: the panel and its cards ------------------------------- */
 #veltrix-bar, .veltrix-bar-window {
     .cockpit-window-content {
         background: transparent;
-        // Show/hide animation comes from the bar's ScaleRevealer wrapper (GTK-side
-        // grow+fade, common/ScaleRevealer.ts) — no CSS opacity transition here.
     }
 
-    /* --- Overview Panel ---
-       🔑 NO PADDING HERE, AND THAT IS DELIBERATE — do not "restore" it. The overview's
-       card size is SOLVED from the monitor width so the panel lands 8px from each
-       screen edge (previewWidthFor in surfaces/overview/WorkspaceOverview.tsx), and a
-       layout computed in JS cannot read a CSS padding. Declaring it here would mean
-       duplicating it there, and a mirror drifts silently. So this file owns what CSS
-       is uniquely good at — fill, border, radius, states — and the spacing is applied
-       as GTK margins from the one place that also does the arithmetic. */
-    .workspace-overview {
-        background: transparent;
+    /* Dark scrim over the blurred desktop. No padding here: spacing is GTK
+       margins solved in WorkspaceOverview.tsx (MC_PAD), same rule as before. */
+    .workspace-overview,
+    .mc-root {
+        /* Scrim depth (design3 concept): lighter at centre so the blurred
+           V wallpaper glows through, vignetting to deep navy at the edges
+           — flat rgba read as a painted panel, not dimmed wallpaper. */
+        background: radial-gradient(ellipse at 50% 42%,
+            rgba(10, 30, 64, 0.18) 0%,
+            rgba(8, 24, 54, 0.36) 58%,
+            rgba(4, 14, 36, 0.56) 100%);
         border: none;
         box-shadow: none;
+        border-radius: $veltrix-radius-xl;
     }
 
-    /* --- Workspace Items ---
-       Inset comes from WO_CARD_PAD (a margin on the inner box); the border width
-       below is the one number the arithmetic still reads from CSS, as WO_CARD_BORDER. */
-    .wo-item {
+    /* ── Spaces strip ─────────────────────────────────────────────────── */
+    .mc-space-btn {
+        @include veltrix-reset;
+        padding: 0;
         border-radius: $veltrix-radius-lg;
-        background-color: var(--veltrix-surface-back);
-        border: 1px solid var(--veltrix-border);
-        transition: background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-    }
 
-    .wo-label {
-        font-size: $fs-subtitle;
-        font-weight: $fw-semibold;
-        color: var(--veltrix-text);
-        transition: color 0.2s ease;
-
-        // NB: this file used Adwaita NAMED colors (@accent_bg_color) — they resolve
-        // to Adwaita's blue, never the user's accent token. Migrated to --veltrix-*.
-        // Active state is shown by .wo-item.active (accent bg + border) — the label
-        // stays theme-coloured for legibility (never accent on text).
-        &.active {
-            color: var(--veltrix-text);
+        &:focus, &:active {
+            outline: none;
+            box-shadow: none;
+            border: none;
         }
     }
 
-    /* The workspace's mode (#513): a glance, not a label. It sits on the card's
-       title line, dim by default so it never competes with the workspace name,
-       and lights up on hover to say it is a control and not a decoration. The
-       words are in its tooltip and, in full, in the bar's window menu. */
+    .mc-space {
+        padding: 4px;
+        border-radius: $veltrix-radius-lg;
+        border: 2px solid transparent;
+        background: transparent;
+
+        /* Selection rings the THUMBNAIL only, never the label (macOS):
+           logo blue #027CFE, the label sits below outside the ring. */
+        &.selected .mc-space-thumb {
+            box-shadow: 0 0 0 3px #027cfe,
+                        0 0 22px rgba(2, 124, 254, 0.55),
+                        0 14px 36px rgba(2, 10, 32, 0.60);
+        }
+        &.active:not(.selected) .mc-space-thumb {
+            box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.45),
+                        0 8px 24px rgba(2, 10, 32, 0.45);
+        }
+        &.drop-hover .mc-space-thumb {
+            box-shadow: 0 0 0 3px #027cfe,
+                        0 0 0 6px rgba(2, 124, 254, 0.30),
+                        0 12px 32px rgba(2, 10, 32, 0.55);
+        }
+        &.full {
+            opacity: 0.35;
+        }
+    }
+
+    .mc-space-thumb {
+        border-radius: 10px;
+        /* Glass edge: hairline light ring inside, dark seat outside. */
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22),
+                    0 0 0 1px rgba(2, 10, 32, 0.45),
+                    0 10px 28px rgba(2, 10, 32, 0.50),
+                    0 2px 6px rgba(2, 10, 32, 0.35);
+        transition: box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .mc-space-btn:hover .mc-space-thumb {
+        box-shadow: 0 0 0 2px rgba(2, 124, 254, 0.65),
+                    0 12px 30px rgba(2, 10, 32, 0.55);
+    }
+    .mc-space.selected:hover .mc-space-thumb,
+    .mc-space-btn:hover .mc-space.selected .mc-space-thumb {
+        box-shadow: 0 0 0 3px #027cfe,
+                    0 12px 32px rgba(2, 10, 32, 0.55);
+    }
+
+    .mc-space-add-thumb {
+        background-color: var(--mac-material-panel);
+        background-image: var(--mac-liquid-sheen);
+        border: 1.5px dashed rgba(255, 255, 255, 0.38);
+        border-radius: 10px;
+    }
+
+    .mc-space-plus {
+        color: rgba(255, 255, 255, 0.85);
+    }
+
+    .mc-space-label {
+        font-size: 12px;
+        font-weight: $fw-medium;
+        color: rgba(255, 255, 255, 0.78);
+        text-shadow: 0 1px 3px rgba(2, 10, 32, 0.85);
+        transition: color 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+
+        &.selected {
+            color: rgba(255, 255, 255, 0.96);
+            font-weight: $fw-semibold;
+        }
+    }
+
+    .mc-space-add-label { color: rgba(255, 255, 255, 0.52); }
+
+    /* Close-desktop ×: macOS reveals it while the Space thumbnail is
+       hovered. Opacity (not visibility) so the hit target is stable. */
+    .mc-space-close {
+        @include veltrix-reset;
+        min-width: 20px;
+        min-height: 20px;
+        padding: 0;
+        border-radius: 50%;
+        background-color: rgba(2, 10, 32, 0.62);
+        color: rgba(255, 255, 255, 0.92);
+        opacity: 0;
+        transition: opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .mc-space-wrap:hover .mc-space-close { opacity: 1; }
+
+    /* The workspace's mode badge (#513), kept beside the Desktop label. */
     .wo-mode-badge {
         padding: 2px 4px;
         border-radius: $veltrix-radius-sm;
@@ -103,53 +168,145 @@
         }
     }
 
-    .wo-count {
-        font-size: $fs-caption;
-        font-weight: $fw-medium;
-        color: var(--veltrix-text-dim);
-        margin-bottom: 8px;
+    /* ── Window thumbnails ────────────────────────────────────────────── */
+    .mc-scroll,
+    .mc-scroll viewport,
+    .mc-scroll undershoot,
+    .mc-scroll overshoot {
+        @include veltrix-reset;
     }
 
-    .wo-item.active {
-        background-color: rgba(var(--veltrix-accent-rgb), 0.05);
-        border: 1px solid rgba(var(--veltrix-accent-rgb), 0.6);
+    .mc-flow flowboxchild {
+        background: transparent;
+        border: none;
+        box-shadow: none;
+        outline: none;
+        padding: 0;
     }
 
-    /* Keyboard cursor (←/→ navigation): stronger accent tint + solid accent border,
-       matching the app grid's .ws-strip-item.keyboard-focus language (no box-shadow
-       ring) so both overviews signal the keyboard cursor the same way. Layers over
-       .active (source-order wins at equal specificity) → the current ws reads as the
-       stronger, focused variant. */
-    .wo-item.keyboard-focus {
-        background-color: rgba(var(--veltrix-accent-rgb), 0.15);
-        border-color: var(--veltrix-accent);
-    }
-
-    /* (.bar-ws-dot deleted — orphaned; the live bar dots are .workspace-dot in _bar.scss)
-       (.wo-schematic-win deleted 2026-08-07 — orphaned; no widget has ever carried
-        that class, verified against every `wo-*` string in the source.) */
-
-    /* --- Buttons --- */
-    .wo-btn {
+    .mc-win-btn {
         @include veltrix-reset;
         padding: 0;
         border-radius: $veltrix-radius-lg;
 
-        &:focus,
-        &:active {
+        &:focus, &:active {
             outline: none;
             box-shadow: none;
             border: none;
         }
+    }
 
-        &:hover .wo-item {
-            background-color: var(--veltrix-surface-back);
-            border-color: var(--veltrix-surface-hover);
+    .mc-win {
+        transition: opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 
-            &.active {
-                background-color: rgba(var(--veltrix-accent-rgb), 0.08);
-                border-color: rgba(var(--veltrix-accent-rgb), 0.8);
-            }
+        &.dragging {
+            opacity: 0.35;
+        }
+
+        /* Minimized windows show in Mission Control, dimmed (macOS);
+           clicking one restores it. */
+        &.minimized {
+            opacity: 0.55;
         }
     }
+
+    .mc-win-minimized-badge {
+        font-size: $fs-small;
+        font-weight: $fw-medium;
+        color: rgba(255, 255, 255, 0.95);
+        background: rgba(10, 30, 64, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        border-radius: 999px;
+        padding: 2px 10px;
+    }
+
+    .mc-win-frame {
+        border-radius: 14px;
+        /* Concept thumbnail: glass hairline ring + deep soft shadow so the
+           capture floats above the scrim instead of sitting flat on it. */
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+                    0 0 0 1px rgba(2, 10, 32, 0.50),
+                    0 30px 72px rgba(2, 10, 32, 0.62),
+                    0 6px 20px rgba(2, 10, 32, 0.42);
+        transition: box-shadow 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .mc-win-btn:hover .mc-win-frame {
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.20),
+                    0 0 0 2.5px #027cfe,
+                    0 0 26px rgba(2, 124, 254, 0.40),
+                    0 34px 80px rgba(2, 10, 32, 0.66);
+    }
+
+    .mc-win-frame-bg {
+        background: rgba(13, 22, 42, 0.94);
+        border: 1px solid rgba(255, 255, 255, 0.10);
+        border-radius: 14px;
+    }
+
+    .mc-win-badge {
+        -gtk-icon-shadow: 0 2px 8px rgba(2, 10, 32, 0.70);
+    }
+
+    .mc-win-caption {
+        font-size: $fs-small;
+        font-weight: $fw-medium;
+        color: rgba(255, 255, 255, 0.96);
+        text-shadow: 0 1px 4px rgba(2, 10, 32, 0.90);
+    }
+
+    /* Hover close: hidden until the pointer is over the window tile.
+       GTK CSS has no :hover on the overlay parent reaching a sibling, so
+       the rule hangs off the overlay itself. */
+    .mc-win-close {
+        @include veltrix-reset;
+        min-width: 24px;
+        min-height: 24px;
+        padding: 0;
+        border-radius: 999px;
+        background: rgba(10, 30, 64, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        color: rgba(255, 255, 255, 0.95);
+        opacity: 0;
+        transition: opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+                    background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+
+        &:hover {
+            background: rgba(3, 51, 187, 0.95); /* logo blue deep end */
+        }
+    }
+
+    .mc-win-overlay:hover .mc-win-close {
+        opacity: 1;
+    }
+
+    /* ── Empty desktop ────────────────────────────────────────────────── */
+    .mc-empty-title {
+        font-size: $fs-title-2;
+        font-weight: $fw-semibold;
+        color: rgba(255, 255, 255, 0.85);
+        text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+    }
+
+    .mc-empty-sub {
+        font-size: $fs-body;
+        color: rgba(255, 255, 255, 0.55);
+        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+    }
+}
+
+/* Light skin: scrim lightens but stays navy so white labels hold (macOS
+   dims the wallpaper in both modes); window placeholders go pale. */
+#veltrix-bar.veltrix-skin-light, .veltrix-bar-window.veltrix-skin-light {
+    .workspace-overview, .mc-root {
+        background: radial-gradient(ellipse at 50% 42%,
+            rgba(10, 30, 64, 0.22) 0%,
+            rgba(8, 24, 54, 0.38) 58%,
+            rgba(4, 14, 36, 0.54) 100%);
+    }
+    .mc-win-frame-bg {
+        background: rgba(245, 248, 255, 0.94);
+        border-color: rgba(10, 30, 64, 0.12);
+    }
+    .mc-space-add-thumb { background: rgba(255, 255, 255, 0.28); }
 }

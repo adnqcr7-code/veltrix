@@ -1,8 +1,12 @@
 import Gtk from "gi://Gtk?version=4.0"
 import Gio from "gi://Gio"
-import { listGroup, createRow, pageBox } from "../SettingsHelpers"
+import { listGroup, createRow, createStackedRow, pageBox } from "../SettingsHelpers"
 import { VeltrixDropDown } from "../../../../lib/veltrix-kit"
 import { t } from "../../../core/i18n"
+import {
+    installedBrowsers, systemDefaultBrowser, validSearchTemplate, webSearchSettings,
+    type WebSearchEngineSetting,
+} from "../../../core/WebSearch"
 
 // A row here is a CATEGORY ("Image viewer", "Opens photos and images"), not a
 // single content type — which is what the subtitles have always promised. Each
@@ -92,8 +96,91 @@ function appRow(cat: AppCategory): Gtk.Widget | null {
     return createRow(cat.label, cat.subtitle, drp)
 }
 
+// Spotlight web search: engine picker + browser override. Persisted in
+// GSettings org.veltrix.search (core/WebSearch), so the shell's Prism row
+// respects a change instantly, in the other process. Auto = follow the
+// system default browser and ITS default engine; DuckDuckGo is only the
+// fallback when neither can be detected.
+function spotlightSearchGroup(page: Gtk.Box) {
+    const { box, listBox } = listGroup(t("settings.defaultapps.group.spotlight"))
+
+    const engineIds: WebSearchEngineSetting[] =
+        ["auto", "duckduckgo", "google", "bing", "brave", "startpage", "custom"]
+    const engineLabels = [
+        t("settings.defaultapps.search-engine.auto"),
+        "DuckDuckGo", "Google", "Bing", "Brave Search", "Startpage",
+        t("settings.defaultapps.search-engine.custom"),
+    ]
+    const engineDrop = VeltrixDropDown({
+        model: new Gtk.StringList({ strings: engineLabels }), valign: Gtk.Align.CENTER,
+    })
+    engineDrop.selected = Math.max(0, engineIds.indexOf(webSearchSettings.engine))
+
+    const customEntry = new Gtk.Entry({
+        text: webSearchSettings.customUrl, hexpand: true,
+        placeholder_text: "https://example.com/search?q={query}",
+    })
+    const customStatus = new Gtk.Label({
+        css_classes: ["veltrix-row-subtitle"], halign: Gtk.Align.START, xalign: 0, wrap: true,
+    })
+    const customBox = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6 })
+    customBox.append(customEntry)
+    customBox.append(customStatus)
+    const customRow = createStackedRow(
+        t("settings.defaultapps.search-custom"),
+        t("settings.defaultapps.search-custom.desc"), customBox)
+    const syncCustom = () => {
+        customRow.visible = webSearchSettings.engine === "custom"
+        const bad = customRow.visible && !validSearchTemplate(customEntry.get_text())
+        customStatus.visible = bad
+        customStatus.label = bad ? t("settings.defaultapps.search-custom.invalid") : ""
+    }
+    const commitCustom = () => { webSearchSettings.setCustomUrl(customEntry.get_text()); syncCustom() }
+    customEntry.connect("activate", commitCustom)
+    const customFocus = new Gtk.EventControllerFocus()
+    customFocus.connect("leave", commitCustom)
+    customEntry.add_controller(customFocus)
+
+    engineDrop.connect("notify::selected", () => {
+        const id = engineIds[engineDrop.selected]
+        if (id) { webSearchSettings.setEngine(id); syncCustom() }
+    })
+
+    // Browser override: Auto (system default, named so the row is honest)
+    // plus every installed browser. This does NOT change the system
+    // default above — it only routes Veltrix's own web opens.
+    const browsers = installedBrowsers()
+    const sysDefault = systemDefaultBrowser()
+    const browserIds = ["", ...browsers.map(b => b.id)]
+    const browserLabels = [
+        sysDefault
+            ? `${t("settings.defaultapps.browser-override.auto")} — ${sysDefault.name}`
+            : t("settings.defaultapps.browser-override.auto"),
+        ...browsers.map(b => b.name),
+    ]
+    const browserDrop = VeltrixDropDown({
+        model: new Gtk.StringList({ strings: browserLabels }), valign: Gtk.Align.CENTER,
+    })
+    browserDrop.selected = Math.max(0, browserIds.indexOf(webSearchSettings.browserOverride))
+    browserDrop.connect("notify::selected", () => {
+        const id = browserIds[browserDrop.selected]
+        if (id !== undefined) webSearchSettings.setBrowserOverride(id)
+    })
+
+    listBox.append(createRow(
+        t("settings.defaultapps.search-engine"),
+        t("settings.defaultapps.search-engine.desc"), engineDrop))
+    listBox.append(customRow)
+    listBox.append(createRow(
+        t("settings.defaultapps.browser-override"),
+        t("settings.defaultapps.browser-override.desc"), browserDrop))
+    syncCustom()
+    page.append(box)
+}
+
 export default function DefaultAppsPage() {
     const page = pageBox("defaultapps-page")
+    spotlightSearchGroup(page)
 
     const group = (title: string, cats: AppCategory[]) => {
         const { box, listBox } = listGroup(title)

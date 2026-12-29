@@ -1321,6 +1321,7 @@ pub(crate) fn exported_tokens() -> Option<Tokens> {
         dark: true,
         reduce_transparency: false,
         window_background: set["windowBackground"].as_str().unwrap().into(),
+        material: "glass".into(),
         reduced_motion: false,
         font: "Sans 11".into(),
         text_scale: 1.,

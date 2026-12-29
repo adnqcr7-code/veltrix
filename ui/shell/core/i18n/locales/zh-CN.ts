@@ -514,6 +514,10 @@ export default {
     "settings.network.ap.connecting": "正在连接…",
     "settings.network.ap.label.error": "错误",
     "settings.network.ap.scan": "扫描",
+    "settings.network.ap.scanning": "Scanning…",
+    "settings.network.ap.scan-failed": "Couldn't scan for networks",
+    "settings.network.wifi.toggle-failed": "Couldn't change Wi-Fi",
+    "settings.network.ap.disconnect-failed": "Couldn't disconnect",
     "settings.network.ap.empty": "未找到网络。点击「扫描」进行搜索。",
     "settings.network.ap.forget": "忽略此网络",
     "settings.network.ap.details": "网络详情",
@@ -604,6 +608,7 @@ export default {
     "prism.no-results": "没有“{query}”的结果",
 
     // Workspace Overview
+    "overview.minimized": "已最小化",
     "overview.workspace": "桌面",
     "overview.empty": "空",
 

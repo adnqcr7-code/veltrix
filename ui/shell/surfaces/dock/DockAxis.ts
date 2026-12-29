@@ -21,8 +21,7 @@ import { dockSettings, dockSideState, DOCK_SCREEN_GAP } from "./state"
 import type { AnimState } from "./state"
 import { cairoDraw } from "../../../lib/veltrix-kit/platform/cairo-draw"
 import { compositorPaintsGlass, trackGlass } from "../../../lib/veltrix-kit/platform/material"
-import { drawSquircle } from "../../common/DrawingUtils"
-import { glassAlphaFor, glassTintFor } from "../../common/ShellGlass"
+import { DOCK_SHADOW, dockGlassRadius, paintDockGlass } from "./DockGlass"
 import Theme from "../../core/ThemeManager"
 import { BAR_H } from "../bar/capsule"
 import { iconDirection } from "../../../lib/rtl"
@@ -39,16 +38,6 @@ type Rect = { x: number, y: number, width: number, height: number }
  *  Same recipe as SquircleContainer's glass: dock-role alpha, surface tint,
  *  gloss, 1px white rim. On Hyprland the alpha also clears the blur
  *  layerrule's ignore_alpha, which is what blurs the backdrop. */
-function paintDockGlass(widget: Gtk.Widget, cr: any, x: number, y: number, w: number, h: number) {
-    if (w <= 0 || h <= 0 || compositorPaintsGlass(widget)) return
-    cr.save()
-    cr.translate(x, y)
-    drawSquircle(cr, w, h, undefined, glassAlphaFor(widget, "dock"), true,
-        glassTintFor(widget), Math.min(w, h) / 2, true,
-        { r: 1, g: 1, b: 1, a: 0.2 }, 3.2, 1, 0)
-    cr.restore()
-}
-
 // Widgets the adapter builds; DockCore assembles them into the window.
 export interface AxisWidgets {
     bar: Gtk.Box
@@ -74,6 +63,8 @@ export interface IconLayout {
     slide: number        // rounded reorder slide (currentSlideX)
     translate: number    // cross-axis pop-out / lift (currentTranslateY)
     scale: number
+    exactSize: number    // fractional icon size the spring asked for (paint)
+    paintOffset: number  // fractional main-axis paint offset from the allocation
 }
 
 export interface SepLayout {
@@ -160,6 +151,21 @@ function setRestTargets(state: AnimState) {
     }
 }
 
+// Guarded size request: set_size_request queues a resize of the whole
+// subtree even when the value is unchanged, and the tick runs this for
+// every icon every frame. Most icons are at rest most frames — only the
+// wave's few actually change — so the guard is most of the relayout cost.
+function sizeRequest(w: Gtk.Widget, width: number, height: number) {
+    if (w.width_request !== width || w.height_request !== height)
+        w.set_size_request(width, height)
+}
+
+// Fractional paint (DockIcon.setPaint), when the icon is one. The Gtk.Image
+// fallback has no such path and keeps integer sizing.
+function paintIcon(icon: Gtk.Widget | null, m: IconLayout, anchor: "bottom" | "left" | "right") {
+    ;(icon as any)?.setPaint?.(m.exactSize, m.paintOffset, anchor)
+}
+
 // ─── HORIZONTAL (bottom) ──────────────────────────────────────────────────────
 
 export function horizontalAxis(gdkmonitor: any): AxisAdapter {
@@ -221,7 +227,10 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
                 orientation: Gtk.Orientation.HORIZONTAL,
                 halign: Gtk.Align.START,
                 valign: Gtk.Align.END,
-                overflow: Gtk.Overflow.HIDDEN,
+                // design3: VISIBLE — the magnified icon bulges past the
+                // fixed-height glass (concept); HIDDEN clipped it and forced
+                // the capsule to grow into a slab to contain it.
+                overflow: Gtk.Overflow.VISIBLE,
                 hexpand: false,
                 vexpand: false,
             })
@@ -232,24 +241,30 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
                 name: "dock-gloss-layer",
                 valign: Gtk.Align.END,
                 halign: Gtk.Align.START,
-                height_request: DOCK_CONSTANTS.PILL_HEIGHT,
-                margin_bottom: DOCK_SCREEN_GAP,
+                // design3: area expanded by DOCK_SHADOW so the shadow/glow
+                // has somewhere to paint; the capsule itself stays exactly
+                // PILL_HEIGHT tall with its bottom DOCK_SCREEN_GAP off the
+                // edge (shadow tail fills the gap, overscan-safe).
+                height_request: DOCK_CONSTANTS.PILL_HEIGHT + DOCK_SHADOW.bottom,
+                margin_bottom: Math.max(0, DOCK_SCREEN_GAP - DOCK_SHADOW.bottom),
                 can_focus: false,
             })
-            gloss.set_draw_func(cairoDraw((_, cr, w, h) => paintDockGlass(gloss, cr, 0, 0, w, h)))
+            gloss.set_draw_func(cairoDraw((_, cr, w, h) =>
+                paintDockGlass(gloss, cr, DOCK_SHADOW.x, 0, w - DOCK_SHADOW.x * 2, h - DOCK_SHADOW.bottom)))
             bindWhileRealized(gloss, () => {
                 const id = Theme.connect("changed", () => { if (gloss.get_mapped()) gloss.queue_draw() })
                 return () => safeDisconnect(Theme, id)
             })
             trackGlass(gloss, () => {
                 const pw = gloss.get_width(), ph = gloss.get_height()
-                return [{ x: 0, y: 0, w: pw, h: ph, radius: Math.min(pw, ph) / 2, exponent: 3.2 }]
+                return [{ x: DOCK_SHADOW.x, y: 0, w: pw - DOCK_SHADOW.x * 2,
+                    h: ph - DOCK_SHADOW.bottom, radius: dockGlassRadius(ph), exponent: 3.2 }]
             })
             da = gloss
 
             const initialMargin = Math.round((monMain - initialSmoothedMain) / 2)
             bar.margin_start = Math.max(0, initialMargin)
-            da.margin_start = Math.max(0, initialMargin - DOCK_CONSTANTS.BASE_MARGIN)
+            da.margin_start = Math.max(0, initialMargin - DOCK_CONSTANTS.BASE_MARGIN - DOCK_SHADOW.x)
 
             shim = new Gtk.Box({
                 valign: Gtk.Align.END,
@@ -275,7 +290,7 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
             lastRenderedWidth = s
             bar.set_size_request(s, -1)
             const targetW = s + (DOCK_CONSTANTS.BASE_MARGIN * 2)
-            da.set_size_request(targetW, capsuleCross)
+            da.set_size_request(targetW + DOCK_SHADOW.x * 2, capsuleCross + DOCK_SHADOW.bottom)
             da.queue_draw()
         },
 
@@ -288,7 +303,7 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
                 : -Math.round(scrollOffset)
             if (bar.margin_start !== barM) {
                 bar.margin_start = barM
-                da.margin_start = barM - DOCK_CONSTANTS.BASE_MARGIN
+                da.margin_start = barM - DOCK_CONSTANTS.BASE_MARGIN - DOCK_SHADOW.x
             }
         },
 
@@ -296,7 +311,13 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
             Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.BOTTOM, true)
             Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.LEFT, true)
             Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.RIGHT, true)
+            // Zero layer margins, stated (same rule as the bar): the dock
+            // SURFACE spans the full width flush to the bottom edge; the
+            // pill's float (DOCK_SCREEN_GAP) is content inset inside it,
+            // so overscan crops shadow tail, never the silhouette.
             Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.BOTTOM, 0)
+            Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.LEFT, 0)
+            Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.RIGHT, 0)
         },
         applySlide(win: Gtk.Window, offset: number) {
             Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.BOTTOM, -offset)
@@ -322,44 +343,48 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
             }
             if (itemBox) {
                 if (itemBox.width_request !== tps) itemBox.width_request = tps
-                if (itemBox.height_request !== DOCK_CONSTANTS.PILL_HEIGHT) itemBox.height_request = DOCK_CONSTANTS.PILL_HEIGHT
+                // design3: item grows past the glass, bottom-anchored
+                // (valign END) — icon + dot air; glass height never changes.
+                const itemH = Math.max(DOCK_CONSTANTS.PILL_HEIGHT, tps + DOCK_CONSTANTS.PILL_PADDING)
+                if (itemBox.height_request !== itemH) itemBox.height_request = itemH
                 const htML = marginLo + slide
                 const htMR = marginHi - slide
                 if (itemBox.margin_start !== htML) itemBox.margin_start = htML
                 if (itemBox.margin_end !== htMR) itemBox.margin_end = htMR
-                itemBox.margin_bottom = Math.round(0 - (translate || 0))
+                const mb = Math.round(0 - (translate || 0))
+                if (itemBox.margin_bottom !== mb) itemBox.margin_bottom = mb
             }
             const iconBox = itemBox?.get_first_child() as Gtk.Box
             if (iconBox) {
-                iconBox.set_size_request(tps, -1)
+                sizeRequest(iconBox, tps, -1)
                 const dotZone = iconBox.get_next_sibling() as any
                 if (dotZone && dotZone.height_request !== DOCK_CONSTANTS.PILL_PADDING) {
                     dotZone.height_request = DOCK_CONSTANTS.PILL_PADDING
                 }
                 // Icon plates were removed (V700): the iconBox's first child is the
-                // icon widget directly, so size the icon itself.
+                // icon widget directly, so size the icon itself. Allocation is
+                // ceil(exact); the texture paints at the exact fractional size,
+                // bottom-anchored so the dot row never moves.
                 const icon = iconBox.get_first_child()
                 if (icon) {
-                    icon.set_size_request(tps, tps)
-                    ;(icon as any).set_content_width?.(tps)
-                    ;(icon as any).set_content_height?.(tps)
+                    sizeRequest(icon, tps, tps)
+                    paintIcon(icon, m, "bottom")
                 }
             }
         },
 
         endLayoutPass() {
-            const cross = Math.max(DOCK_CONSTANTS.PILL_HEIGHT,
-                peakIconCross + DOCK_CONSTANTS.PILL_PADDING * 2)
-            if (cross === capsuleCross) return
-            capsuleCross = cross
-            // Glass (client paint + Hyalo's declared shape, read from the da's
-            // box every frame), the bar (overflow hidden would clip the bulge)
-            // and the shim all take the grown height; all are END-anchored, so
-            // the pill grows up from the screen edge and icons stay inside it
-            // with PILL_PADDING air on the inner edge, as at rest.
-            da.height_request = cross
-            bar.height_request = cross
-            shim.height_request = cross
+            // design3: the glass NEVER grows. The concept dock is one fixed
+            // tall capsule; magnification is the icon bulging past its top
+            // edge. Growing the capsule (design2) turned every hover into a
+            // tall slab of dead glass above the resting icons. peakIconCross
+            // still feeds reach()/input+drawn regions, so the bulge stays
+            // clickable and unclipped; only the material stays put.
+            if (capsuleCross === DOCK_CONSTANTS.PILL_HEIGHT) return
+            capsuleCross = DOCK_CONSTANTS.PILL_HEIGHT
+            da.height_request = capsuleCross + DOCK_SHADOW.bottom
+            bar.height_request = capsuleCross
+            shim.height_request = capsuleCross
             da.queue_draw()
         },
 
@@ -376,7 +401,7 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
                 if (gtkRev.height_request !== DOCK_CONSTANTS.PILL_HEIGHT) gtkRev.height_request = DOCK_CONSTANTS.PILL_HEIGHT
             }
             const line = (itemBox as Gtk.CenterBox)?.get_center_widget() as Gtk.Box
-            if (line) line.set_size_request(-1, DOCK_CONSTANTS.SEPARATOR_HEIGHT)
+            if (line) sizeRequest(line, -1, DOCK_CONSTANTS.SEPARATOR_HEIGHT)
         },
 
         preSizeRestItem(_gtkRev: any) { /* H relies on the tick; no pre-size needed */ },
@@ -459,8 +484,15 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
             // (`applySlide` → layer-shell bottom margin), not the content: the pill
             // never moves inside its own buffer, so the same rect describes the
             // surface whether it is on screen, halfway out, or fully off.
-            const h = reach()
-            const width = Math.round(totalMain + 500)
+            // Quantized UP to 8/16 px buckets: reach() and totalMain move by
+            // 1 px steps every frame of a magnification, and each new key
+            // re-applies the input region (compositor pointer-focus
+            // re-evaluation) and the drawn region. The bucket only ever
+            // makes the rect a few px larger — input slack the +500 width
+            // already accepts, drawn slack the pads already accept — and
+            // cuts region rebuilds by an order of magnitude mid-wave.
+            const h = Math.ceil(reach() / 8) * 8
+            const width = Math.ceil((totalMain + 500) / 16) * 16
             const x = Math.round((monMain - width) / 2)
             const y = Math.floor(WIN_H - h)
             const height = WIN_H - y
@@ -504,10 +536,10 @@ export function horizontalAxis(gdkmonitor: any): AxisAdapter {
         mainStart: (extent: number) => Math.max(0, (monMain - extent) / 2),
         onSettingsResize() {
             capsuleCross = DOCK_CONSTANTS.PILL_HEIGHT
-            da.height_request = DOCK_CONSTANTS.PILL_HEIGHT
+            da.height_request = DOCK_CONSTANTS.PILL_HEIGHT + DOCK_SHADOW.bottom
             bar.height_request = DOCK_CONSTANTS.PILL_HEIGHT
             shim.height_request = DOCK_CONSTANTS.PILL_HEIGHT
-            da.margin_bottom = DOCK_SCREEN_GAP
+            da.margin_bottom = Math.max(0, DOCK_SCREEN_GAP - DOCK_SHADOW.bottom)
             shim.margin_bottom = DOCK_SCREEN_GAP
         },
 
@@ -653,7 +685,7 @@ export function verticalAxis(gdkmonitor: any): AxisAdapter {
             const pillArea = da
             trackGlass(pillArea, () => {
                 const { x, y, width, height } = capsuleIn(pillArea.get_width(), pillArea.get_height())
-                return [{ x, y, w: width, h: height, radius: Math.min(width, height) / 2, exponent: 3.2 }]
+                return [{ x, y, w: width, h: height, radius: dockGlassRadius(height), exponent: 3.2 }]
             })
 
             // Shim: positioned by margin_top (set dynamically via updateSize → getGtkCenter).
@@ -701,6 +733,11 @@ export function verticalAxis(gdkmonitor: any): AxisAdapter {
             Gtk4LayerShell.set_anchor(win, sideEdge, true)
             Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.TOP, true)
             Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.BOTTOM, true)
+            // Zero layer margins (applySlide owns the side margin after
+            // this): surface flush to its edge, pill float is content inset.
+            Gtk4LayerShell.set_margin(win, sideEdge, 0)
+            Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.TOP, 0)
+            Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.BOTTOM, 0)
             if ((Gtk4LayerShell as any).set_size) {
                 (Gtk4LayerShell as any).set_size(win, WIN_W, WIN_H)
             }
@@ -738,28 +775,23 @@ export function verticalAxis(gdkmonitor: any): AxisAdapter {
             }
             const iconBox = itemBox._cdIconBox
             if (iconBox) {
-                iconBox.set_size_request(tps, tps)
+                sizeRequest(iconBox, tps, tps)
                 const icon = iconBox.get_first_child?.()
                 if (icon) {
-                    icon.set_size_request(tps, tps)
-                    ;(icon as any).set_content_width?.(tps)
-                    ;(icon as any).set_content_height?.(tps)
+                    sizeRequest(icon, tps, tps)
                     // Flush against the dotZone (edge) so the rest gap is exactly
                     // PILL_PADDING each side (centered in the pill) and it grows toward center.
                     icon.halign = edgeAlign
+                    paintIcon(icon, m, position === 'left' ? "left" : "right")
                 }
             }
         },
 
         endLayoutPass() {
-            const cross = Math.max(DOCK_CONSTANTS.PILL_HEIGHT,
-                peakIconCross + DOCK_CONSTANTS.PILL_PADDING * 2)
-            if (cross === capsuleCross) return
-            capsuleCross = cross
-            // capsuleIn reads capsuleCross for both the client paint and
-            // Hyalo's declared shape; the bar takes the grown width too so
-            // its allocation covers the magnified icons it holds.
-            if (bar) bar.width_request = cross
+            // design3: fixed glass, bulging icon — mirror of horizontal.
+            if (capsuleCross === DOCK_CONSTANTS.PILL_HEIGHT) return
+            capsuleCross = DOCK_CONSTANTS.PILL_HEIGHT
+            if (bar) bar.width_request = capsuleCross
             da.queue_draw()
         },
 
@@ -784,7 +816,7 @@ export function verticalAxis(gdkmonitor: any): AxisAdapter {
             // not driven by currentHeight, so magnification doesn't shrink it.
             void curHeight
             const line = (itemBox as Gtk.CenterBox)?.get_center_widget() as Gtk.Box
-            if (line) line.set_size_request(DOCK_CONSTANTS.SEPARATOR_HEIGHT, DOCK_CONSTANTS.SEPARATOR_LINE)
+            if (line) sizeRequest(line, DOCK_CONSTANTS.SEPARATOR_HEIGHT, DOCK_CONSTANTS.SEPARATOR_LINE)
         },
 
         preSizeRestItem(gtkRev: any) {
@@ -807,13 +839,12 @@ export function verticalAxis(gdkmonitor: any): AxisAdapter {
                 }
                 const iconBox = itemBox._cdIconBox
                 if (iconBox) {
-                    iconBox.set_size_request(tps, tps)
+                    sizeRequest(iconBox, tps, tps)
                     const icon = iconBox.get_first_child?.()
                     if (icon) {
-                        icon.set_size_request(tps, tps)
-                        ;(icon as any).set_content_width?.(tps)
-                        ;(icon as any).set_content_height?.(tps)
+                        sizeRequest(icon, tps, tps)
                         icon.halign = edgeAlign
+                        ;(icon as any).setPaint?.(tps, 0, position === 'left' ? "left" : "right")
                     }
                 }
             }
@@ -903,10 +934,12 @@ export function verticalAxis(gdkmonitor: any): AxisAdapter {
             // 🔑 It stays valid while the dock is HIDDEN: `applySlide` moves the LAYER (the
             // layer-shell side margin), not the content, and this rect is buffer-local —
             // the pill never moves inside its own buffer, on screen or fully off it.
-            const pillW = innerEdgeCross()
+            // Quantized up, mirror of the horizontal axis: fewer input/drawn
+            // region rebuilds while the wave moves the silhouette 1 px/frame.
+            const pillW = Math.ceil(innerEdgeCross() / 8) * 8
             const edgeX = position === 'left' ? 0 : Math.floor(WIN_W - pillW)
             const width = position === 'left' ? Math.ceil(pillW) : WIN_W - edgeX
-            const ph = totalMain + DOCK_CONSTANTS.BASE_MARGIN * 2
+            const ph = Math.ceil((totalMain + DOCK_CONSTANTS.BASE_MARGIN * 2) / 16) * 16
             const py = Math.max(0, Math.round(getGtkCenter(realizedMain) - ph / 2))
             const PAD_MAIN = 250
             const top = Math.max(0, py - PAD_MAIN)

@@ -55,7 +55,7 @@ pkgname=(veltrix veltrix-kit veltrix-installer veltrix-hyalo)
 # v1.0 archive. No epoch: 2.2 is newer than every pkgver ever shipped, so
 # pacman needs no epoch to see the upgrade; add epoch=1 only if the version
 # scheme ever resets to a lower number than a shipped pkgver.
-pkgver=2.3.3
+pkgver=2.4.0
 pkgrel=1
 # The kit's API version (tech-debt #108) — NOT the release's. It must equal
 # ui/lib/veltrix-kit/package.json's "version": package_veltrix-kit() refuses to
@@ -158,6 +158,14 @@ depends=(
   # individually verified against archlinux.org (carried over from upstream,
   # Phase 0); only awww is called out, because the code review flagged it.
   awww
+  # Moving wallpapers (MP4/WebM/GIF): the shell's own layer-shell surface
+  # paints a Gtk.MediaFile, whose backend is GStreamer. gtk4 alone does not
+  # pull the demuxers/decoders: gst-plugins-good (isomp4/matroska), gst-libav
+  # (software H.264/VP9 fallback), gst-plugin-va (VAAPI hardware decode on
+  # Intel/AMD iGPUs — without it decode is software and doctor says so).
+  # ffmpeg (above) probes, extracts the static frame and builds the capped,
+  # audio-stripped cache copy.
+  gstreamer gst-plugins-base-libs gst-plugins-good gst-libav gst-plugin-va
   # `dconf` — the BINARY, not the library. veltrix-setup reads through it and the
   # pacman hook below execs /usr/bin/dconf; it had been arriving as a transitive
   # dependency of the GTK stack, which is the same shape of latent bug as the
@@ -445,7 +453,12 @@ package_veltrix() {
           etc/NetworkManager/conf.d/10-veltrix.conf)
   # Installed by bin/veltrix-language when the system language needs it (#703),
   # not by pacman for everybody — see the input-method note in depends.
-  optdepends=('fcitx5-chinese-addons: typing Chinese (installed with Chinese as the system language)')
+  optdepends=('fcitx5-chinese-addons: typing Chinese (installed with Chinese as the system language)'
+              'rclone: cloud storage mounts in Finder (Google Drive, OneDrive, Dropbox, …)'
+              'fuse3: unmounting cloud storage mounts'
+              'python-onnxruntime-cpu: lock-screen depth effect foreground segmentation (local; model itself is a 37 MB opt-in download in Settings)'
+              'python-pillow: lock-screen depth effect image handling'
+              'python-numpy: lock-screen depth effect tensor handling')
   # The rename dance, and all three are load-bearing:
   #   replaces  — an existing install migrates on the next `pacman -Syu`, with no
   #               instruction to anybody. This is the only one that touches
@@ -481,6 +494,11 @@ package_veltrix() {
   # this helper, so the prompt says what is happening.
   install -Dm644 config/polkit/org.veltrix.content-safety.policy \
     "$pkgdir/usr/share/polkit-1/actions/org.veltrix.content-safety.policy"
+  # Polkit action for the Wi-Fi region (Settings → Network): pkexec runs
+  # veltrix-regdomain as root; the prompt must name the Wi-Fi region, not
+  # "run as super user". Same shape as content-safety above.
+  install -Dm644 config/polkit/org.veltrix.regdomain.policy \
+    "$pkgdir/usr/share/polkit-1/actions/org.veltrix.regdomain.policy"
   # Polkit action for the background updater: the privileged apply half
   # (bin/veltrix-update-helper) runs as root through pkexec, authorised
   # without a password for the active local session (allow_active=yes).
@@ -500,7 +518,7 @@ package_veltrix() {
   for b in veltrix veltrix-ui veltrix-settings veltrix-greeter veltrix-greeter-session veltrix-lock veltrix-before-sleep \
            veltrix-after-sleep veltrix-display-brightness veltrix-power-key veltrix-kbd-light veltrix-media-key veltrix-doctor veltrix-bug-report veltrix-portal veltrix-share-chooser \
            veltrix-mcp veltrix-agent veltrix-a11y veltrix-act veltrix-type veltrix-click veltrix-wm \
-           veltrix-hook veltrix-update veltrix-update-download veltrix-update-helper veltrix-setup veltrix-migrate veltrix-language veltrix-hijri-date veltrix-prayer-times veltrix-prayer-lock veltrix-weather veltrix-content-safety veltrix-anonymity veltrix-halal-audio; do
+           veltrix-hook veltrix-update veltrix-update-download veltrix-update-helper veltrix-setup veltrix-migrate veltrix-language veltrix-hijri-date veltrix-prayer-times veltrix-prayer-lock veltrix-weather veltrix-content-safety veltrix-anonymity veltrix-halal-audio veltrix-cloud veltrix-regdomain veltrix-depth-mask; do
     install -Dm755 "bin/$b" "$pkgdir/usr/bin/$b"
   done
   install -Dm755 build/veltrix-input "$pkgdir/usr/bin/veltrix-input"
@@ -585,9 +603,23 @@ package_veltrix() {
   # its own package, `veltrix-kit` — see package_veltrix-kit below.
   install -Dm755 ui/lockscreen/build/veltrix-lock "$pkgdir/usr/share/veltrix/ui/lockscreen/build/veltrix-lock"
 
-  # Shared Hyprland config (the session loads it via -c, see bin/veltrix)
-  mkdir -p "$pkgdir/usr/share/veltrix/config"
-  cp -r config/hypr "$pkgdir/usr/share/veltrix/config/hypr"
+  # Shared Hyprland config (the session loads it via -c, see bin/veltrix).
+  # Explicit installs, never cp -r: the packaged config must be a REAL file.
+  # A symlink here into a build/source tree is the 2026-12-28 greeter-loop
+  # shape (install.sh --dev used to create one into ~/Downloads).
+  install -Dm644 config/hypr/hyprland.lua "$pkgdir/usr/share/veltrix/config/hypr/hyprland.lua"
+  install -Dm644 config/hypr/hypridle.conf "$pkgdir/usr/share/veltrix/config/hypr/hypridle.conf"
+  # Login-path asserts: refuse to build a package that would brick login —
+  # all four bundles present+executable, config a real file, and no broken
+  # symlink anywhere in the shipped tree.
+  local _b
+  for _b in ui/shell/build/veltrix ui/settings/build/veltrix-settings \
+            ui/greeter/build/veltrix-greeter ui/lockscreen/build/veltrix-lock; do
+    test -x "$pkgdir/usr/share/veltrix/$_b" || { echo "PKGBUILD: missing bundle $_b" >&2; return 1; }
+  done
+  test -f "$pkgdir/usr/share/veltrix/config/hypr/hyprland.lua" \
+    && test ! -L "$pkgdir/usr/share/veltrix/config/hypr/hyprland.lua" \
+    || { echo "PKGBUILD: hyprland.lua is not a real file" >&2; return 1; }
 
   # Payloads consumed by first-time setup (greetd templates, per-user seeds).
   # The wallpaper already ships at its canonical path above — don't duplicate it.
@@ -621,6 +653,7 @@ package_veltrix() {
   install -Dm644 bin/veltrix.service "$pkgdir/usr/lib/systemd/user/veltrix.service"
   install -Dm644 bin/veltrix-sessiond.service "$pkgdir/usr/lib/systemd/user/veltrix-sessiond.service"
   install -Dm644 bin/veltrix-sessiond-legacy.service "$pkgdir/usr/lib/systemd/user/veltrix-sessiond-legacy.service"
+  install -Dm644 bin/veltrix-cloud@.service "$pkgdir/usr/lib/systemd/user/veltrix-cloud@.service"
   # Anonymity's boot restore — a SYSTEM unit, not a user one: the nftables
   # ruleset does not survive a reboot, so it must be re-applied before the
   # network is up. It is enabled by the installer (install.sh), not by the
@@ -700,6 +733,14 @@ package_veltrix() {
     "$pkgdir/usr/share/fontconfig/conf.avail/65-0-veltrix-noto-arabic.conf"
   ln -s /usr/share/fontconfig/conf.avail/65-0-veltrix-noto-arabic.conf \
     "$pkgdir/etc/fonts/conf.d/65-0-veltrix-noto-arabic.conf"
+
+  # Final login-path sweep, after every payload above has landed: no broken
+  # symlink anywhere in the shipped tree (2026-12-28 greeter-loop shape).
+  if find "$pkgdir/usr/share/veltrix" -xtype l -print | grep -q .; then
+    echo "PKGBUILD: broken symlink(s) in package tree:" >&2
+    find "$pkgdir/usr/share/veltrix" -xtype l -print >&2
+    return 1
+  fi
 }
 
 # ── veltrix-kit — the platform library every Veltrix application wears ─────────

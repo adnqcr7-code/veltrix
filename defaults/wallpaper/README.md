@@ -25,7 +25,7 @@ the artist's collection above (original md5 `f16a7e149ee7a5e6264a9fd8c9d1db48`).
 ## Assets
 | Filename | Resolution | Description |
 |---|---|---|
-| `wallpaper.jpg` | 3840 × 2160 UHD | Default Desktop — Midnight Cyan Velvet (dark blue, cyan glow) |
+| `wallpaper.jpg` | 3840 × 2160 UHD | Default Desktop — Veltrix Slit dark (see Slit set below; supersedes Midnight Cyan Velvet as default) |
 | `wallpaper-chroma.jpg` | 3840 × 2160 UHD | Desktop — Chroma Spectrum Flow |
 | `wallpaper-emerald.jpg` | 3840 × 2160 UHD | Desktop — Emerald & Teal Wave |
 | `wallpaper-midnight.jpg` | 3840 × 2160 UHD | Desktop — Midnight Cyan Velvet (same image as the default) |
@@ -39,6 +39,18 @@ the artist's collection above (original md5 `f16a7e149ee7a5e6264a9fd8c9d1db48`).
 | `wallpaper-storm.jpg` | 2048 × 1152 | Desktop — Storm Sea (black clouds, cyan horizon glow) |
 | `wallpaper-lake.jpg` | 2048 × 1152 | Desktop — Night Lake (mountain lake, stars, crescent moon) |
 
+## Celebration wallpapers
+
+| Filename | Resolution | Description |
+|---|---|---|
+| `wallpaper-new-year.jpg` | 3840 × 2160 UHD | New Year celebration (2026-12-31–2027-01-07) — obsidian gradient, electric-cyan horizon glow, sparse gold/white sparkle |
+
+`wallpaper-new-year.jpg` is procedurally generated in-repo (deterministic,
+seed 20270101; no third-party photo): it is the New Year celebration theme's
+wallpaper (`ui/shell/core/CelebrationTheme.ts`), swapped in only over the
+shipped default inside its window and restored away on expiry. It also sits
+in the bundled catalogue like any other wallpaper.
+
 ## AI-generated wallpapers (2026-11-14)
 
 `wallpaper-mist.jpg`, `wallpaper-forest.jpg`, `wallpaper-dune.jpg`,
@@ -48,3 +60,32 @@ Unsplash license — original generations for this project, dark cinematic
 minimalism in the house taste). They ship alongside the Unsplash set above
 and are picked up by the same install step (`install.sh` copies
 `defaults/wallpaper/*.jpg` to `/usr/share/veltrix/wallpapers/`).
+
+## Veltrix "V-blade" set (2026-12-28, design3 — replaces the design2 Slit set)
+
+Dark + light masters generated with an image model for Veltrix from the
+approved design concepts (no photo, no Apple wallpaper/UI/icons; original
+generations kept in `screenshots-macos/design3/brand/concept-*.webp`),
+checked at full size, upscaled to 3840×2160 with fine grain. One huge V
+right of centre: solid luminous blue right blade (`#027CFE` → `#0333BB`),
+dark navy left blade (`#0A1E40`), white glowing slit + node, soft wave
+floor, calm darker left third for windows. The V point ends above the
+dock zone and nothing critical sits at the edges (HDMI overscan-safe).
+Graphite/ultra/dusk/emerald are colour grades of the dark master;
+`wallpaper-greeter.jpg` is the dark master darkened with a centre scrim
+so the login clock/avatar/password stay legible. All 3840×2160.
+
+| Filename | Description |
+|---|---|
+| `wallpaper-navy-silk.jpg` | **The shipped default** (Adnan pick 2026-12-28) — `wallpaper.jpg` is this image
+| `wallpaper-veltrix-light.jpg` | Light counterpart (pale blue planes, navy slit) for light mode |
+| `wallpaper-veltrix-graphite.jpg` | Near-black navy, low-light |
+| `wallpaper-veltrix-ultra.jpg` | Vivid blue→violet |
+| `wallpaper-veltrix-dusk.jpg` | Indigo→plum, warm slit |
+| `wallpaper-veltrix-emerald.jpg` | Navy→deep teal-green |
+
+The earlier `wallpaper-macos-*.jpg` mesh-gradient set (generic blobs,
+muddy graphite/dusk, no brand geometry) was removed in this pass; nothing
+referenced those filenames outside this README (the catalogue scans the
+directory). The Unsplash/AI sets above stay for users who picked them; a
+user-picked wallpaper is never overridden.

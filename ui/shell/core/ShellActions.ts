@@ -20,6 +20,7 @@ export interface ShellActionsMap {
   widgetCatalog?: (args: string[]) => Promise<string>
   toggleAppGrid?: () => void
   /** Open/raise the Settings window (a normal window — not a toggle). */
+  editDesktopWidgets?: () => void
   openSettings?: () => void | Promise<void>
   /** Open the Settings window directly on a page id (e.g. "bluetooth"). */
   openSettingsPage?: (id: string) => string | Promise<string>
@@ -27,6 +28,9 @@ export interface ShellActionsMap {
    *  has no page there (Settings then shows the list of apps). */
   openAppSettings?: (appId: string) => boolean | Promise<string>
   toggleOverview?: () => void
+  /** Open/raise the Finder window (macOS-style file browser). */
+  /** Open/raise Files (Finder); a path opens that folder (Trash, Go menu). */
+  openFinder?: (path?: string) => void
   /** Promote the bar to the OVERLAY layer above a fullscreen window (toggle). */
   toggleBarOverlay?: () => void
   lockScreen?: () => void

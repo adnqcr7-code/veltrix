@@ -95,7 +95,7 @@ for _bin in veltrix veltrix-ui veltrix-settings veltrix-greeter veltrix-lock \
     veltrix-doctor veltrix-portal veltrix-share-chooser veltrix-mcp veltrix-agent \
     veltrix-a11y veltrix-act veltrix-type veltrix-click veltrix-wm veltrix-hook \
     veltrix-update veltrix-setup veltrix-migrate veltrix-language veltrix-hijri-date \
-    veltrix-prayer-times veltrix-prayer-lock veltrix-weather veltrix-content-safety \
+    veltrix-prayer-times veltrix-prayer-lock veltrix-weather veltrix-content-safety veltrix-regdomain \
     veltrix-halal-audio veltrix-input veltrix-sessiond veltrix-ipc \
     veltrix-display-selector veltrix-shell; do
     _check_mode "/usr/bin/$_bin" rx

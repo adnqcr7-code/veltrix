@@ -321,12 +321,18 @@ export default function SquircleContainer({
             return
         }
 
+        // The material's edge: liquid widens and brightens the lens band and
+        // the rim, frosted/solid quiet them (MATERIALS). Read live, repainted
+        // by the Theme "changed" redraw above — a material switch is one
+        // repaint of each capsule, nothing per-frame changes shape.
+        const spec = Theme.materialSpec
         drawSquircle(
             cr, w, h, undefined,
             shareAlpha, gloss, shareColor,
             drawRadius, drawPerfect, shareBorder,
             drawN, borderWidth, techInset,
             undefined, fillFrac, baseColor, baseAlpha,
+            spec.edge, spec.specular,
         )
     }))
 

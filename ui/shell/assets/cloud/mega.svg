@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <!-- mega provider logo, drawn in-repo as vector paths for nominative identification of the service the user connects. -->
+  <rect x="1" y="1" width="46" height="46" rx="11" fill="#ffffff"/>
+
+  <circle cx="24" cy="24" r="16" fill="#d9272e"/>
+  <polygon points="15,33 15,15 24,26 33,15 33,33 27.5,33 27.5,23.5 24,28.5 20.5,23.5 20.5,33" fill="#ffffff"/>
+</svg>

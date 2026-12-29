@@ -202,7 +202,7 @@ const batteryWidget: AtomicWidget = {
     barOrder: 40,
     name: t("widget.battery.name"),
     icon: uiIcon("nd-battery"),
-    locations: ["bar", "cc"],
+    locations: ["bar", "cc", "desktop"],
     defaultInBar: true,   // laptops only — hardware gate (isAvailable: present) hides it on desktops
     defaultInCc: false,   // situational — lives in the bar by default, available to add to the CC
     isAvailable: present,

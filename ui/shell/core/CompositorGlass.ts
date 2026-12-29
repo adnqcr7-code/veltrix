@@ -13,6 +13,7 @@ import { registerGlassMaterial } from "../../lib/veltrix-kit/platform/glass-mate
 export function initCompositorGlass() {
     registerGlassMaterial({
         reduceTransparency: () => Theme.reduceTransparency,
+        material: () => Theme.materialEffective,
         panelBlur: () => settings.blurBaseline(),
         // The dock's glass follows the system mode (`trackModeGlass`, owner 2026-10-08).
         lightMode: () => !Theme.isDark,

@@ -16,7 +16,7 @@ import { execAsync } from "../../../lib/process"
 import GLib from "gi://GLib"
 import GObject from "gi://GObject"
 import Gtk4LayerShell from "gi://Gtk4LayerShell"
-import { DOCK_CONSTANTS, syncConstants, springStep, slideSpringStep, stepSpring } from "./DockPhysics"
+import { DOCK_CONSTANTS, syncConstants, stepSpring, stepDockItemSprings, layoutDockRow } from "./DockPhysics"
 import type { SpringChannel } from "./DockPhysics"
 import appService from "../../core/AppService"
 import trashService from "../../core/TrashService"
@@ -27,6 +27,7 @@ import {
 } from "./state"
 import status from "../../core/Status"
 import compositor from "../../core/CompositorState"
+import { isDockParked } from "../../core/minimize-state"
 // No modality of the dock's own beyond its keyboard walk. The app grid was the only
 // thing on this window that ever grabbed for a panel, and it left in 2026-08 (it is a
 // panel of the bar's window now) — which is also why core/InputYield has nothing
@@ -35,6 +36,7 @@ import Theme from "../../core/ThemeManager"
 import { t } from "../../core/i18n"
 import shellActions from "../../core/ShellActions"
 import { iconAssetPath } from "../../core/Icons"
+import { SHELL_ROOT } from "../../core/Paths"
 import { safeDisconnect } from "../../core/signals"
 import inputYield from "../../core/InputYield"
 import { acquireFocusGrab, releaseFocusGrab } from "../../common/FocusGrab"
@@ -385,19 +387,30 @@ export default function DockCore(gdkmonitor: any, axis: AxisAdapter) {
     const scratchCh: SpringChannel = { target: 0, current: 0, velocity: 0 }
 
     // ── Frame pacing ─────────────────────────────────────────────────────────
-    // The springs were tuned by eye on a 144 Hz monitor while the tick assumed a
-    // fixed 1/60 s step — i.e. the APPROVED feel is the simulation running 2.4×
-    // real time. That feel is canonical. Keep it exactly, but clock it from the
-    // frame clock's real elapsed time so it is refresh-rate independent:
-    //   144 Hz frame → 1/144 × 2.4 = 1/60  (identical to the old fixed step)
-    //   60 Hz frame  → 1/60  × 2.4 = 1/25  (same real-time speed, was 2.4× slower)
-    // and dropped frames no longer slow the animation down.
-    // MAX_DT only caps how much simulated time one frame may advance after a
-    // long gap (the frame clock stalls while a fullscreen window occludes the
+    // Two clocks, because the two motions want opposite things:
+    //
+    // MAGNIFICATION runs in REAL seconds. It used to run at SIM_SPEED 2.4×
+    // real time — the springs were tuned by eye on a 144 Hz monitor while
+    // the tick assumed a fixed 1/60 step, and that accident was then kept
+    // as "the approved feel". At 144 Hz it presented as many small steps;
+    // on the owner's 60 Hz Dell the same real-time speed arrives in steps
+    // 2.4× larger (8–12 px of icon growth per frame in a fast sweep, with
+    // the velocity itself jumping frame to frame) — "the magnification is
+    // not smooth". Real time is also what the design always described:
+    // SPRING.snappy's 0.35 s response settles in ~300 ms, which is the
+    // number the label delay was chosen against. The wave now lags the
+    // pointer slightly and parts like a fluid instead of snapping to it.
+    //
+    // SLIDES (reorder preview, auto-hide) keep the 2.4× clock: a drag
+    // preview or a reveal that lags the pointer by a spring response reads
+    // as broken, and their travel is a translation, not a size change, so
+    // the larger per-frame step does not step the same way.
+    //
+    // MAX_DT caps how much time one frame may advance after a long gap
+    // (the frame clock stalls while a fullscreen window occludes the
     // dock). Numerical stability does NOT come from this cap — stepSpring
-    // substeps internally (see DockPhysics), because at MAX_DT the damping
-    // term of a single Euler step diverges (c·dt = 52/25 > 2).
-    const SIM_SPEED = 2.4
+    // substeps internally (see DockPhysics).
+    const SLIDE_SIM_SPEED = 2.4
     const MAX_DT = 1 / 25
 
     const runUnifiedTick = (seedFrame = false) => {
@@ -420,89 +433,45 @@ export default function DockCore(gdkmonitor: any, axis: AxisAdapter) {
             }
 
             const nowUs = clock.get_frame_time()
-            const dt = lastFrameUs < 0
+            const realDt = lastFrameUs < 0
                 ? 1 / 60   // first frame after (re)registration: one canonical step
-                : Math.min(((nowUs - lastFrameUs) / 1e6) * SIM_SPEED, MAX_DT)
+                : Math.min((nowUs - lastFrameUs) / 1e6, MAX_DT)
+            const dt = Math.min(realDt * SLIDE_SIM_SPEED, MAX_DT)   // slide clock
             lastFrameUs = nowUs
             let active = false
 
-            // Step 1: advance all icon springs
-            orderedIds.forEach((id) => {
-                const state = animRegistry.get(id)
-                if (!state) return
-                const ch = scratchCh
+            // Step 1: advance all icon springs (DockPhysics.stepDockItemSprings
+            // — magnification on the real clock, reorder slide on the fast one)
+            const entries = orderedIds
+                .map(id => ({ id, state: animRegistry.get(id) }))
+                .filter((e): e is { id: string; state: NonNullable<typeof e.state> } => !!e.state)
+            const states = entries.map(e => e.state)
+            for (const state of states)
+                if (stepDockItemSprings(state, realDt, dt)) active = true
 
-                ch.target = state.targetScale; ch.current = state.currentScale; ch.velocity = state.velocityScale
-                const a1 = springStep(ch, dt)
-                state.currentScale = ch.current; state.velocityScale = ch.velocity
-
-                ch.target = state.targetWidth; ch.current = state.currentWidth; ch.velocity = state.velocityWidth
-                const a2 = springStep(ch, dt)
-                state.currentWidth = ch.current; state.velocityWidth = ch.velocity
-
-                ch.target = state.targetMargin; ch.current = state.currentMargin; ch.velocity = state.velocityMargin
-                const a3 = springStep(ch, dt)
-                state.currentMargin = ch.current; state.velocityMargin = ch.velocity
-
-                let a4 = false
-                if (state.currentSlideX !== 0 || state.targetSlideX !== 0) {
-                    ch.target = state.targetSlideX; ch.current = state.currentSlideX; ch.velocity = state.velocitySlideX
-                    a4 = slideSpringStep(ch, dt)
-                    state.currentSlideX = ch.current; state.velocitySlideX = ch.velocity
-                }
-
-                let a5 = false
-                if (state.currentHeight !== state.targetHeight) {
-                    ch.target = state.targetHeight; ch.current = state.currentHeight; ch.velocity = state.velocityHeight
-                    a5 = springStep(ch, dt)
-                    state.currentHeight = ch.current; state.velocityHeight = ch.velocity
-                }
-
-                if (a1 || a2 || a3 || a4 || a5) active = true
-            })
-
-            // Step 2: apply per-icon layout (axis-specific)
-            let totalBarMain = 0
-            let currentFloat = 0
-            let lastRounded = 0
+            // Step 2: apply per-icon layout (axis-specific). Integer slots
+            // with error diffusion; icons paint at exact fractional size
+            // (DockPhysics.layoutDockRow).
+            const row = layoutDockRow(states, !axis.vertical && rtl)
+            const totalBarMain = row.total
 
             axis.beginLayoutPass()
-            orderedIds.forEach((id) => {
-                const state = animRegistry.get(id)
-                if (!state) return
+            entries.forEach(({ id, state }, i) => {
+                const slot = row.slots[i]
                 const gtkRev = widgetCache.get(id) as any
                 if (!state.widget && !gtkRev) return
-
                 if (state.isSeparator) {
-                    totalBarMain += state.currentWidth
-                    currentFloat += state.currentWidth
-                    const newRounded = Math.round(currentFloat)
-                    const slot = newRounded - lastRounded
-                    lastRounded = newRounded
                     axis.applySeparatorLayout({
                         stateWidget: state.widget, gtkRev,
-                        slotMain: slot, curHeight: state.currentHeight,
+                        slotMain: slot.slotMain, curHeight: state.currentHeight,
                     })
                 } else {
-                    const exactMargin = state.currentMargin
-                    const exactIconSize = DOCK_CONSTANTS.ICON_SIZE * state.currentScale
-                    const exactSlot = exactIconSize + (exactMargin * 2)
-                    totalBarMain += exactSlot
-                    currentFloat += exactSlot
-                    const newRounded = Math.round(currentFloat)
-                    const slot = newRounded - lastRounded
-                    lastRounded = newRounded
-
-                    const tps = Math.round(exactIconSize)
-                    const remaining = slot - tps
-                    const marginLo = Math.floor(remaining / 2)
-                    const marginHi = Math.ceil(remaining / 2)
-                    const slide = Math.round(state.currentSlideX)
-
                     axis.applyIconLayout({
                         stateWidget: state.widget, gtkRev,
-                        slotMain: slot, tps, marginLo, marginHi, slide,
+                        slotMain: slot.slotMain, tps: slot.tps,
+                        marginLo: slot.marginLo, marginHi: slot.marginHi, slide: slot.slide,
                         translate: state.currentTranslateY, scale: state.currentScale,
+                        exactSize: slot.exactSize, paintOffset: slot.paintOffset,
                     })
                 }
             })
@@ -863,10 +832,13 @@ export default function DockCore(gdkmonitor: any, axis: AxisAdapter) {
 
             const homeItem = {
                 name: prettyName,
-                // Theme-first (resolveIconChain): standard names the active theme
-                // ships win; "finder" is only an exotic last resort.
-                icon_name: ["system-file-manager", "user-home", "folder-home", "folder", "finder"],
-                launch: () => execAsync("xdg-open " + GLib.get_home_dir()).catch(e => { print(e) })
+                // design2: the dock's first tile carries the Veltrix V mark
+                // (unrecoloured, on DockIcon's light plate so the navy half
+                // reads on dark glass) — the Finder-role tile is the brand.
+                icon_name: [`${SHELL_ROOT}/assets/veltrix/assets/veltrix-symbolic.svg`],
+                // Files is OUR Finder, never xdg-open: the mime default on a
+                // machine that predates it is Nautilus (green folders, X right).
+                launch: () => shellActions.openFinder?.()
             }
             const homeAddrs = groupedClients["home-shortcut"]?.addresses || []
             configs.push({
@@ -1061,13 +1033,16 @@ export default function DockCore(gdkmonitor: any, axis: AxisAdapter) {
                 }
             })
 
-            // Each minimized window (#724), between the separator and the trash, oldest first: a
-            // picture of the window with its app's icon, which brings that window back. The
-            // app's own icon brings back its most recently minimized one; this picks a given
-            // one (three windows of one app, two minimized: the icon cannot know which).
+            // Native minimized windows always have their own slot. A parked
+            // window also needs one when its app has no dock entry or the
+            // app icon cycles other windows instead of restoring this one.
             const minimizedWins = compositor.caps.minimize
                 ? compositor.clients.filter(c => c.minimizedOrder > 0).sort((a, b) => a.minimizedOrder - b.minimizedOrder)
-                : []
+                : sortedClients.filter(c => {
+                    if (!isDockParked(c)) return false
+                    const key = appService.resolveHyprlandClass(c.class || "")
+                    return !key || groupedClients[key]?.addresses.length !== 1
+                })
             minimizedWins.forEach(c => {
                 const id = `minimized:${c.address}`
                 const key = appService.resolveHyprlandClass(c.class || "")
@@ -1082,7 +1057,7 @@ export default function DockCore(gdkmonitor: any, axis: AxisAdapter) {
                             appId: id, appItem, updateDock: update,
                             register: (rid, s) => animRegistry.set(rid, s), addresses: [],
                             clientTitle: c.title, onPin: () => {}, onUnpin: () => {}, onReorder: () => {},
-                            isPinned: true, cleanId: id, window: c.address, aimFrom,
+                            isPinned: true, cleanId: id, window: c.address, aimFrom: compositor.caps.minimize ? aimFrom : undefined,
                         }, bar)
                         if ((w as any).setVirtualCenter) (w as any).setVirtualCenter(vc)
                         return w
@@ -1098,7 +1073,7 @@ export default function DockCore(gdkmonitor: any, axis: AxisAdapter) {
                 icon_name: trashService.isEmpty
                     ? ["user-trash", "trashcan-empty", "trash", iconAssetPath("nd-user-trash")]
                     : ["user-trash-full", "trashcan-full", "user-trash", "trash", iconAssetPath("nd-user-trash")],
-                launch: () => execAsync("nautilus trash:///").catch(print)
+                launch: () => shellActions.openFinder?.(`${GLib.get_home_dir()}/.local/share/Trash/files`)
             }
             configs.push({
                 id: "special:trash", width: DOCK_CONSTANTS.APP_SLOT,

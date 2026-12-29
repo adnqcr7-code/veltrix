@@ -1,0 +1,195 @@
+@use 'base' as *;
+
+// =============================================================================
+// WIDGETS — gallery, information cards, desktop widgets (2026-12-28)
+// Navy glass, matching _macos.scss materials. Scoped to the two hosts that
+// draw widget content: the bar window (Control Center) and the desktop
+// widgets window. Dark is the default token set; light arrives through
+// .veltrix-skin-light flipping the --mac-* tokens (see _macos.scss header).
+// =============================================================================
+
+#veltrix-bar, .veltrix-bar-window, .veltrix-desktop-widgets {
+
+    // ── Information card (clock / calendar / notes / text / command / weather)
+    .vw-card-title {
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        color: var(--mac-label-secondary);
+    }
+    .vw-card-icon { color: var(--mac-label-secondary); }
+    .vw-hero {
+        color: var(--mac-label);
+        font-weight: 600;
+        letter-spacing: -0.02em;
+    }
+    .vw-hero-md { font-size: 26px; }
+    .vw-hero-lg { font-size: 44px; }
+    .vw-notes-text, .vw-command-text {
+        font-size: 15px;
+        font-weight: 500;
+        letter-spacing: 0;
+    }
+    .vw-sub {
+        font-size: 12px;
+        color: var(--mac-label-secondary);
+    }
+    .vw-cal-head {
+        font-size: 10px;
+        font-weight: 700;
+        color: var(--mac-label-tertiary);
+    }
+    .vw-cal-day {
+        font-size: 12px;
+        color: var(--mac-label);
+        min-width: 22px;
+        min-height: 22px;
+    }
+    .vw-cal-today {
+        background-color: var(--mac-accent-blue);
+        color: #ffffff;
+        border-radius: var(--mac-radius-pill);
+        font-weight: 700;
+    }
+    .vw-entry, .vw-notes-editor {
+        background-color: var(--mac-control-field);
+        color: var(--mac-label);
+        border: 0.5px solid var(--mac-separator);
+        border-radius: var(--mac-radius-control);
+        padding: 8px 10px;
+        font-size: 13px;
+    }
+    .vw-apply-btn {
+        background-color: var(--mac-accent-blue);
+        color: #ffffff;
+        border-radius: var(--mac-radius-pill);
+        padding: 6px 18px;
+        font-weight: 600;
+        font-size: 13px;
+    }
+
+    .vw-seg-btn, .vw-add-btn, .vw-apply-btn, .vw-gallery-back,
+    .vw-remove-badge, .vw-size-badge {
+        background-image: none;
+    }
+
+    // ── Gallery ──────────────────────────────────────────────────────────────
+    .vw-gallery-title {
+        font-size: 17px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: var(--mac-label);
+    }
+    .vw-gallery-back {
+        background-color: var(--mac-fill-primary);
+        color: var(--mac-label);
+        border-radius: var(--mac-radius-pill);
+        min-width: 32px;
+        min-height: 32px;
+        padding: 0;
+    }
+    .vw-gallery-card {
+        background-color: var(--mac-material-panel);
+        background-image: var(--mac-liquid-sheen);
+        border: 0.5px solid var(--mac-edge-border);
+        border-radius: 18px;
+        box-shadow: inset 0 0.5px 0 var(--mac-edge-highlight);
+        padding: 12px 14px;
+    }
+    .vw-gallery-icon { color: var(--mac-label); }
+    .vw-gallery-name {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--mac-label);
+    }
+    .vw-seg {
+        background-color: var(--mac-fill-tertiary);
+        border-radius: var(--mac-radius-pill);
+        padding: 2px;
+    }
+    .vw-seg-btn {
+        background-color: transparent;
+        color: var(--mac-label-secondary);
+        border-radius: var(--mac-radius-pill);
+        padding: 5px 14px;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    .vw-size-btn { padding: 5px 10px; }
+    .vw-seg-active {
+        background-color: var(--mac-control-raised);
+        color: var(--mac-label);
+        box-shadow: var(--mac-shadow-thumb);
+    }
+    .vw-add-btn {
+        background-color: var(--mac-accent-blue);
+        color: #ffffff;
+        border-radius: var(--mac-radius-pill);
+        padding: 6px 16px;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    .vw-add-done {
+        background-color: var(--mac-fill-primary);
+        color: var(--mac-label-tertiary);
+    }
+    .vw-gallery-panel {
+        background-color: var(--mac-material-panel);
+        background-image: var(--mac-liquid-sheen);
+        border: 0.5px solid var(--mac-edge-border);
+        border-radius: 24px;
+        box-shadow: var(--mac-shadow-panel), inset 0 0.5px 0 var(--mac-edge-highlight);
+        padding: 16px;
+    }
+
+    // ── Desktop cards ────────────────────────────────────────────────────────
+    .vw-desktop-card {
+        background-color: var(--mac-material-panel);
+        background-image: var(--mac-liquid-sheen);
+        border: 0.5px solid var(--mac-edge-border);
+        border-radius: 24px;
+        box-shadow: var(--mac-shadow-panel), inset 0 0.5px 0 var(--mac-edge-highlight);
+    }
+    .vw-editing {
+        border: 1px dashed var(--mac-label-tertiary);
+    }
+    .vw-remove-badge {
+        background-color: var(--mac-material-popover);
+        background-image: var(--mac-liquid-sheen);
+        color: var(--mac-label);
+        border: 0.5px solid var(--mac-edge-border);
+        border-radius: var(--mac-radius-pill);
+        min-width: 26px;
+        min-height: 26px;
+        padding: 0;
+        box-shadow: var(--mac-shadow-thumb);
+    }
+    .vw-size-badge {
+        background-color: var(--mac-material-popover);
+        background-image: var(--mac-liquid-sheen);
+        color: var(--mac-label);
+        border: 0.5px solid var(--mac-edge-border);
+        border-radius: var(--mac-radius-pill);
+        min-width: 26px;
+        min-height: 26px;
+        padding: 0 8px;
+        font-size: 11px;
+        font-weight: 700;
+        box-shadow: var(--mac-shadow-thumb);
+    }
+}
+
+// The desktop surface itself paints nothing — wallpaper shows through, only
+// the cards' glass is drawn.
+.veltrix-desktop-widgets {
+    background-color: transparent;
+}
+
+// Moving-wallpaper surface: the video picture IS the paint; no chrome.
+.veltrix-animated-wallpaper {
+    background-color: transparent;
+
+    picture.animated-wallpaper-picture {
+        background-color: transparent;
+    }
+}

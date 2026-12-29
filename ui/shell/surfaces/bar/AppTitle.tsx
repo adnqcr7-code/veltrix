@@ -7,8 +7,7 @@ import appService from "../../core/AppService"
 import { t } from "../../core/i18n"
 import status from "../../core/Status"
 import shellActions from "../../core/ShellActions"
-import buildWindowMenu from "./WindowMenu"
-import { BAR_TEXT_PAD } from "../../common/widget-kit"
+import { buildAppNameMenu } from "./AppMenus"
 import { subscriptionBag } from "../../common/dispose"
 
 // openMenu: opens arbitrary content in the bar's shared expansion capsule,
@@ -28,7 +27,7 @@ export interface AppTitleHandle {
   setMaxWidth: (px: number, immediate?: boolean) => void
 }
 
-const PAD_PX = 2 * BAR_TEXT_PAD // margin_start + margin_end
+const PAD_PX = 16 // margin_start (10) + margin_end (6), macOS app-name air
 
 /**
  * What the capsule says. A window: its app's name (`appNameForWindow`). No window: the
@@ -38,7 +37,9 @@ const PAD_PX = 2 * BAR_TEXT_PAD // margin_start + margin_end
  */
 export function appTitleText(client: CompositorWindow | null): string {
   if (client) return appService.appNameForWindow(client)
-  return t("overview.workspace")
+  // No window: the shell itself is the front app, as Finder is on macOS —
+  // bold "Veltrix", not "Desktop" (macOS-copy pass, 2026-12-28).
+  return "Veltrix"
 }
 
 /**
@@ -81,8 +82,8 @@ export function AppTitle(monitorWidth: number, openMenu?: OpenMenu): AppTitleHan
   const appName = new Gtk.Label({
     label: "—",
     css_classes: ["bar-app-name"],
-    margin_start: BAR_TEXT_PAD,
-    margin_end: BAR_TEXT_PAD,
+    margin_start: 10,
+    margin_end: 6,
   })
 
   const updateLabel = () => {
@@ -226,13 +227,13 @@ export function AppTitle(monitorWidth: number, openMenu?: OpenMenu): AppTitleHan
     // The open path, shared by the click gesture and the IPC hook.
     const openWindowMenu = () => {
       if (status.cc_edit_mode) return   // same guard as the other bar capsules
-      // Every row acts on a window; with none, there is no menu to open. (The desktop's
-      // mode is in the overview the dots open — #513 — not here.)
-      if (!compositor.focusedClient) return
+      // The app menu (About / Settings / Quit) opens with or without a
+      // window, like the Finder menu does; window actions live under the
+      // Window title now (AppMenus.ts).
       menuOpen = true
       // Left-align the menu with the capsule's left edge: it sits near the left
       // screen edge, so a centered panel would spill off the left.
-      openMenu(capsule, (onClose) => buildWindowMenu(() => { menuOpen = false; onClose() }), "start")
+      openMenu(capsule, (onClose) => buildAppNameMenu(() => { menuOpen = false; onClose() }), "start")
     }
     const gesture = new Gtk.GestureClick()
     gesture.set_button(0)   // 0 = any button: left and right click both open

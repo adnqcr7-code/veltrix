@@ -74,13 +74,13 @@ export function createCCContextMenu(opts: CCContextMenuOpts = {}): CCContextMenu
         // reason the bar's circular panel gets a different number from the same radius.
         // The card paints its own glass and shadow, so its glass is the shadow's spread
         // inside its box (SquircleContainer `shadow`).
-        margin_top: rowInsetFor(RADIUS.lg) + GLASS_SHADOW.spread, margin_bottom: rowInsetFor(RADIUS.lg) + GLASS_SHADOW.spread,
-        margin_start: rowInsetFor(RADIUS.lg) + GLASS_SHADOW.spread, margin_end: rowInsetFor(RADIUS.lg) + GLASS_SHADOW.spread,
+        margin_top: rowInsetFor(RADIUS.sm) + GLASS_SHADOW.spread, margin_bottom: rowInsetFor(RADIUS.sm) + GLASS_SHADOW.spread,
+        margin_start: rowInsetFor(RADIUS.sm) + GLASS_SHADOW.spread, margin_end: rowInsetFor(RADIUS.sm) + GLASS_SHADOW.spread,
     })
 
     const card = SquircleContainer({
         child: rows,
-        radius: RADIUS.lg,
+        radius: RADIUS.sm,   // 10px macOS menu corner
         gloss: true,
         // Near-opaque: GTK can't blur a widget against sibling content on the same
         // surface, so the menu must occlude the tiles beneath it. useShellOpacity

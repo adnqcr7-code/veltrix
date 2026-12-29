@@ -576,6 +576,12 @@ function main() {
         emit({ error: `occurrence ${occurrence} out of range (${matches.length} matches)` })
         return
     }
+    // Password fields are never a target (owner, 2026-12-28): no set-value,
+    // no action — the user types their own password. Plain hand-back.
+    if (roleOf(target) === "password text") {
+        emit({ ok: false, error: "refused: that is a password field. I never type or read passwords — please type it yourself, then tell me to continue.", node: describe(target) })
+        return
+    }
 
     // Two BUILT-IN verbs that are not AT-SPI "actions" at all, handled before the
     // Action interface is consulted. They exist because of a measured dead end: a

@@ -20,10 +20,12 @@
 
 import {
   createConversation,
+  isFaillockMessage,
   MAX_AUTH_MESSAGES,
   type ConversationAction,
   type GreetdResponse,
 } from "../../ui/greeter/lib/greetd-conversation"
+import { parseSessionFailure } from "../../ui/greeter/lib/session-failure"
 
 let failures = 0
 function check(name: string, ok: boolean, detail = "") {
@@ -134,6 +136,54 @@ const promptFlags = (actions: ConversationAction[]) =>
   const last = actions[actions.length - 1]
   check("info messages past the ceiling abort the conversation",
     last.kind === "error" && last.isAuthFailure === false, kinds(actions))
+}
+
+
+// Faillock wording (greeter-loop audit, 2026-12-28): the card shows
+// "locked after failed attempts — wait ~10 minutes" for the faillock
+// notice instead of the generic wrong-password error, so a lockout
+// stacked on a session bug never masquerades as either. The classifier
+// must catch pam_faillock's shapes and nothing else PAM says.
+{
+  check("faillock wording: pam_faillock's notice is classified",
+    isFaillockMessage("Account locked due to 3 failed logins"))
+  check("faillock wording: bare locked-account form is classified",
+    isFaillockMessage("account is locked"))
+  check("faillock wording: expiry is not a lockout",
+    !isFaillockMessage("Your password has expired"))
+  check("faillock wording: fingerprint hint is not a lockout",
+    !isFaillockMessage("Place your finger on the reader"))
+  check("faillock wording: the password prompt is not a lockout",
+    !isFaillockMessage("Password:"))
+}
+
+// The session-failure breadcrumb the launchers leave for the card
+// (lib/session-failure.ts): a fresh, well-formed note parses; stale,
+// future-dated, and malformed notes show nothing rather than a wrong
+// reason on the login screen.
+{
+  const now = 1_800_000_000
+  const note = [
+    "version=1", "session=veltrix", "user=adnan", `started=${now - 60}`,
+    "duration_s=2", "exit_code=3",
+    "reason=session exited after 2s with code 3 — journalctl -t veltrix-session -b",
+  ].join("\n")
+  const parsed = parseSessionFailure(note, now)
+  check("breadcrumb: fresh note parses with its fields",
+    parsed !== null && parsed.session === "veltrix" && parsed.durationS === 2
+      && parsed.exitCode === 3 && parsed.reason.includes("code 3"))
+  check("breadcrumb: reason keeps its '=' characters",
+    parseSessionFailure(note.replace("code 3 —", "code=3 —"), now)?.reason.includes("code=3") === true)
+  check("breadcrumb: a week-old note is not shown",
+    parseSessionFailure(note.replace(String(now - 60), String(now - 8 * 24 * 3600)), now) === null)
+  check("breadcrumb: a future-dated note is not shown",
+    parseSessionFailure(note.replace(String(now - 60), String(now + 3600)), now) === null)
+  check("breadcrumb: garbage shows nothing",
+    parseSessionFailure("not a breadcrumb\n", now) === null)
+  check("breadcrumb: a note with no reason shows nothing",
+    parseSessionFailure(`started=${now}\nduration_s=1\n`, now) === null)
+  check("breadcrumb: empty file shows nothing",
+    parseSessionFailure("", now) === null)
 }
 
 console.log(failures === 0 ? "\nALL INVARIANTS HOLD" : `\n${failures} FAILURE(S)`)

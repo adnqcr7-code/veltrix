@@ -11,7 +11,7 @@ hl.env("XDG_CONFIG_HOME","/var/lib/greeter/.config")
 
 -- ── Startup ───────────────────────────────────────────────────────────────────
 hl.on("hyprland.start", function()
-    hl.exec_cmd("plymouth quit --retain-splash 2>/dev/null; awww-daemon & (for i in $(seq 1 20); do awww ping 2>/dev/null && break; sleep 0.05; done; if [ -f /usr/share/veltrix/wallpaper-greeter.jpg ]; then awww img /usr/share/veltrix/wallpaper-greeter.jpg --transition-type fade --transition-duration 0.3; else awww img /usr/share/veltrix/wallpaper.jpg --transition-type fade --transition-duration 0.3; fi)")
+    hl.exec_cmd("plymouth quit --retain-splash 2>/dev/null; awww-daemon & (for i in $(seq 1 20); do awww ping 2>/dev/null && break; sleep 0.05; done; if [ -f /usr/share/veltrix/wallpaper-greeter.jpg ]; then awww img /usr/share/veltrix/wallpaper-greeter.jpg --resize crop --crop-gravity center --transition-type fade --transition-duration 0.3; else awww img /usr/share/veltrix/wallpaper.jpg --resize crop --crop-gravity center --transition-type fade --transition-duration 0.3; fi)")
     -- Launch the greeter; when it closes, STOP WHAT THIS FILE STARTED, then exit
     -- Hyprland — in that order.
     --

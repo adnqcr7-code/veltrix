@@ -2,7 +2,7 @@ import GLib from "gi://GLib"
 import { applyLocaleDirection } from "../../lib/rtl"
 import { refreshDateFormat } from "../../lib/date-names"
 
-// Mini-catalog: 13 keys × 13 languages. Deliberately duplicated per bundle
+// Mini-catalog: 15 keys × 13 languages. Deliberately duplicated per bundle
 // (greeter and lockscreen each ship their own i18n.ts — see the skill's
 // tech-debt notes). Power/password terminology mirrors the shell catalogs
 // (bar.system-menu.*, settings.users.password) so the same word never renders
@@ -10,6 +10,7 @@ import { refreshDateFormat } from "../../lib/date-names"
 const strings = {
   en: {
     password:      "Password",
+    welcomeBack:    "Welcome back",
     login:         "Sign in",
     authenticating:"Authenticating…",
     wrongPassword: "Wrong password",
@@ -22,9 +23,12 @@ const strings = {
     shutdown:      "Shut down",
     continue:      "Continue",
     cancel:        "Cancel",
+    accountLocked: "Locked after failed attempts — wait ~10 minutes",
+    sessionFailed: "Last session exited after {seconds}s: {reason}",
   },
   es: {
     password:      "Contraseña",
+    welcomeBack:    "Bienvenido de nuevo",
     login:         "Iniciar sesión",
     authenticating:"Autenticando…",
     wrongPassword: "Contraseña incorrecta",
@@ -37,9 +41,12 @@ const strings = {
     shutdown:      "Apagar",
     continue:      "Continuar",
     cancel:        "Cancelar",
+    accountLocked: "Bloqueado tras intentos fallidos — espera ~10 minutos",
+    sessionFailed: "La última sesión terminó tras {seconds} s: {reason}",
   },
   fr: {
     password:      "Mot de passe",
+    welcomeBack:    "Bon retour",
     login:         "Se connecter",
     authenticating:"Authentification…",
     wrongPassword: "Mot de passe incorrect",
@@ -52,9 +59,12 @@ const strings = {
     shutdown:      "Éteindre",
     continue:      "Continuer",
     cancel:        "Annuler",
+    accountLocked: "Verrouillé après des échecs — attendez ~10 minutes",
+    sessionFailed: "La dernière session s’est terminée après {seconds} s : {reason}",
   },
   de: {
     password:      "Passwort",
+    welcomeBack:    "Willkommen zurück",
     login:         "Anmelden",
     authenticating:"Authentifizierung…",
     wrongPassword: "Falsches Passwort",
@@ -67,9 +77,12 @@ const strings = {
     shutdown:      "Herunterfahren",
     continue:      "Weiter",
     cancel:        "Abbrechen",
+    accountLocked: "Nach Fehlversuchen gesperrt — bitte ~10 Minuten warten",
+    sessionFailed: "Letzte Sitzung endete nach {seconds} s: {reason}",
   },
   it: {
     password:      "Password",
+    welcomeBack:    "Bentornato",
     login:         "Accedi",
     authenticating:"Autenticazione…",
     wrongPassword: "Password errata",
@@ -82,9 +95,12 @@ const strings = {
     shutdown:      "Arresta",
     continue:      "Continua",
     cancel:        "Annulla",
+    accountLocked: "Bloccato dopo tentativi falliti — attendi ~10 minuti",
+    sessionFailed: "L’ultima sessione è terminata dopo {seconds} s: {reason}",
   },
   "pt-BR": {
     password:      "Senha",
+    welcomeBack:    "Bem-vindo de volta",
     login:         "Entrar",
     authenticating:"Autenticando…",
     wrongPassword: "Senha incorreta",
@@ -97,9 +113,12 @@ const strings = {
     shutdown:      "Desligar",
     continue:      "Continuar",
     cancel:        "Cancelar",
+    accountLocked: "Bloqueado após tentativas falhas — aguarde ~10 minutos",
+    sessionFailed: "A última sessão terminou após {seconds} s: {reason}",
   },
   "pt-PT": {
     password:      "Palavra-passe",
+    welcomeBack:    "Bem-vindo de volta",
     login:         "Iniciar sessão",
     authenticating:"A autenticar…",
     wrongPassword: "Palavra-passe incorreta",
@@ -112,9 +131,12 @@ const strings = {
     shutdown:      "Desligar",
     continue:      "Continuar",
     cancel:        "Cancelar",
+    accountLocked: "Bloqueado após tentativas falhadas — aguarde ~10 minutos",
+    sessionFailed: "A última sessão terminou após {seconds} s: {reason}",
   },
   pl: {
     password:      "Hasło",
+    welcomeBack:    "Witaj ponownie",
     login:         "Zaloguj się",
     authenticating:"Uwierzytelnianie…",
     wrongPassword: "Nieprawidłowe hasło",
@@ -127,9 +149,12 @@ const strings = {
     shutdown:      "Wyłącz",
     continue:      "Dalej",
     cancel:        "Anuluj",
+    accountLocked: "Zablokowano po nieudanych próbach — poczekaj ~10 minut",
+    sessionFailed: "Ostatnia sesja zakończyła się po {seconds} s: {reason}",
   },
   nl: {
     password:      "Wachtwoord",
+    welcomeBack:    "Welkom terug",
     login:         "Inloggen",
     authenticating:"Authenticeren…",
     wrongPassword: "Onjuist wachtwoord",
@@ -142,9 +167,12 @@ const strings = {
     shutdown:      "Uitschakelen",
     continue:      "Doorgaan",
     cancel:        "Annuleren",
+    accountLocked: "Vergrendeld na mislukte pogingen — wacht ~10 minuten",
+    sessionFailed: "Laatste sessie eindigde na {seconds} s: {reason}",
   },
   ru: {
     password:      "Пароль",
+    welcomeBack:    "С возвращением",
     login:         "Войти",
     authenticating:"Аутентификация…",
     wrongPassword: "Неверный пароль",
@@ -157,9 +185,12 @@ const strings = {
     shutdown:      "Выключить",
     continue:      "Продолжить",
     cancel:        "Отмена",
+    accountLocked: "Заблокировано после неудачных попыток — подождите ~10 минут",
+    sessionFailed: "Последний сеанс завершился через {seconds} с: {reason}",
   },
   "zh-CN": {
     password:      "密码",
+    welcomeBack:    "欢迎回来",
     login:         "登录",
     authenticating:"正在认证…",
     wrongPassword: "密码错误",
@@ -172,9 +203,12 @@ const strings = {
     shutdown:      "关机",
     continue:      "继续",
     cancel:        "取消",
+    accountLocked: "多次尝试失败后已锁定 — 请等待约 10 分钟",
+    sessionFailed: "上次会话在 {seconds} 秒后退出：{reason}",
   },
   ja: {
     password:      "パスワード",
+    welcomeBack:    "おかえりなさい",
     login:         "ログイン",
     authenticating:"認証中…",
     wrongPassword: "パスワードが違います",
@@ -187,9 +221,12 @@ const strings = {
     shutdown:      "シャットダウン",
     continue:      "続ける",
     cancel:        "キャンセル",
+    accountLocked: "失敗が続いたためロック中 — 約10分待ってください",
+    sessionFailed: "前回のセッションは {seconds} 秒で終了しました: {reason}",
   },
   ar: {
     password:      "كلمة المرور",
+    welcomeBack:    "مرحباً بعودتك",
     login:         "تسجيل الدخول",
     authenticating:"جاري المصادقة…",
     wrongPassword: "كلمة مرور خاطئة",
@@ -202,6 +239,8 @@ const strings = {
     shutdown:      "إيقاف التشغيل",
     continue:      "متابعة",
     cancel:        "إلغاء",
+    accountLocked: "تم القفل بعد محاولات فاشلة — انتظر ~10 دقائق",
+    sessionFailed: "انتهت الجلسة الأخيرة بعد {seconds} ثانية: {reason}",
   },
 } as const
 

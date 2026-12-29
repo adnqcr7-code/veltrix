@@ -7,9 +7,30 @@
 // stdio — the inverse of veltrix-mcp (there the shell is the client; here it is).
 //
 // WHAT IT DOES: turns natural language into desktop actions. Each user turn runs
-// a streaming tool-use loop against the LOCAL Ollama (OpenAI-compatible endpoint
-// on this machine only — no key, no cloud) and executes the model's tool
-// calls by shelling out to `veltrix-ipc` — the SAME official door the CLI and
+// a streaming tool-use loop against the configured brain (Settings → AI):
+//   - "kilo" (DEFAULT): Kilo Gateway free models, keyless, $0. Works out of
+//     the box like Siri; prompts + tool results leave the machine to Kilo
+//     (api.kilo.ai) and its upstream free-model providers, which may log
+//     them. Free pools are shared and rate-limited, so an unset model ROTATES
+//     across the free list on 429/422/5xx instead of dying on one pool.
+//   - "openai" / "anthropic" / "gemini" / "openrouter" / "groq": the user's
+//     OWN API key, pinned vendor endpoint, their account and bill. Anthropic
+//     and Gemini speak their native wire (Messages / generateContent) —
+//     that is where thinking budgets live; the rest are OpenAI-compatible.
+//   - "custom": any OpenAI-compatible server the user names (base URL +
+//     key + model) — the one editable endpoint, validated https/loopback.
+//   - "ollama": a LOCAL Ollama on this machine only — private, nothing
+//     leaves, but the user must install Ollama and pull a model (the daemon
+//     auto-picks the first installed chat model and says exactly what to run
+//     when there is none).
+//   - "" (Off): no brain, no network call of any kind. The off switch is
+//     real: this daemon is spawned lazily on first send and, while off,
+//     refuses the turn before any curl exists.
+// API keys live ONLY in the login keyring (Secret Service, schema
+// org.veltrix.assistant, attribute provider=<id>) — never in GSettings,
+// config files or logs. Kilo needs none; the vendor brains require theirs.
+// It executes the model's tool calls by shelling out to `veltrix-ipc` — the
+// SAME official door the CLI and
 // veltrix-mcp use. So the assistant is just another client of the gated surface:
 // Settings → AI gates (allowConfigWrite …) and the kill switch apply, and
 // run_action reaches only the shared explicit allowlist with per-action
@@ -21,15 +42,24 @@
 // adds zero dependencies.
 //
 // CONFIG (re-read from GSettings org.veltrix.ai EVERY turn, so changes take effect live):
-//   brainBackend ("" | "openai"), brainModel, brainEndpoint.
-// There is no API key in this build (VELTRIX fork, Phase 0): the Assistant
-// talks to a local Ollama only, and the daemon refuses non-loopback endpoints.
+//   brainProvider, brainBackend, brainModel, brainEndpoint,
+//   brainCustomEndpoint, brainEfforts. The endpoint is PINNED per provider
+//   (custom aside, validated): a stored endpoint pointing anywhere else is
+//   refused, so a stale config can never aim the Assistant — or a key — at
+//   a random host. Effort (low/medium/high/max, per provider/model) maps
+//   onto each wire's own field; unsupported model = nothing sent.
 //
 // PROTOCOL (newline-delimited JSON):
-//   shell→daemon: {t:"user",text} · {t:"cancel"} · {t:"reset"}
+//   shell→daemon: {t:"user",text} · {t:"cancel"} · {t:"reset"} · {t:"prewarm"}
+//                 {t:"restore",history} — History reopen: swap model context
 //   daemon→shell: {t:"state",s:"thinking"|"acting"|"idle"} · {t:"delta",text}
 //                 {t:"tool",name,summary} · {t:"toolresult",ok,summary}
 //                 {t:"done",usage:{input,output}} · {t:"error",message}
+//                 {t:"stopped"} — the user pressed STOP; partial text stands.
+// STOP is real: cancel kills the curl stream AND the tool subprocess in
+// flight. That is why tool execution is async (runAsync) — the old sync
+// communicate() blocked the main loop, so a cancel could not even be READ
+// while a tool ran, let alone acted on.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import GLib from "gi://GLib"
@@ -93,6 +123,7 @@ const PASSTHROUGH_ALLOWLIST = {
     setConfig: "config-write", setWallpaper: "config-write",
     setWorkspaceMode: "config-write", toggleWorkspaceMode: "config-write",
     settingsMonitor: "config-write", settingsWallpaper: "config-write",
+    addDesktopWidget: "config-write",
     widgetCatalog: "config-write",   // `list` form downgraded to read below
     reloadCompositor: "reload",
     screenshot: "screenshot",
@@ -237,9 +268,23 @@ const MAX_SEARCH_HITS = 100
 // KB in a single call. Set above every current IPC result, so in practice this
 // only ever bites a file read, and it tells the model how to narrow it.
 const MAX_TOOL_RESULT = 24000
-const HTTP_TIMEOUT = "120"     // curl --max-time (seconds)
-const MAX_HTTP_ATTEMPTS = 3    // 1 try + up to 2 retries on a 5xx / network blip
-const RETRY_BASE_MS = 600      // linear backoff between attempts: 600 ms, then 1200 ms
+const HTTP_TIMEOUT = "90"      // curl --max-time (seconds), cloud brain
+// A local CPU model cold-loading weights + prefilling this prompt legitimately
+// takes minutes on a laptop iGPU-less chip; 120s killed exactly that first
+// turn and read as "the AI doesn't work". Local gets a real budget.
+const HTTP_TIMEOUT_LOCAL = "300"
+const MAX_HTTP_ATTEMPTS = 3    // single-model only: 1 try + up to 2 retries (multi-model rotates instead)
+const RETRY_BASE_MS = 300      // linear backoff between attempts: 300 ms, then 600 ms
+// First-data stall watchdog: a model that has sent NOTHING by this budget is
+// rotated away from instead of holding the island "thinking" until the 90s
+// curl ceiling. Generous vs measured TTFB (~1-2.5s on Kilo free pools) so a
+// thinking model that streams reasoning is never cut; low effort asks for
+// speed, so it gets the shorter leash. Local models cold-load weights, so
+// they keep only the overall timeout. VELTRIX_AGENT_STALL_MS shortens it for
+// the perf probe (scripts/dev/agent-perf-probe.py) only.
+const STALL_FIRST_MS = 25000
+const STALL_FIRST_LOW_MS = 12000
+const STALL_MID_MS = 60000     // silence mid-stream, after data has flowed
 // Ceiling on an honoured `retry-after`. Past this the wait is worse than the
 // truth: the island would sit "thinking" in silence for a minute with no way to
 // tell a rate limit from a hang, so the provider's own message is shown instead.
@@ -474,6 +519,101 @@ function run(argv) {
     )
     const [, out, err] = proc.communicate_utf8(null, null)
     return { ok: proc.get_successful(), out: (out ?? "").trim(), err: (err ?? "").trim() }
+}
+
+// Tool subprocesses in flight, so STOP can kill them. A Set, not one slot:
+// independent read-only tools in one step run in parallel (see runTurn).
+const currentToolProcs = new Set()
+// STOP kills the tool AND its descendants: helpers are scripts whose
+// children (sleep, wtype, the injector) inherit the stdout pipe, so
+// killing only the script leaves communicate() waiting on a grandchild
+// for its full runtime — measured 30s in the any-provider test. setsid
+// doesn't help (GLib's child is a group leader, so setsid forks and the
+// real session escapes the pid we hold); walking /proc parent links does.
+// Descendants first, then the root, before reparenting hides them.
+function killToolProc() {
+    for (const proc of [...currentToolProcs]) killOneToolProc(proc)
+}
+function killOneToolProc(currentToolProc) {
+    const root = parseInt(currentToolProc.get_identifier() || "0", 10)
+    if (root > 1) {
+        try {
+            const ppidOf = new Map()
+            const dir = Gio.File.new_for_path("/proc")
+            const en = dir.enumerate_children("standard::name", Gio.FileQueryInfoFlags.NONE, null)
+            let info
+            while ((info = en.next_file(null)) !== null) {
+                const pid = parseInt(info.get_name(), 10)
+                if (!pid) continue
+                try {
+                    const [ok, bytes] = GLib.file_get_contents(`/proc/${pid}/stat`)
+                    if (!ok) continue
+                    // comm may contain spaces/parens: fields after last ")".
+                    const rest = new TextDecoder().decode(bytes).split(") ").pop().split(" ")
+                    ppidOf.set(pid, parseInt(rest[1], 10))
+                } catch {}
+            }
+            const kill = [root]
+            for (let i = 0; i < kill.length; i++)
+                for (const [pid, ppid] of ppidOf)
+                    if (ppid === kill[i] && !kill.includes(pid)) kill.push(pid)
+            // Deepest first so nothing reparents away mid-kill.
+            Gio.Subprocess.new(["kill", "-9", ...kill.reverse().map(String)],
+                Gio.SubprocessFlags.NONE)
+        } catch {}
+    }
+    try { currentToolProc.force_exit() } catch {}
+}
+function runAsync(argv) {
+    return new Promise((resolve) => {
+        let proc
+        try {
+            proc = Gio.Subprocess.new(argv,
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
+        } catch (e) {
+            resolve({ ok: false, out: "", err: String(e?.message ?? e) })
+            return
+        }
+        currentToolProcs.add(proc)
+        proc.communicate_utf8_async(null, null, (_src, res) => {
+            currentToolProcs.delete(proc)
+            try {
+                const [, out, err] = proc.communicate_utf8_finish(res)
+                resolve({ ok: proc.get_successful(), out: (out ?? "").trim(), err: (err ?? "").trim() })
+            } catch (e) {
+                // Killed by STOP lands here (or as a signalled exit above).
+                resolve({ ok: false, out: "", err: String(e?.message ?? e), killed: true })
+            }
+        })
+    })
+}
+// Short-TTL cache for READ-ONLY shell state. A multi-step turn re-asks
+// dumpState/listWindows/getConfig between steps; each ask is a subprocess +
+// D-Bus round trip + a full state dump on the shell's main loop. TTLs are
+// sized by how fast the answer can go stale on its own (windows move when
+// the USER acts; the app catalogue barely moves), and ANY mutating call
+// through this door drops the whole cache, so verify-after-act always reads
+// fresh state. Only successful answers are cached.
+const IPC_READ_TTL_MS = {
+    listActions: 60000, listApps: 30000, describeConfig: 10000,
+    getConfig: 5000, dumpState: 1500, listWindows: 1500, listWorkspaces: 1500,
+}
+const ipcReadCache = new Map()   // "action\0args" -> { at, out }
+function invalidateIpcCache() { ipcReadCache.clear() }
+async function agsRequestAsync(args) {
+    const ttl = IPC_READ_TTL_MS[args[0]]
+    const key = args.join("\0")
+    if (ttl) {
+        const hit = ipcReadCache.get(key)
+        if (hit && Date.now() - hit.at < ttl) return hit.out
+    } else {
+        invalidateIpcCache()   // a mutation: every cached read is now suspect
+    }
+    const r = await runAsync(["veltrix-ipc", ...args])
+    if (!r.ok && !r.out)
+        throw new Error(`veltrix-ipc failed (is the shell running?): ${r.err || "no output"}`)
+    if (ttl && r.ok) ipcReadCache.set(key, { at: Date.now(), out: r.out })
+    return r.out
 }
 
 // Delegates to the shell. Returns its output even on a non-zero exit, because a
@@ -713,17 +853,55 @@ const STATIC_TOOL_DEFS = [
 //   2. THIS CLIENT HAS NO EYES. The MCP wording sends an agent to a screenshot
 //      to read what the tree cannot show; here that would be advice to stare at
 //      a PNG it cannot see. Where vision is the only answer, these say so.
+// Web + browser tools are ALWAYS offered (no computer-use gate): searching
+// the web and opening the user's browser are launch-class actions the user
+// summoned by asking, and "search X in a browser" answering "I can't" was
+// the measured failure that built this layer (2026-12-28). Opening a page
+// never submits anything; acting INSIDE the page is computer-use, gated
+// as before.
+const WEB_TOOL_DEFS = [
+    {
+        name: "web_search",
+        description:
+            "Search the web and read the results (titles, snippets, URLs) without opening a browser. Use for any question needing current/external information, and to find a page before opening it. This ALWAYS works — never tell the user you cannot search.",
+        props: {
+            query: { type: "string", description: "Search query" },
+            count: { type: "integer", description: "Max results (default 6)" },
+        },
+        required: ["query"],
+    },
+    {
+        name: "open_in_browser",
+        description:
+            "Open a URL — or a search query — in the user's default browser, in front of them. Pass `url` for a page, or `query` to open a web search for it (\"search X in my browser\" = this tool with query=X). Use web_search instead when YOU need to read the results.",
+        props: {
+            url: { type: "string", description: "http(s) URL to open" },
+            query: { type: "string", description: "Search query to open in the browser" },
+        },
+        required: [],
+    },
+]
+
 const SEE_TOOL_DEFS = [
+    {
+        name: "see_screen",
+        description:
+            "LOOK at the screen: captures a screenshot and shows it to you as an image, with the open-window list and the focused window's geometry. Use when the accessibility tree is empty/unhelpful, for canvas/custom-drawn surfaces, or to verify visually what an action did. Coordinates in the image are scaled — the result states the scale and the focused window's rect, so map image points back to window-relative click_at coordinates with that math, never by eye alone. Password fields are never readable this way and the lockscreen is refused.",
+        props: {
+            read_text: { type: "boolean", description: "Also OCR the capture (when tesseract is installed) — for text-heavy screens or models without vision" },
+        },
+        required: [],
+    },
     {
         name: "query_app",
         description:
-            "Look inside ANOTHER application's window through its accessibility tree: a flat list of controls with role, name, text, the actions each one exposes, and window-relative bounds. This is how you see outside Veltrix — you have no other view of another app. Targets the focused window unless you pass `app`. "
+            "Look inside ANOTHER application's window through its accessibility tree: a flat list of controls with role, name, text, the actions each one exposes, and window-relative bounds. Prefer this over see_screen for named controls (exact names/bounds, no guessing); see_screen is the visual fallback. Targets the focused window unless you pass `app`. "
             // Measured 2026-07-30: asked to read Veltrix's own Settings window, the
             // model spent three steps here ("Veltrix Settings", then the Hyprland
             // class) before giving up, because nothing said the inside has a
             // different door. The index line for query_ui now points back.
             + "OTHER apps only — Veltrix's own windows are not in this tree under any name; read those with `run_action query_ui <selector>`. "
-            + "A real window holds hundreds of controls, so pass `match` when you know what you are after; a match that finds little answers with `showing`, the labels on screen — read those before asking for a whole window. Some toolkits expose little or nothing; if the tree comes back empty, say so rather than acting blind. "
+            + "A real window holds hundreds of controls, so pass `match` when you know what you are after; a match that finds little answers with `showing`, the labels on screen — read those before asking for a whole window. Some toolkits expose little or nothing; if the tree comes back empty, use see_screen rather than acting blind or giving up. "
             // Measured failure, same model, twice: with an earlier query_app in its
             // history it answered about the CURRENT screen from that old copy and made
             // no call at all (steps=1 tools=0), while the answer was sitting in the
@@ -806,7 +984,7 @@ const ACT_TOOL_DEFS = [
     {
         name: "click_at",
         description:
-            "Click a point measured in pixels from the window's top-left. Only for surfaces with no control to name (a canvas, a custom-drawn view). Take the numbers from a query_app node's bounds — you cannot see the screen, so a guessed coordinate clicks something unknown.",
+            "Click a point measured in pixels from the window's top-left. Only for surfaces with no control to name (a canvas, a custom-drawn view). Take the numbers from a query_app node's bounds or see_screen's stated scale/window rect — a guessed coordinate clicks something unknown.",
         props: {
             app: { type: "string", description: "App name" },
             x: { type: "integer", description: "X from the window's top-left" },
@@ -830,7 +1008,7 @@ const ACT_TOOL_DEFS = [
     {
         name: "hover_at",
         description:
-            "Hover a window-relative point — hover_app for surfaces with no control to name. Coordinates come from query_app bounds, never a guess.",
+            "Hover a window-relative point — hover_app for surfaces with no control to name. Coordinates come from query_app bounds or see_screen mapping, never a guess.",
         props: {
             app: { type: "string", description: "App name" },
             x: { type: "integer", description: "X from the window's top-left" },
@@ -905,20 +1083,24 @@ const toSnake = (s) => s.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
 // mid-reload — the turn still works, minus the desktop actions, rather than
 // crashing.
 let toolsetCache = null   // { defs, actionMap: { snake: camel } }
-function buildToolset() {
+// Async because listActions is a subprocess: the sync version blocked the
+// main loop, so STOP could not even be read while the prompt was building.
+// runTurn awaits this at the turn boundary; buildToolset() below is the
+// cache read for the request builders.
+async function buildToolsetAsync() {
     if (toolsetCache) return toolsetCache
-    const gate = computerGate()
-    const defs = [...STATIC_TOOL_DEFS]
-    // Offered, not merely permitted. Both gates ship OFF, so this is the common
-    // case paying nothing — and when one is on, the model is told exactly the
-    // half it has (perception without control is a real, useful state: look at
-    // an app and report, touch nothing).
-    if (gate.see) defs.push(...SEE_TOOL_DEFS)
-    if (gate.act) defs.push(...ACT_TOOL_DEFS)
+    const defs = [...STATIC_TOOL_DEFS, ...WEB_TOOL_DEFS, ...SEE_TOOL_DEFS, ...ACT_TOOL_DEFS]
+    // Computer-use tools are offered even while their Settings gates are OFF
+    // (owner, 2026-12-28): a model never told about a tool answers "I can't"
+    // for doable work. The gate moved to EXECUTION: the first see/act call
+    // without a standing grant raises a per-session confirmation card in the
+    // island (ensureComputerGrant); approval flips the real toggles for this
+    // conversation, denial is a plain refusal the model relays. The helpers
+    // still enforce the toggles themselves — nothing acts ungranted.
     const actionMap = {}
     const index = []
     try {
-        const all = JSON.parse(agsRequest(["listActions"]))
+        const all = JSON.parse(await agsRequestAsync(["listActions"]))
         for (const [name, def] of Object.entries(all)) {
             if (!PASSTHROUGH_ALLOWLIST[name] || AGENT_NOT_OFFERED.has(name)) continue
             const snake = toSnake(name)
@@ -968,6 +1150,12 @@ function buildToolset() {
     toolsetCache = { defs, actionMap }
     return toolsetCache
 }
+function buildToolset() {
+    // Cache only — never spawn from here. runTurn builds it (async) before
+    // any request; the fallback keeps a stray caller working, minus
+    // run_action, instead of blocking on IPC.
+    return toolsetCache ?? { defs: [...STATIC_TOOL_DEFS], actionMap: {} }
+}
 const openaiTools = () => buildToolset().defs.map(d => ({
     type: "function",
     function: { name: d.name, description: d.description, parameters: { type: "object", properties: d.props, required: d.required } },
@@ -990,6 +1178,9 @@ function summarizeTool(tu) {
         case "edit_file": return `edit_file ${prettyPath(i.path)}`
         case "write_file": return `write_file ${prettyPath(i.path)}`
         case "load_skill": return `load_skill ${i.name || "?"}`
+        case "web_search": return `web_search "${truncate(String(i.query ?? ""), 40)}"`
+        case "open_in_browser": return `open_in_browser ${truncate(String(i.url || i.query || "?"), 48)}`
+        case "see_screen": return "see_screen"
         case "run_action": return `run_action ${i.action || "?"}${Array.isArray(i.args) && i.args.length ? " " + i.args.join(" ") : ""}`
         // Computer-use chips name the APP first: on a capsule this narrow, "which
         // app is it touching" is the part the user is actually watching for.
@@ -1097,12 +1288,12 @@ function listDirTool(path) {
     }
 }
 
-function searchFilesTool(pattern, path) {
+async function searchFilesTool(pattern, path) {
     // -r walks a directory (harmless on a single file), -n gives line numbers,
     // -I skips binaries, -E is the documented dialect, and `--` guarantees a
     // pattern or path beginning with "-" is read as data rather than a flag.
     // -m is grep's PER-FILE cap; the global one is applied below.
-    const r = run(["grep", "-rnI", "-E", "-m", String(MAX_SEARCH_HITS), "--", pattern, path])
+    const r = await runAsync(["grep", "-rnI", "-E", "-m", String(MAX_SEARCH_HITS), "--", pattern, path])
     // grep exits 1 for "no matches" — an answer, not a failure. Reporting it as a
     // failure would invite the model to "fix" a correct call and search again.
     if (!r.out) return { ok: true, content: r.err ? `No matches. (${truncate(r.err, 200)})` : "No matches." }
@@ -1263,13 +1454,13 @@ function editFileTool(path, oldText, newText) {
 // are wrong otherwise: the island's tool chip (it would settle as success), the
 // two-strike guard (a call that fails identically twice must abort the turn, and
 // it compares failures), and the model itself.
-function helperResult(name, argv) {
+async function helperResult(name, argv) {
     const bin = findTool(name)
     if (!bin) return {
         ok: false,
         content: `${name} is not installed on this system — tell the user to re-run install.sh; do not try another way.`,
     }
-    const r = run([bin, ...argv])
+    const r = await runAsync([bin, ...argv])
     if (!r.out) return { ok: false, content: `${name} produced no output${r.err ? `: ${r.err}` : ""}` }
     let failed = false
     try {
@@ -1442,8 +1633,8 @@ function collapseA11ySiblings(nodes) {
     return out
 }
 
-function queryAppTool(app, match) {
-    const r = helperResult("veltrix-a11y", app ? [app] : [])
+async function queryAppTool(app, match) {
+    const r = await helperResult("veltrix-a11y", app ? [app] : [])
     if (!r.ok) return r
     let data
     try {
@@ -1537,23 +1728,322 @@ function nodeTail(role, occurrence) {
 const num = (v) => (typeof v === "number" ? v : parseInt(String(v ?? ""), 10))
 const missingXY = (i) => !Number.isFinite(num(i?.x)) || !Number.isFinite(num(i?.y))
 
-function execTool(tu) {
+
+// ── Computer-use safety: session grant, confirmation, password/lock ────────
+// The non-negotiables (owner, 2026-12-28): act only within granted
+// permission (Settings toggle OR a per-session grant card), destructive /
+// irreversible actions need a confirmation card BEFORE acting, STOP/Esc
+// halts instantly (cancel resolves every pending card as denied and kills
+// tool subprocesses), never act on the lockscreen/greeter (protected
+// identities in the helpers + the locked check below), and never type into
+// or read a password field — hand back to the user in plain words.
+const pendingConfirms = new Map()   // id -> resolve(ok)
+let confirmSeq = 0
+let sessionGrant = false            // user approved computer-use this conversation
+let grantDeniedAt = 0               // don't re-card on every call after a no
+
+function requestConfirm(kind, title, detail) {
+    return new Promise((resolve) => {
+        if (cancelled) { resolve(false); return }
+        const id = `confirm_${++confirmSeq}`
+        pendingConfirms.set(id, resolve)
+        emit({ t: "confirm", id, kind, title, detail })
+        // A card nobody answers must not hang the turn forever: 2 minutes,
+        // then it counts as a no. STOP resolves it instantly (handleMessage).
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120000, () => {
+            if (pendingConfirms.delete(id)) resolve(false)
+            return GLib.SOURCE_REMOVE
+        })
+    })
+}
+function resolveConfirm(id, ok) {
+    const r = pendingConfirms.get(id)
+    if (r) { pendingConfirms.delete(id); r(ok === true) }
+}
+function denyAllConfirms() {
+    for (const [id, r] of [...pendingConfirms]) { pendingConfirms.delete(id); r(false) }
+}
+
+// Standing grant (Settings) or session grant (card). `level` is "see"|"act";
+// see_screen additionally needs the screenshot toggle. On approval the SHELL
+// flips the real toggles (AgentService), so the helpers, the blue cursor
+// and the kill switch all see the same grant — and reset() revokes exactly
+// the toggles the card flipped.
+async function ensureComputerGrant(level, needsScreenshot = false) {
+    const cfg = readAiJson()
+    const see = cfg.allowComputerUse === true
+    const act = see && cfg.allowComputerControl === true
+    const shot = cfg.allowScreenshot === true
+    if (level === "see" ? see && (!needsScreenshot || shot) : act) return null
+    if (sessionGrant && level === "see" && !needsScreenshot) return null
+    if (Date.now() - grantDeniedAt < 60000)
+        return level === "act" ? GATE_ACT_OFF : GATE_SEE_OFF
+    const ok = await requestConfirm("grant",
+        level === "act" ? "Let the Assistant control other apps?" : "Let the Assistant see other apps?",
+        "For this conversation only. It can " + (level === "act"
+            ? "click, type and scroll in other apps — you will see a blue AI cursor, destructive actions still ask first, and Stop (or Super+Shift+Esc) halts it instantly."
+            : "read what is on screen in other apps" + (needsScreenshot ? ", including screenshots shown to the model" : "") + ".")
+        + " Starting a new conversation revokes this. You can also turn it on permanently in Settings → AI.")
+    if (!ok) {
+        grantDeniedAt = Date.now()
+        return "The user declined computer-use permission for this conversation. Do not retry it this turn — tell them plainly what you needed it for and that they can allow it in Settings → AI."
+    }
+    sessionGrant = true
+    // The shell flipped the toggles before replying; verify rather than trust.
+    const after = readAiJson()
+    const see2 = after.allowComputerUse === true
+    if (level === "act" && !(see2 && after.allowComputerControl === true))
+        return GATE_ACT_OFF
+    if (level === "see" && !see2) return GATE_SEE_OFF
+    return null
+}
+
+// Destructive / irreversible detector. Deliberately a NAME-based net over
+// the control being activated — it cannot see inside the app, so it errs
+// toward asking: a false card costs one tap, a missed delete costs data.
+const DESTRUCTIVE_RE = /\b(delete|remove|trash|erase|wipe|destroy|discard|send|pay|buy|purchase|checkout|place order|confirm order|transfer|install|uninstall|submit|publish|post|sign out|log out|close account|deactivate|format|reset|empty)\b/i
+function confirmationNeeded(tu) {
+    const i = tu.input || {}
+    const named = [i.node, i.from_node, i.to_node].filter(Boolean).join(" ")
+    if (["do_app_action", "click_app", "drag_app"].includes(tu.name) && DESTRUCTIVE_RE.test(named))
+        return `activate “${truncate(named, 60)}” in ${i.app || "the app"}`
+    if (tu.name === "do_app_action" && DESTRUCTIVE_RE.test(String(i.action || "")))
+        return `run “${i.action}” on “${truncate(String(i.node || ""), 60)}” in ${i.app || "the app"}`
+    // Pressing Return/Enter submits forms (send/pay/search are the same key);
+    // only ask when the app looks like a place where Enter is irreversible —
+    // mail/chat/banking/commerce — or the user just typed into it this turn.
+    if (tu.name === "press_key" && /^(return|enter)$/i.test(String(i.key || "").trim())
+            && /\b(mail|gmail|outlook|telegram|whatsapp|discord|bank|pay|shop|store|checkout)\b/i.test(String(i.app || "")))
+        return `press Enter in ${i.app} (this can send or submit)`
+    if (tu.name === "run_action" && /close_?window/i.test(String(i.action || "")))
+        return `close a window (${(i.args || []).join(" ") || "the focused one"})`
+    return null
+}
+async function confirmDestructive(tu) {
+    const what = confirmationNeeded(tu)
+    if (!what) return null
+    const ok = await requestConfirm("action", "Confirm this action?",
+        `The Assistant wants to ${what}. This can be destructive or irreversible.`)
+    return ok ? null
+        : "The user declined that action on the confirmation card. Do not retry it or work around it — ask what they would like instead."
+}
+
+// Locked session: dumpState flags.locked (shell) — cached 1.5s by the IPC
+// layer, so this is cheap inside a step loop. Helpers also refuse the
+// lock/greeter identities outright; this stops screenshots and grants too.
+async function lockedRefusal() {
+    try {
+        const st = JSON.parse(await agsRequestAsync(["dumpState"]))
+        if (st?.flags?.locked === true)
+            return "The screen is locked. The Assistant never acts on the lockscreen — unlock first, then ask again."
+    } catch {}
+    return null
+}
+
+// Password fields: before synthetic typing, ask the accessibility tree
+// whether a password field holds focus in that app. Best-effort perception
+// (some toolkits expose nothing) backed by the helpers: veltrix-act refuses
+// password nodes, veltrix-type re-checks AT-SPI itself before injecting.
+async function passwordRefusal(app) {
+    try {
+        const bin = findTool("veltrix-a11y")
+        if (!bin) return null
+        const r = await runAsync([bin, String(app || "")])
+        const tree = JSON.parse(r.out || "{}")
+        const hit = (tree.nodes || []).find(n =>
+            n.role === "password text" && (n.states || []).includes("focused"))
+        if (hit)
+            return "A password field is focused. I never type or read passwords — please type it yourself, then tell me to continue."
+    } catch {}
+    return null
+}
+
+// ── Web search + browser ────────────────────────────────────────────────────
+// DuckDuckGo's lite endpoint: no key, no account, plain HTML that parses
+// with two regexes. VELTRIX_WEB_SEARCH_URL overrides it for tests (mock
+// server) — the query is appended as ?q= either way.
+const htmlText = (h) => String(h || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ").trim()
+async function webSearchTool(query, count) {
+    const q = String(query || "").trim()
+    if (!q) return { ok: false, content: "web_search needs a query." }
+    const base = GLib.getenv("VELTRIX_WEB_SEARCH_URL") || "https://lite.duckduckgo.com/lite/"
+    const url = `${base}${base.includes("?") ? "&" : "?"}q=${encodeURIComponent(q)}`
+    const r = await runAsync(["curl", "-sS", "--max-time", "15", "-A",
+        "Mozilla/5.0 (X11; Linux x86_64) VeltrixAssistant/1.0", url])
+    if (!r.ok || !r.out)
+        return { ok: false, content: `Web search failed (${r.err || "no answer"}). Check the connection, or open_in_browser with the same query so the user sees it in their browser.` }
+    const want = Math.min(10, Math.max(1, parseInt(count, 10) || 6))
+    const results = []
+    // Attribute order in DDG-lite anchors varies; match the anchor, then
+    // pull href/class out of it separately.
+    const linkRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/g
+    const snipRe = /<td class='result-snippet'>([\s\S]*?)<\/td>/g
+    const snips = [...r.out.matchAll(snipRe)].map(m => htmlText(m[1]))
+    for (const m of r.out.matchAll(linkRe)) {
+        if (results.length >= want) break
+        if (!/class=['"]result-link['"]/.test(m[1])) continue
+        const hrefM = /href=(?:"([^"]+)"|'([^']+)')/.exec(m[1])
+        if (!hrefM) continue
+        let href = (hrefM[1] || hrefM[2]).replace(/&amp;/g, "&")
+        const uddg = /[?&]uddg=([^&]+)/.exec(href)
+        if (uddg) { try { href = decodeURIComponent(uddg[1]) } catch {} }
+        results.push({ title: htmlText(m[2]), url: href, snippet: snips[results.length] || "" })
+    }
+    // DDG bot-walls some IPs (measured 2026-12-28: lite returns the homepage
+    // shell, no results). Fall back to Bing's HTML rather than failing the
+    // search — "search X" must work. VELTRIX_WEB_SEARCH_FALLBACK_URL is the
+    // test override, same shape as the primary.
+    if (!results.length) {
+        const fb = GLib.getenv("VELTRIX_WEB_SEARCH_FALLBACK_URL") || "https://www.bing.com/search"
+        const fbUrl = `${fb}${fb.includes("?") ? "&" : "?"}q=${encodeURIComponent(q)}`
+        const r2 = await runAsync(["curl", "-sS", "--max-time", "15", "-A",
+            "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0", fbUrl])
+        if (r2.out) {
+            for (const m of r2.out.matchAll(/<li class="b_algo"[\s\S]*?<\/li>/g)) {
+                if (results.length >= want) break
+                const a = /<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(m[0])
+                if (!a) continue
+                let href = a[1].replace(/&amp;/g, "&")
+                const u = /[?&]u=a1([^&]+)/.exec(href)   // Bing ck/a redirect wraps the real URL base64url
+                if (u) {
+                    try {
+                        const b64 = u[1].replace(/-/g, "+").replace(/_/g, "/")
+                        href = new TextDecoder().decode(GLib.base64_decode(b64))
+                    } catch {}
+                }
+                const snip = /<p[^>]*>([\s\S]*?)<\/p>/.exec(m[0])
+                results.push({ title: htmlText(a[2]), url: href,
+                    snippet: snip ? htmlText(snip[1]) : "" })
+            }
+        }
+    }
+    if (!results.length)
+        return { ok: false, content: `No web results parsed for “${q}” (search backends may be bot-walling this connection). Try open_in_browser with query="${q}" so the user sees it in their browser.` }
+    return { ok: true, content: `Web results for “${q}”:\n` + results.map((x, n) =>
+        `${n + 1}. ${x.title}\n   ${x.url}${x.snippet ? `\n   ${truncate(x.snippet, 220)}` : ""}`).join("\n") }
+}
+async function openInBrowserTool(input) {
+    let url = String(input?.url || "").trim()
+    const query = String(input?.query || "").trim()
+    if (!url && query) url = `https://duckduckgo.com/?q=${encodeURIComponent(query)}`
+    if (!url) return { ok: false, content: "open_in_browser needs a url or a query." }
+    if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+        // A bare domain the model typed ("example.com/x") is a URL, not a query.
+        if (/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(url)) url = `https://${url}`
+        else return { ok: false, content: `Refusing to open “${truncate(url, 80)}” — only http(s) URLs open in the browser. Pass it as query= to search instead.` }
+    }
+    const opener = GLib.getenv("VELTRIX_BROWSER_OPENER") || "xdg-open"
+    try {
+        // Detached: the browser outlives the turn and STOP must not kill it.
+        Gio.Subprocess.new([opener, url],
+            Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE)
+    } catch (e) {
+        return { ok: false, content: `Could not open the browser: ${e?.message ?? e}` }
+    }
+    return { ok: true, content: `Opened in the default browser: ${url}` }
+}
+
+// ── see_screen: screenshot → vision ─────────────────────────────────────────
+// grim (Hyprland/Hyalo screencopy; packaged dependency) to a temp PNG, then
+// GdkPixbuf downscales to ≤1280px wide JPEG — a full-res PNG is megabytes
+// of base64 riding every later step. The image rides the tool result for
+// THIS turn only (historyForRequest strips it from prior turns, saveSession
+// never persists it). VELTRIX_SCREENSHOT_CMD overrides grim for tests.
+const SEE_MAX_W = 1280
+async function seeScreenTool(input) {
+    const locked = await lockedRefusal()
+    if (locked) return { ok: false, content: locked }
+    const grant = await ensureComputerGrant("see", true)
+    if (grant) return { ok: false, content: grant }
+    const tmp = `${RUNTIME_DIR}/veltrix-see-${GLib.get_monotonic_time()}.png`
+    const cmd = GLib.getenv("VELTRIX_SCREENSHOT_CMD")
+    const r = cmd
+        ? await runAsync(["sh", "-c", `${cmd} "$1"`, "veltrix-see", tmp])
+        : await runAsync([findTool("grim") || "grim", tmp])
+    if (!GLib.file_test(tmp, GLib.FileTest.EXISTS)) {
+        return { ok: false, content: `Screenshot failed (${r.err || "grim produced no file"}). Fall back to query_app for the focused app.` }
+    }
+    let image = null, dims = ""
+    try {
+        const GdkPixbuf = (await import("gi://GdkPixbuf")).default
+        let pb = GdkPixbuf.Pixbuf.new_from_file(tmp)
+        const w = pb.get_width(), h = pb.get_height()
+        const scale = Math.min(1, SEE_MAX_W / w)
+        if (scale < 1)
+            pb = pb.scale_simple(Math.round(w * scale), Math.round(h * scale),
+                GdkPixbuf.InterpType.BILINEAR)
+        const [ok, bytes] = pb.save_to_bufferv("jpeg", ["quality"], ["72"])
+        if (ok && bytes?.length)
+            image = { mediaType: "image/jpeg", data: GLib.base64_encode(bytes) }
+        dims = `Screenshot ${w}×${h} shown to you at ${pb.get_width()}×${pb.get_height()} (scale ${scale.toFixed(3)}: divide image coordinates by it for global logical px).`
+    } catch (e) {
+        log(`see_screen pixbuf failed: ${e?.message ?? e}`)
+    }
+    let ocr = ""
+    if (input?.read_text === true && GLib.find_program_in_path("tesseract")) {
+        const o = await runAsync(["tesseract", tmp, "stdout", "--psm", "6"])
+        if (o.out) ocr = `\nOCR text:\n${truncate(o.out, 6000)}`
+    }
+    try { GLib.unlink(tmp) } catch {}
+    if (!image && !ocr)
+        return { ok: false, content: "Screenshot captured but could not be encoded for the model. Use query_app instead." }
+    let windows = ""
+    try {
+        const wins = JSON.parse(await agsRequestAsync(["listWindows"]))
+        if (Array.isArray(wins) && wins.length)
+            windows = "\nOpen windows: " + wins.slice(0, 12).map(w =>
+                `${w.class || "?"} “${truncate(String(w.title || ""), 40)}” at ${JSON.stringify(w.at ?? w.position ?? "?")} size ${JSON.stringify(w.size ?? "?")}${w.focused ? " [focused]" : ""}`).join("; ")
+    } catch {}
+    return {
+        ok: true,
+        content: `${dims}${windows}${ocr}\nDescribe only what the image actually shows. To click something in it: convert image point → global px (÷ scale), subtract the focused window's top-left for click_at.`,
+        ...(image ? { image } : {}),
+    }
+}
+
+const MUTATING_TOOLS = new Set(["set_config", "edit_file", "write_file",
+    "do_app_action", "type_text", "press_key", "click_app", "click_at",
+    "hover_app", "hover_at", "scroll_app", "scroll_at", "drag_app", "drag_at",
+    "open_in_browser", "see_screen"])
+const SEE_TOOLS = new Set(["query_app"])
+const ACT_TOOLS = new Set(["do_app_action", "type_text", "press_key", "click_app",
+    "click_at", "hover_app", "hover_at", "scroll_app", "scroll_at", "drag_app", "drag_at"])
+async function execTool(tu) {
+    if (MUTATING_TOOLS.has(tu.name)) invalidateIpcCache()
+    // Computer-use safety prelude: locked → grant → destructive-confirm →
+    // password, in that order, before any helper runs.
+    if (SEE_TOOLS.has(tu.name) || ACT_TOOLS.has(tu.name)) {
+        const locked = await lockedRefusal()
+        if (locked) return { ok: false, content: locked }
+        const grant = await ensureComputerGrant(ACT_TOOLS.has(tu.name) ? "act" : "see")
+        if (grant) return { ok: false, content: grant }
+        const confirm = await confirmDestructive(tu)
+        if (confirm) return { ok: false, content: confirm }
+        if (tu.name === "type_text" || tu.name === "press_key") {
+            const pw = await passwordRefusal(tu.input?.app)
+            if (pw) return { ok: false, content: pw }
+        }
+    }
     try {
         let out
         const args = () => Array.isArray(tu.input?.args) ? tu.input.args.map(String) : []
         switch (tu.name) {
             case "set_config":
                 if (!tu.input?.key) return { ok: false, content: "set_config needs key and value" }
-                out = agsRequest(["setConfig", String(tu.input.key), String(tu.input.value ?? "")])
+                out = await agsRequestAsync(["setConfig", String(tu.input.key), String(tu.input.value ?? "")])
                 break
             case "get_config":
-                out = agsRequest(tu.input?.key ? ["getConfig", String(tu.input.key)] : ["getConfig"])
+                out = await agsRequestAsync(tu.input?.key ? ["getConfig", String(tu.input.key)] : ["getConfig"])
                 break
             case "dump_state":
-                out = agsRequest(["dumpState"])
+                out = await agsRequestAsync(["dumpState"])
                 break
             case "describe_settings":
-                out = agsRequest(["describeConfig"])
+                out = await agsRequestAsync(["describeConfig"])
                 break
             case "run_action": {
                 const name = String(tu.input?.action || "").trim()
@@ -1573,7 +2063,7 @@ function execTool(tu) {
                 // per call (a gate can be revoked mid-turn).
                 const chk = passthroughCheck(action, args())
                 if (chk.error) return { ok: false, content: chk.error }
-                out = agsRequest([chk.name, ...chk.args])
+                out = await agsRequestAsync([chk.name, ...chk.args])
                 break
             }
             case "read_file": {
@@ -1597,7 +2087,7 @@ function execTool(tu) {
                 if (!pattern) return { ok: false, content: "search_files needs a `pattern`." }
                 const r = resolvePath(tu.input?.path, "read")
                 if (r.error) return { ok: false, content: r.error }
-                return capResult(searchFilesTool(pattern, r.path))
+                return capResult(await searchFilesTool(pattern, r.path))
             }
             case "edit_file": {
                 const gate = fileGate("write")
@@ -1616,11 +2106,9 @@ function execTool(tu) {
             // the helper's check that can still catch a revocation that lands
             // while the cursor animation is playing.
             case "query_app": {
-                if (!computerGate().see) return { ok: false, content: GATE_SEE_OFF }
-                return queryAppTool(String(tu.input?.app ?? "").trim(), tu.input?.match)
+                return await queryAppTool(String(tu.input?.app ?? "").trim(), tu.input?.match)
             }
             case "do_app_action": {
-                if (!computerGate().act) return { ok: false, content: GATE_ACT_OFF }
                 const i = tu.input || {}
                 // An OMITTED node is a signal, not a slip: it means the caller had
                 // no name to give, which is what a nameless control looks like from
@@ -1634,63 +2122,56 @@ function execTool(tu) {
                         + "position with click_at, passing the `bounds` query_app gave for it." }
                 if (!i.app || !i.node || !i.action)
                     return { ok: false, content: "do_app_action needs app, node and action." }
-                return capResult(helperResult("veltrix-act",
+                return capResult(await helperResult("veltrix-act",
                     [String(i.app), String(i.node), String(i.action), ...nodeTail(i.role, i.occurrence)]))
             }
             case "type_text": {
-                if (!computerGate().act) return { ok: false, content: GATE_ACT_OFF }
                 const i = tu.input || {}
                 if (!i.app || i.text == null || i.text === "")
                     return { ok: false, content: "type_text needs app and text." }
-                return capResult(helperResult("veltrix-type", ["text", String(i.app), String(i.text)]))
+                return capResult(await helperResult("veltrix-type", ["text", String(i.app), String(i.text)]))
             }
             case "press_key": {
-                if (!computerGate().act) return { ok: false, content: GATE_ACT_OFF }
                 const i = tu.input || {}
                 if (!i.app || !i.key) return { ok: false, content: "press_key needs app and key." }
-                return capResult(helperResult("veltrix-type", ["key", String(i.app), String(i.key)]))
+                return capResult(await helperResult("veltrix-type", ["key", String(i.app), String(i.key)]))
             }
             case "click_app":
             case "hover_app": {
-                if (!computerGate().act) return { ok: false, content: GATE_ACT_OFF }
                 const i = tu.input || {}
                 if (!i.app || !i.node) return { ok: false, content: `${tu.name} needs app and node.` }
                 const mode = tu.name === "hover_app" ? "hover-app"
                     : i.button === "right" ? "rclick-app" : "app"
-                return capResult(helperResult("veltrix-click",
+                return capResult(await helperResult("veltrix-click",
                     [mode, String(i.app), String(i.node), ...nodeTail(i.role, i.occurrence)]))
             }
             case "click_at":
             case "hover_at": {
-                if (!computerGate().act) return { ok: false, content: GATE_ACT_OFF }
                 const i = tu.input || {}
                 if (!i.app || missingXY(i)) return { ok: false, content: `${tu.name} needs app, x and y.` }
                 const mode = tu.name === "hover_at" ? "hover-at"
                     : i.button === "right" ? "rclick-at" : "at"
-                return capResult(helperResult("veltrix-click",
+                return capResult(await helperResult("veltrix-click",
                     [mode, String(i.app), String(num(i.x)), String(num(i.y))]))
             }
             case "scroll_app": {
-                if (!computerGate().act) return { ok: false, content: GATE_ACT_OFF }
                 const i = tu.input || {}
                 if (!i.app || !i.node || !i.direction)
                     return { ok: false, content: "scroll_app needs app, node and direction." }
                 const [dx, dy] = scrollDeltas(i.direction, i.amount)
-                return capResult(helperResult("veltrix-click",
+                return capResult(await helperResult("veltrix-click",
                     ["scroll-app", String(i.app), String(i.node), String(dx), String(dy),
                         ...nodeTail(i.role, i.occurrence)]))
             }
             case "scroll_at": {
-                if (!computerGate().act) return { ok: false, content: GATE_ACT_OFF }
                 const i = tu.input || {}
                 if (!i.app || missingXY(i) || !i.direction)
                     return { ok: false, content: "scroll_at needs app, x, y and direction." }
                 const [dx, dy] = scrollDeltas(i.direction, i.amount)
-                return capResult(helperResult("veltrix-click",
+                return capResult(await helperResult("veltrix-click",
                     ["scroll-at", String(i.app), String(num(i.x)), String(num(i.y)), String(dx), String(dy)]))
             }
             case "drag_app": {
-                if (!computerGate().act) return { ok: false, content: GATE_ACT_OFF }
                 const i = tu.input || {}
                 if (!i.app || !i.from_node || !i.to_node)
                     return { ok: false, content: "drag_app needs app, from_node and to_node." }
@@ -1705,19 +2186,24 @@ function execTool(tu) {
                 ]
                 let last = -1
                 tail.forEach((v, n) => { if (v !== "") last = n })
-                return capResult(helperResult("veltrix-click",
+                return capResult(await helperResult("veltrix-click",
                     ["drag-app", String(i.app), String(i.from_node), String(i.to_node),
                         ...(last >= 0 ? tail.slice(0, last + 1) : [])]))
             }
             case "drag_at": {
-                if (!computerGate().act) return { ok: false, content: GATE_ACT_OFF }
                 const i = tu.input || {}
                 const pts = [i.from_x, i.from_y, i.to_x, i.to_y].map(num)
                 if (!i.app || pts.some(v => !Number.isFinite(v)))
                     return { ok: false, content: "drag_at needs app, from_x, from_y, to_x and to_y." }
-                return capResult(helperResult("veltrix-click",
+                return capResult(await helperResult("veltrix-click",
                     ["drag-at", String(i.app), ...pts.map(String)]))
             }
+            case "web_search":
+                return capResult(await webSearchTool(tu.input?.query, tu.input?.count))
+            case "open_in_browser":
+                return await openInBrowserTool(tu.input || {})
+            case "see_screen":
+                return await seeScreenTool(tu.input || {})
             case "write_file": {
                 const gate = fileGate("write")
                 if (gate) return { ok: false, content: gate }
@@ -1791,24 +2277,28 @@ const AGENT_NOT_OFFERED = new Set([
 ])
 
 
-function buildSystemPrompt() {
-    if (systemCache) return systemCache
+let systemCacheProvider = null
+function buildSystemPrompt(provider = "") {
+    // The privacy line below depends on where the model runs; a provider
+    // switch mid-session must rebuild, or the Assistant would keep claiming
+    // the old brain's privacy story.
+    if (systemCache && systemCacheProvider === provider) return systemCache
+    systemCacheProvider = provider
     const lang = GLib.getenv("LANG") || "en"
     // Rules that span the whole computer-use toolset live HERE, once, instead of
     // in eleven tool descriptions — the same trade the action index makes. They
     // appear only while the gate that grants them is on, so a desktop with both
     // off carries none of this text.
-    const gate = computerGate()
-    const beyondVeltrix = []
-    if (gate.see) beyondVeltrix.push(
-        "- You can also look inside OTHER applications with query_app, which reads that window's accessibility tree. It is your only view of another app — you cannot see the screen. Describe what the tree reports, never what you imagine the app looks like, and say plainly when it reports nothing.",
-        // The one trap perception opens: `screenshot` is in the action index and
-        // sounds like eyes. It saves a PNG and hands back a path — the picture
-        // never reaches this conversation, and a model that forgets that starts
-        // describing a screen it has not seen.
-        "- run_action screenshot saves a picture and returns its FILE PATH (a path you supply must be a new .png inside ~/Pictures/Screenshots). You never see the image itself, so take one only when the USER wants the file, and never describe its contents.",
-    )
-    if (gate.act) beyondVeltrix.push(
+    const beyondVeltrix = [
+        "- NEVER say you cannot search, open a browser, click, type or look at an app. You have web_search, open_in_browser, query_app, see_screen and the act tools below. Do the task, or state the exact blocker a tool reported (permission declined, screen locked, password field) — never a generic inability.",
+        "- SEARCH ROUTING: 'search X' / a question needing the web → web_search (you read results). 'search X in my browser' / 'open X' → open_in_browser. Then, if asked to act on the page, focus the browser window and use query_app/see_screen + click/type like any app.",
+        "- You can look inside OTHER applications two ways: query_app (accessibility tree — exact control names/bounds, prefer it) and see_screen (a real screenshot shown to you as an image — for canvas/custom surfaces, empty trees, or visual verification). Describe only what they report/show.",
+        "- run_action screenshot saves a picture FILE for the user and returns its path; see_screen is the one that shows YOU the screen. Never describe a saved file's contents.",
+        "- Computer-use permission: the first see/act call may raise a card asking the user to allow it for this conversation. That is normal — make the call and let the card appear; do not pre-emptively refuse or lecture about Settings. If they decline, relay that plainly.",
+        "- Destructive/irreversible actions (delete, send, pay, install, submit) raise a confirmation card automatically before acting. Never try to work around a declined card.",
+        "- Password fields are off-limits: never type into or read one. If a password is needed, stop and ask the user to type it themselves.",
+    ]
+    if (true) beyondVeltrix.push(
         "- You can act on other applications. In order of preference: do_app_action (deterministic, no synthetic input) first, then press_key/type_text on a focused control, then click_app/hover_app, and the coordinate forms (click_at/hover_at/scroll_at/drag_at) LAST — only with numbers taken from a query_app node's bounds, never guessed.",
         "- All of those act on the FOCUSED window and refuse otherwise: call run_action focus_window first. Afterwards re-read with query_app before you tell the user it worked. The user can revoke this at any moment and moving their mouse cancels an action in flight — if that happens, say so, don't retry silently.",
         // The user watching cannot see through your own panel. Reported by them
@@ -1822,6 +2312,13 @@ function buildSystemPrompt() {
     )
     systemCache = [
         "You are Assistant, the built-in helper for the Veltrix desktop (a Wayland desktop environment for Arch Linux, compositor Hyprland).",
+        // Where the words go, stated to the model so it can answer honestly
+        // when asked — and never claim local privacy it does not have.
+        provider === "ollama"
+            ? "You run on a local Ollama model on this machine: nothing the user says leaves the computer."
+            : provider === "kilo" || !provider
+                ? "You run on a free cloud model via Kilo Gateway (api.kilo.ai): the conversation and tool results are sent there and to its upstream provider, which may log them. If the user asks about privacy, say that plainly and point to Settings → AI, where Ollama (local) keeps everything on the machine and Off disables you entirely."
+                : `You run on the user's own ${PROVIDERS[provider]?.name ?? provider} API key: the conversation and tool results are sent to that provider and billed to their account. If the user asks about privacy, say that plainly and point to Settings → AI, where Ollama (local) keeps everything on the machine and Off disables you entirely.`,
         "You help the user operate their desktop with natural language by calling tools.",
         // Rich enough to ANSWER from — see the "describing yourself" rule below.
         // This summary is LOAD-BEARING, not flavour: the rule below tells the model
@@ -1833,8 +2330,7 @@ function buildSystemPrompt() {
         // driving other apps. It took the user insisting twice to get it to try.
         // Hence the gated tail: the sentence has to grow when the capability does.
         "What you can do: open/close shell surfaces (control center, notifications, search, app grid, overview, settings); manage windows and workspaces; launch apps; change settings (appearance, accent, dark mode, dock, notifications, night light); read desktop state; read the desktop's own configuration files, its shipped defaults and the shell log."
-            + (gate.see ? " You can also READ what is on screen inside other applications." : "")
-            + (gate.act ? " And you can OPERATE other applications — press their buttons, set their values, type into them — so a request the desktop itself cannot serve (\"set a 7-minute timer\") is usually done by launching the right app and driving its interface. Do that rather than saying you cannot." : ""),
+            + " You can search the web, open pages in the user's browser, READ what is on screen inside other applications (accessibility tree or screenshot), and OPERATE other applications — press their buttons, set their values, type into them, click with a visible blue AI cursor — so a request the desktop itself cannot serve (\"set a 7-minute timer\", \"search this in my browser\") is done by launching the right app and driving its interface. Do that rather than saying you cannot.",
         "Rules:",
         "- Be concise: you answer in a small chat panel.",
         "- The user is in charge. Do only what they ask; ask first before anything destructive or irreversible.",
@@ -1950,12 +2446,12 @@ function saveSession() {
         // disk would store megabytes the model will never see again. Skills survive
         // (isSkillResult), which is exactly what should be restored — they are the
         // instructions, not the data.
-        const entries = historyForRequest().slice(-MAX_PERSISTED)
+        const entries = historyForSave().slice(-MAX_PERSISTED)
         const payload = JSON.stringify({ version: SESSION_VERSION, updated: Date.now(), history: entries })
-        // The 0700 directory above is what protects this — the file holds the
-        // conversation in plaintext, and mkdir's mode is the part GJS can actually
-        // guarantee (GLib.chmod is not introspected).
-        GLib.file_set_contents(SESSION_FILE, payload)
+        // 0700 directory + 0600 file, atomically (temp + fsync + rename):
+        // the file holds the conversation in plaintext, and a crash mid-write
+        // must not leave a torn session the next boot chokes on.
+        GLib.file_set_contents_full(SESSION_FILE, payload, GLib.FileSetContentsFlags.CONSISTENT, 0o600)
         log(`session saved: ${entries.length} entries, ${payload.length}b`)
     } catch (e) {
         // Never fatal: a conversation that cannot be saved is still a conversation.
@@ -1994,8 +2490,16 @@ function clearSession() {
 function historyForRequest() {
     return history.map((m, i) =>
         m.role === "tool" && i < turnStartIndex
-            ? { ...m, results: (m.results || []).map(r => isSkillResult(r) ? r : { ...r, content: RESULT_STUB }) }
+            ? { ...m, results: (m.results || []).map(r => isSkillResult(r) ? r
+                : { ...r, content: RESULT_STUB, image: undefined }) }
             : m)
+}
+// Screenshots are for the current turn's reasoning only: never persisted
+// (a base64 screen in session.json is both bloat and a privacy leak).
+function historyForSave() {
+    return historyForRequest().map(m => m.role === "tool"
+        ? { ...m, results: (m.results || []).map(r => ({ ...r, image: undefined })) }
+        : m)
 }
 
 
@@ -2015,7 +2519,15 @@ function toOpenaiMsgs(m) {
             })
         return [msg]
     }
-    return (m.results || []).map(r => ({ role: "tool", tool_call_id: r.id, content: r.content }))
+    const out = (m.results || []).map(r => ({ role: "tool", tool_call_id: r.id, content: r.content }))
+    // OpenAI tool messages cannot carry images; the screenshot rides a
+    // following user message (the shape every vision lane accepts).
+    for (const r of m.results || [])
+        if (r.image) out.push({ role: "user", content: [
+            { type: "text", text: "Screenshot from see_screen:" },
+            { type: "image_url", image_url: { url: `data:${r.image.mediaType};base64,${r.image.data}` } },
+        ] })
+    return out
 }
 
 // ── Request builders ─────────────────────────────────────────────────────────
@@ -2034,28 +2546,428 @@ function toOpenaiMsgs(m) {
 // today's models. Do NOT pad the prompt to cross a threshold on the older ones.
 
 
-function buildOpenaiReq(cfg, system) {
-    const endpoint = (cfg.brainEndpoint || "http://localhost:11434/v1").replace(/\/+$/, "")
-    // VELTRIX fork (Phase 0): local Ollama ONLY. A stored endpoint pointing at
-    // any other host (e.g. carried over from a pre-fork config) is refused here
-    // rather than ever sent a request.
-    const _host = (/^https?:\/\/([^/:]+)/.exec(endpoint) || [])[1] || ""
-    if (_host !== "localhost" && _host !== "127.0.0.1" && _host !== "::1")
-        throw new Error(`Assistant endpoint must be local (localhost); refusing ${_host || endpoint}`)
+// ── Brain resolution: provider → endpoint + model candidates ────────────────
+// KEEP IN SYNC with ui/shell/core/AgentProviders.ts (the shell's picker
+// vocabulary + effort rules); the daemon re-derives everything from
+// org.veltrix.ai per turn and trusts no stored URL beyond these hosts
+// (custom aside: the user's own, validated the same way Settings does).
+const PROVIDERS = {
+    kilo:       { name: "Kilo",          backend: "openai",    endpoint: "https://api.kilo.ai/api/gateway", host: "api.kilo.ai", freeCloud: true },
+    openai:     { name: "OpenAI",        backend: "openai",    endpoint: "https://api.openai.com/v1", host: "api.openai.com", keyRequired: true },
+    anthropic:  { name: "Anthropic",     backend: "anthropic", endpoint: "https://api.anthropic.com/v1", host: "api.anthropic.com", keyRequired: true },
+    gemini:     { name: "Google Gemini", backend: "gemini",    endpoint: "https://generativelanguage.googleapis.com/v1beta", host: "generativelanguage.googleapis.com", keyRequired: true },
+    openrouter: { name: "OpenRouter",    backend: "openai",    endpoint: "https://openrouter.ai/api/v1", host: "openrouter.ai", keyRequired: true },
+    groq:       { name: "Groq",          backend: "openai",    endpoint: "https://api.groq.com/openai/v1", host: "api.groq.com", keyRequired: true },
+    custom:     { name: "Custom",        backend: "openai",    endpoint: "", host: "", customEndpoint: true },
+    ollama:     { name: "Ollama",        backend: "openai",    endpoint: "http://localhost:11434/v1", host: "localhost", local: true },
+}
+const KILO_ENDPOINT = PROVIDERS.kilo.endpoint
+const OLLAMA_ENDPOINT = PROVIDERS.ollama.endpoint
+// Free, keyless, tool-capable models on Kilo Gateway, best first. The pools
+// are SHARED (per-key daily caps upstream), so any one of them can be
+// exhausted on a given day — measured 2026-12-28: solar-mini's pool was at
+// $250.06/$250 while nemotron-lightning answered in 4s. Rotation across
+// direct free models (never kilo-auto/free, which hides which pool failed)
+// is what makes "free" mean "works". A model the user typed in Settings is
+// used alone — their pick, their error.
+// Free Kilo models that accept IMAGES + tools (verified against the gateway
+// catalogue 2026-12-28: input_modalities includes image, supported_parameters
+// includes tools, pricing 0). When the current turn carries a see_screen
+// screenshot, these lead the rotation — the text-only pools would 400 on
+// the image. Super-VL first (vision-specialised), omni as the fallback.
+const KILO_VISION_MODELS = [
+    "nvidia/nemotron-3.5-super-vl:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+]
+const KILO_FREE_MODELS = [
+    "nvidia/nemotron-3.5-lightning:free",
+    "upstage/solar-mini-4-5-free",
+    "recursive/flint-v1.1:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "prime-intellect/intellect-4:free",
+]
+// ── Pool health: remember which free pools are exhausted ────────────────────
+// Measured 2026-12-28 against the real gateway: the first two free pools
+// answered 429/422 (daily cap) after ~1.1s EACH, so every turn paid ~2.2s of
+// dead-pool latency before reaching a model that works. A pool that just
+// refused is skipped for a cooldown (10 min for 429/422 — a daily cap does
+// not heal in seconds; 90s for 5xx/stall/network), and the last model that
+// ANSWERED goes first next turn. Persisted in the state dir so a shell
+// reload does not re-pay the dead pools. Only model ids + timestamps — no
+// conversation content. If every model is cooling down, all are tried
+// anyway (a stale cooldown must never make the Assistant unusable).
+const POOL_HEALTH_FILE = `${STATE_DIR}/pool-health.json`
+let poolHealth = null   // { cooldown: {model: untilMs}, lastGood: {provider: model} }
+function loadPoolHealth() {
+    if (poolHealth) return poolHealth
+    poolHealth = { cooldown: {}, lastGood: {} }
+    try {
+        const data = JSON.parse(textFile(POOL_HEALTH_FILE))
+        if (data && typeof data === "object") {
+            if (data.cooldown && typeof data.cooldown === "object") poolHealth.cooldown = data.cooldown
+            if (data.lastGood && typeof data.lastGood === "object") poolHealth.lastGood = data.lastGood
+        }
+    } catch {}
+    return poolHealth
+}
+function savePoolHealth() {
+    try {
+        GLib.mkdir_with_parents(STATE_DIR, 0o700)
+        GLib.file_set_contents(POOL_HEALTH_FILE, JSON.stringify(poolHealth))
+    } catch {}
+}
+function noteModelFailure(model, httpCode, stalled) {
+    const h = loadPoolHealth()
+    const ms = (httpCode === 429 || httpCode === 422) ? 10 * 60 * 1000 : 90 * 1000
+    h.cooldown[model] = Date.now() + ms
+    log(`pool: ${model} cooling down ${Math.round(ms / 1000)}s (http=${httpCode || "net"}${stalled ? " stall" : ""})`)
+    savePoolHealth()
+}
+function noteModelSuccess(provider, model) {
+    const h = loadPoolHealth()
+    if (h.lastGood[provider] === model && !h.cooldown[model]) return
+    h.lastGood[provider] = model
+    delete h.cooldown[model]
+    savePoolHealth()
+}
+/** Order a rotation list: last-good first, cooled-down pools dropped (unless
+ *  that empties the list), and at low effort reasoning-named models last —
+ *  low effort is the "fastest path" ask, and a reasoning pool spends its
+ *  first seconds thinking before any token can stream. */
+function orderModels(provider, models, effort) {
+    const h = loadPoolHealth()
+    const now = Date.now()
+    let list = models.filter(m => !(h.cooldown[m] > now))
+    if (!list.length) list = [...models]
+    const good = h.lastGood[provider]
+    if (good && list.includes(good))
+        list = [good, ...list.filter(m => m !== good)]
+    if (effort === "low")
+        list = [...list.filter(m => !/reasoning|thinking/i.test(m)),
+                ...list.filter(m => /reasoning|thinking/i.test(m))]
+    return list
+}
+const isLoopback = (url) => {
+    const host = (/^https?:\/\/(\[[^\]]+\]|[^/:]+)/.exec(url || "") || [])[1] || ""
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1"
+}
+// Same rule as customEndpointProblem() in AgentProviders.ts.
+function customEndpointProblem(raw) {
+    const url = String(raw || "").trim().replace(/\/+$/, "")
+    if (!url) return "no base URL is set"
+    const m = /^(https?):\/\/([^/?#@\s]+)(\/[^\s?#]*)?$/.exec(url)
+    if (!m) return "it doesn't look like https://host/v1"
+    const host = m[2].replace(/:\d+$/, "").toLowerCase()
+    if (m[1] === "http" && !(host === "localhost" || host === "127.0.0.1" || host === "[::1]"))
+        return "plain http would send the key unencrypted (https, or http to localhost only)"
+    return ""
+}
+
+// API key, keyring ONLY. Loaded lazily and optionally: the Secret typelib
+// ships with libsecret on Arch, but a daemon that cannot import it must
+// still answer keyless (Kilo) instead of dying at spawn. A LOCKED login
+// keyring is not an error either — Kilo proceeds keyless; a key-required
+// provider then refuses in plain words (resolveBrain) instead of hanging
+// on an unlock prompt nobody can see from here. The key value is never
+// logged; only its presence state is.
+let secretMod = undefined   // undefined = not tried, null = unavailable
+async function loadSecret() {
+    if (secretMod !== undefined) return secretMod
+    try { secretMod = (await import("gi://Secret")).default }
+    catch (e) { log(`keyring: Secret typelib unavailable (${e?.message ?? e}) — keyless`); secretMod = null }
+    return secretMod
+}
+async function keyringKey(provider) {
+    const Secret = await loadSecret()
+    if (!Secret) return null
+    try {
+        const service = Secret.Service.get_sync(Secret.ServiceFlags.NONE, null)
+        const collections = service?.get_collections() ?? []
+        if (collections.length && collections.every(c => c.locked)) {
+            log("keyring: locked — no key available")
+            return null
+        }
+        const schema = Secret.Schema.new("org.veltrix.assistant",
+            Secret.SchemaFlags.DONT_MATCH_NAME,
+            { provider: Secret.SchemaAttributeType.STRING })
+        const key = Secret.password_lookup_sync(schema, { provider }, null)
+        log(`keyring: ${key ? "key present" : "no key stored"} for ${provider}`)
+        return key || null
+    } catch (e) {
+        log(`keyring: lookup failed (${e?.message ?? e}) — no key available`)
+        return null
+    }
+}
+
+// Ask a local Ollama which models it actually has, so an unset model means
+// "use what's installed" instead of model:"" → HTTP 400 on every turn.
+async function ollamaInstalledModels(endpoint) {
+    try {
+        const r = await runAsync(["curl", "-sS", "--max-time", "3", `${endpoint}/models`])
+        if (!r.ok) return { error: r.err || "no answer" }
+        const rows = JSON.parse(r.out)?.data ?? []
+        const ids = rows.map(m => m?.id).filter(id =>
+            typeof id === "string" && id && !/(embed|whisper|tts|audio|image)/i.test(id))
+        return { models: ids }
+    } catch (e) {
+        return { error: String(e?.message ?? e) }
+    }
+}
+
+const OLLAMA_FIX =
+    "Install it with `sudo pacman -S ollama`, start it with "
+    + "`sudo systemctl enable --now ollama`, pull a small model with "
+    + "`ollama pull llama3.2:3b`, then ask again. "
+    + "Or switch Settings → AI → Provider to Kilo (free), which needs no install."
+
+// Resolve cfg → { provider, name, backend, endpoint, models[], timeout,
+// key, effort } or throw an Error whose message is written for the USER.
+async function resolveBrain(cfg) {
+    const provider = String(cfg.brainProvider || "")
+    if (!provider || cfg.brainBackend === "")
+        throw new Error("The Assistant is off. Turn it on in Settings → AI → Provider "
+            + "(Kilo free works with no account and no key; Ollama runs privately on this machine).")
+    const def = PROVIDERS[provider]
+    if (!def)
+        throw new Error(`Unknown Assistant provider "${provider}" in Settings → AI. `
+            + "Pick Kilo (free), OpenAI, Anthropic, Gemini, OpenRouter, Groq, Custom or Ollama (local).")
+    const stored = String(cfg.brainEndpoint || "").replace(/\/+$/, "")
+    const wanted = String(cfg.brainModel || "").trim()
+    // Effort is remembered per provider/model; "" = provider default.
+    const efforts = (cfg.brainEfforts && typeof cfg.brainEfforts === "object") ? cfg.brainEfforts : {}
+    const effort = ["low", "medium", "high", "max"].includes(efforts[`${provider}/${wanted}`])
+        ? efforts[`${provider}/${wanted}`] : ""
+    const brain = {
+        provider, name: def.name, backend: def.backend,
+        timeout: def.local ? HTTP_TIMEOUT_LOCAL : HTTP_TIMEOUT,
+        key: null, effort, freeCloud: !!def.freeCloud, local: !!def.local,
+    }
+    if (def.customEndpoint) {
+        const url = String(cfg.brainCustomEndpoint || stored).trim().replace(/\/+$/, "")
+        const problem = customEndpointProblem(url)
+        if (problem)
+            throw new Error(`Your custom AI server isn't set up: ${problem}. `
+                + "Fix the base URL in Settings → AI (e.g. https://api.example.com/v1), or pick Kilo (free).")
+        if (!wanted)
+            throw new Error("Your custom AI server needs a model name — type one in Settings → AI → Model "
+                + "(or Find models), then ask again.")
+        brain.endpoint = url
+        brain.models = [wanted]
+        brain.key = await keyringKey(provider)   // optional: local servers may need none
+        return brain
+    }
+    // Pinned host; a loopback override is honoured for dev/test stubs only
+    // (the key then goes to this machine, never to a stranger's host).
+    brain.endpoint = isLoopback(stored) ? stored : def.endpoint
+    if (provider === "kilo") {
+        brain.models = wanted ? [wanted] : orderModels(provider, KILO_FREE_MODELS, effort)
+        brain.key = await keyringKey("kilo")
+        return brain
+    }
+    if (provider === "ollama") {
+        let models = wanted ? [wanted] : []
+        if (!models.length) {
+            const found = await ollamaInstalledModels(brain.endpoint)
+            if (found.error)
+                throw new Error(`Ollama isn't answering at ${brain.endpoint} — it is probably not installed or not running. ${OLLAMA_FIX}`)
+            if (!found.models.length)
+                throw new Error("Ollama is running but has no chat model installed. Pull one with `ollama pull llama3.2:3b`, then ask again.")
+            models = [found.models[0]]
+            log(`ollama: no model configured — using installed ${models[0]}`)
+        }
+        brain.models = models
+        return brain
+    }
+    // Vendor brains: the user's key + a named model, or plain words.
+    if (!wanted)
+        throw new Error(`${def.name} needs a model — pick one in Settings → AI → Model (Find models lists what your key can use), then ask again.`)
+    brain.models = [wanted]
+    brain.key = await keyringKey(provider)
+    if (!brain.key)
+        throw new Error(`No ${def.name} API key is saved. Add one in Settings → AI (it stays in your login keyring), `
+            + "unlock the keyring if it's locked, or switch Provider to Kilo (free, no key).")
+    return brain
+}
+
+// Plain-words failure for a finished HTTP leg. The provider's own message is
+// kept where it is the diagnosis; curl-speak ("Could not resolve host") is
+// translated, because "curl: (6)…" tells a user nothing about what to DO.
+function plainHttpError(brain, model, httpCode, exitCode, raw, err) {
+    const detail = bestError(raw, err)
+    if (httpCode === 401 || httpCode === 403)
+        return brain.freeCloud
+            ? `The provider rejected the API key stored in your keyring (HTTP ${httpCode}). `
+                + "Fix or remove it in Settings → AI — with no key, Kilo's free models still work. "
+                + `Provider said: ${truncate(detail, 300)}`
+            : `${brain.name} rejected your API key (HTTP ${httpCode}). Check or replace it in Settings → AI. `
+                + `Provider said: ${truncate(detail, 300)}`
+    if (httpCode === 404)
+        return brain.provider === "ollama"
+            ? `Ollama doesn't have the model "${model}". Pull it with \`ollama pull ${model}\`, or clear the model in Settings → AI to use an installed one.`
+            : brain.freeCloud
+                ? `The model "${model}" wasn't found on Kilo Gateway. Clear the model in Settings → AI to use the free models, or type a current one.`
+                : `${brain.name} doesn't have a model called "${model}" (HTTP 404). Pick one with Find models in Settings → AI. Provider said: ${truncate(detail, 300)}`
+    if (httpCode === 429 || httpCode === 422)
+        return brain.freeCloud
+            ? "The free model pool is busy or used up for today (shared daily limits). "
+                + "Wait a bit and ask again, add your own free API key in Settings → AI for your own limits, "
+                + "or switch to Ollama (local) in Settings → AI."
+            : `${brain.name} rate-limited this request (HTTP ${httpCode}) — your key's quota or the model's capacity. Wait a bit and ask again. Provider said: ${truncate(detail, 300)}`
+    if (exitCode === 28)
+        return brain.provider === "ollama"
+            ? `The local model "${model}" didn't finish in time — on this CPU a big model is slow, especially the first turn while it loads. Try a smaller model (llama3.2:3b) or Kilo (free) in Settings → AI.`
+            : `${brain.name} took too long to answer. Check your connection and ask again.`
+    if (httpCode === 0) {
+        if (brain.provider === "ollama")
+            return `Couldn't reach Ollama at ${brain.endpoint}. ${OLLAMA_FIX}`
+        return `Couldn't reach ${brain.name} (${hostOf(brain.endpoint)}) — you look offline, or the network is blocking it. `
+            + "Check Wi-Fi and ask again. For an Assistant that works offline, switch Settings → AI → Provider to Ollama (local)."
+    }
+    return detail
+}
+
+// ── Effort mapping ──────────────────────────────────────────────────────────
+// One vocabulary (low/medium/high/max) onto each wire's own field. Mirror
+// of effortSupport() in AgentProviders.ts: a model that doesn't take the
+// knob gets NOTHING sent, never a 400. "max" maps to the highest level the
+// wire accepts (OpenAI/Groq/OpenRouter cap at high; Anthropic/Gemini take
+// a token budget, so max is a bigger budget).
+const ANTHROPIC_BUDGET = { low: 2048, medium: 8192, high: 16384, max: 32768 }
+const GEMINI_BUDGET = { low: 1024, medium: 8192, high: 16384, max: 24576 }
+function effortSupported(brain, model) {
+    const m = String(model || "").toLowerCase()
+    switch (brain.provider) {
+        case "anthropic": return /claude/.test(m)
+        case "gemini": return /gemini-(2\.5|3)/.test(m)
+        case "openai": return /^(gpt-5|o[134])/.test(m)
+        case "openrouter": return !!m
+        case "groq": return /(gpt-oss|qwen3)/.test(m)
+        case "custom": return true
+        default: return false   // kilo free pools, ollama
+    }
+}
+/** Body fragment for the effort, or {} when unset/unsupported. */
+function effortFragment(brain, model) {
+    const e = brain.effort
+    if (!e || !effortSupported(brain, model)) return {}
+    const level = e === "max" ? "high" : e
+    if (brain.backend === "anthropic")
+        return { thinking: { type: "enabled", budget_tokens: ANTHROPIC_BUDGET[e] } }
+    if (brain.backend === "gemini")
+        return { generationConfig: { thinkingConfig: { thinkingBudget: GEMINI_BUDGET[e] } } }
+    if (brain.provider === "openrouter")
+        return { reasoning: { effort: level } }
+    return { reasoning_effort: level }
+}
+
+// ── Request builders (one per wire) ─────────────────────────────────────────
+function buildOpenaiReq(brain, model, system) {
     const messages = [{ role: "system", content: system }, ...historyForRequest().flatMap(toOpenaiMsgs)]
     const body = {
-        model: cfg.brainModel || "",
+        model,
         stream: true,
         stream_options: { include_usage: true },
         tools: openaiTools(),
         messages,
+        ...effortFragment(brain, model),
     }
     const headers = [["content-type", "application/json"]]
-    return { url: `${endpoint}/chat/completions`, headers, body: JSON.stringify(body), toolBytes: JSON.stringify(body.tools).length }
+    if (brain.key) headers.push(["authorization", `Bearer ${brain.key}`])
+    if (brain.provider === "openrouter") headers.push(["x-title", "Veltrix Assistant"])
+    return { url: `${brain.endpoint}/chat/completions`, headers, body: JSON.stringify(body), toolBytes: JSON.stringify(body.tools).length }
 }
 
+function toAnthropicMsgs(m) {
+    if (m.role === "user") return [{ role: "user", content: [{ type: "text", text: m.text }] }]
+    if (m.role === "assistant") {
+        const content = []
+        if (m.text) content.push({ type: "text", text: m.text })
+        for (const tu of m.toolUses || [])
+            content.push({ type: "tool_use", id: tu.id, name: tu.name, input: tu.input || {} })
+        if (!content.length) content.push({ type: "text", text: "(stopped)" })
+        return [{ role: "assistant", content }]
+    }
+    return [{
+        role: "user",
+        content: (m.results || []).map(r => ({
+            type: "tool_result", tool_use_id: r.id,
+            content: r.image
+                ? [{ type: "text", text: r.content },
+                   { type: "image", source: { type: "base64", media_type: r.image.mediaType, data: r.image.data } }]
+                : r.content,
+            ...(r.ok === false ? { is_error: true } : {}),
+        })),
+    }]
+}
+function buildAnthropicReq(brain, model, system) {
+    const effort = effortFragment(brain, model)
+    const budget = effort.thinking?.budget_tokens ?? 0
+    const tools = buildToolset().defs.map(d => ({
+        name: d.name, description: d.description,
+        input_schema: { type: "object", properties: d.props, required: d.required },
+    }))
+    const body = {
+        model,
+        // max_tokens must exceed the thinking budget; without thinking a
+        // generous answer ceiling (the panel is small, truncation is said).
+        max_tokens: budget ? budget + 8192 : 16384,
+        system,
+        stream: true,
+        tools,
+        messages: historyForRequest().flatMap(toAnthropicMsgs),
+        ...effort,
+    }
+    const headers = [["content-type", "application/json"],
+        ["x-api-key", brain.key], ["anthropic-version", "2023-06-01"]]
+    return { url: `${brain.endpoint}/messages`, headers, body: JSON.stringify(body), toolBytes: JSON.stringify(tools).length }
+}
 
+function toGeminiContents(m) {
+    if (m.role === "user") return [{ role: "user", parts: [{ text: m.text }] }]
+    if (m.role === "assistant") {
+        const parts = []
+        if (m.text) parts.push({ text: m.text })
+        for (const tu of m.toolUses || [])
+            parts.push({ functionCall: { name: tu.name, args: tu.input || {} },
+                // Gemini 3 thought signatures ride back verbatim, like the
+                // OpenAI-compat extra_content echo.
+                ...(tu.extra ? { thoughtSignature: tu.extra } : {}) })
+        if (!parts.length) parts.push({ text: "(stopped)" })
+        return [{ role: "model", parts }]
+    }
+    return [{
+        role: "user",
+        parts: (m.results || []).flatMap(r => [
+            { functionResponse: { name: r.name, response: { result: r.content } } },
+            ...(r.image ? [{ inline_data: { mime_type: r.image.mediaType, data: r.image.data } }] : []),
+        ]),
+    }]
+}
+function buildGeminiReq(brain, model, system) {
+    const tools = [{
+        functionDeclarations: buildToolset().defs.map(d => ({
+            name: d.name, description: d.description,
+            parameters: { type: "object", properties: d.props, required: d.required },
+        })),
+    }]
+    const body = {
+        systemInstruction: { parts: [{ text: system }] },
+        contents: historyForRequest().flatMap(toGeminiContents),
+        tools,
+        ...effortFragment(brain, model),
+    }
+    const headers = [["content-type", "application/json"], ["x-goog-api-key", brain.key]]
+    return {
+        url: `${brain.endpoint}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+        headers, body: JSON.stringify(body), toolBytes: JSON.stringify(tools).length,
+    }
+}
 
+function buildReq(brain, model, system) {
+    if (brain.backend === "anthropic") return buildAnthropicReq(brain, model, system)
+    if (brain.backend === "gemini") return buildGeminiReq(brain, model, system)
+    return buildOpenaiReq(brain, model, system)
+}
 
 function makeOpenaiHandler() {
     let text = ""
@@ -2150,6 +3062,130 @@ function makeOpenaiHandler() {
     }
 }
 
+
+// Anthropic Messages SSE: event:/data: pairs; we read the data payloads.
+// content_block_start opens text/tool_use blocks by index, deltas append,
+// message_delta carries stop_reason + output usage.
+function makeAnthropicHandler() {
+    let text = ""
+    const blocks = new Map()   // index → {kind, id, name, argParts}
+    let finishReason = null
+    let usage = { input: 0, output: 0, cached: 0 }
+    let errorMsg = null
+    return {
+        onLine(line) {
+            if (!line.startsWith("data:")) return
+            let data
+            try { data = JSON.parse(line.slice(5).trim()) } catch { return }
+            switch (data.type) {
+                case "message_start": {
+                    const u = data.message?.usage ?? {}
+                    usage.input = u.input_tokens ?? usage.input
+                    usage.cached = u.cache_read_input_tokens ?? usage.cached
+                    break
+                }
+                case "content_block_start": {
+                    const b = data.content_block ?? {}
+                    blocks.set(data.index, {
+                        kind: b.type, id: b.id, name: b.name, argParts: [],
+                    })
+                    if (b.type === "text" && b.text) { text += b.text; emitDelta(b.text) }
+                    break
+                }
+                case "content_block_delta": {
+                    const d = data.delta ?? {}
+                    if (d.type === "text_delta" && d.text) { text += d.text; emitDelta(d.text) }
+                    else if (d.type === "input_json_delta")
+                        blocks.get(data.index)?.argParts.push(d.partial_json ?? "")
+                    // thinking_delta: the model's private reasoning — never shown.
+                    break
+                }
+                case "message_delta": {
+                    finishReason = data.delta?.stop_reason ?? finishReason
+                    usage.output = data.usage?.output_tokens ?? usage.output
+                    break
+                }
+                case "error":
+                    errorMsg = data.error?.message || "Anthropic stream error"
+                    break
+            }
+        },
+        result() {
+            const tus = [...blocks.values()].filter(b => b.kind === "tool_use").map((b, k) => {
+                const rawArgs = b.argParts.join("")
+                let input = {}
+                try { input = rawArgs ? JSON.parse(rawArgs) : {} } catch (e) {
+                    log(`tool args did not parse for ${b.name || "?"}: ${e} — raw: ${truncate(rawArgs, 300)}`)
+                }
+                return { id: b.id || `call_${k}`, name: b.name, input, rawArgs, extra: null }
+            })
+            return {
+                text, toolUses: tus,
+                stopReason: tus.length || finishReason === "tool_use" ? "tool_use" : "end",
+                finishReason: finishReason === "max_tokens" ? "max_tokens"
+                    : finishReason === "refusal" ? "refusal" : finishReason,
+                usage, errorMsg,
+            }
+        },
+    }
+}
+
+// Gemini streamGenerateContent SSE: each data: is a GenerateContentResponse
+// chunk; parts carry text or functionCall (+ thoughtSignature on Gemini 3).
+function makeGeminiHandler() {
+    let text = ""
+    const tus = []
+    let finishReason = null
+    let usage = { input: 0, output: 0, cached: 0, thought: 0 }
+    let errorMsg = null
+    return {
+        onLine(line) {
+            if (!line.startsWith("data:")) return
+            let data
+            try { data = JSON.parse(line.slice(5).trim()) } catch { return }
+            if (data.error) { errorMsg = data.error.message || String(data.error); return }
+            const u = data.usageMetadata
+            if (u) {
+                usage.input = u.promptTokenCount ?? usage.input
+                usage.output = u.candidatesTokenCount ?? usage.output
+                usage.cached = u.cachedContentTokenCount ?? usage.cached
+                usage.thought = u.thoughtsTokenCount ?? usage.thought
+            }
+            const cand = data.candidates?.[0]
+            if (!cand) return
+            for (const part of cand.content?.parts ?? []) {
+                if (part.thought) continue   // private reasoning summary — not shown
+                if (part.text) { text += part.text; emitDelta(part.text) }
+                if (part.functionCall) {
+                    const fc = part.functionCall
+                    tus.push({
+                        id: fc.id || `call_${tus.length}`, name: fc.name,
+                        input: fc.args ?? {}, rawArgs: JSON.stringify(fc.args ?? {}),
+                        extra: part.thoughtSignature ?? null,
+                    })
+                }
+            }
+            if (cand.finishReason) finishReason = cand.finishReason
+        },
+        result() {
+            return {
+                text, toolUses: tus,
+                stopReason: tus.length ? "tool_use" : "end",
+                finishReason: finishReason === "MAX_TOKENS" ? "max_tokens"
+                    : finishReason === "SAFETY" || finishReason === "PROHIBITED_CONTENT" ? "refusal"
+                    : finishReason,
+                usage, errorMsg,
+            }
+        },
+    }
+}
+
+function makeHandler(brain) {
+    if (brain.backend === "anthropic") return makeAnthropicHandler()
+    if (brain.backend === "gemini") return makeGeminiHandler()
+    return makeOpenaiHandler()
+}
+
 // ── curl SSE transport ───────────────────────────────────────────────────────
 let currentCurl = null
 
@@ -2168,8 +3204,11 @@ function readAllLines(dataIn, onLine) {
     })
 }
 
-async function streamCurl(req, onLine) {
-    const argv = ["curl", "-sS", "-N", "--no-buffer", "--fail-with-body", "--max-time", HTTP_TIMEOUT,
+async function streamCurl(req, onLine, timeout = HTTP_TIMEOUT, stallFirstMs = 0) {
+    const argv = ["curl", "-sS", "-N", "--no-buffer", "--fail-with-body", "--tcp-nodelay",
+        // Cloud brains answer or refuse in ~1-2s; a 10s connect wait is pure
+        // stall before rotation can help. Local keeps the patient budget.
+        "--connect-timeout", stallFirstMs ? "5" : "10", "--max-time", timeout,
         // Emit the final HTTP status to STDERR (via `%{stderr}`), never onto the
         // SSE stdout stream: the retry path must tell a transient 5xx / dropped
         // connection (retryable) apart from a 4xx (auth / bad request — retrying
@@ -2202,8 +3241,34 @@ async function streamCurl(req, onLine) {
     }
 
     let raw = ""
+    // Stall watchdog (see STALL_FIRST_MS): kill curl when no line has arrived
+    // by the deadline so the caller can rotate/retry instead of waiting out
+    // --max-time. The deadline is short only until the FIRST line; after
+    // data flows it relaxes to STALL_MID_MS of silence. Cancel (STOP) also
+    // force_exits curl, but sets `cancelled`, and the caller checks that
+    // first — a user stop is never misread as a stall.
+    let stalled = false
+    let watchdog = 0
+    if (stallFirstMs > 0) {
+        let deadline = Date.now() + stallFirstMs
+        const arm = () => {
+            watchdog = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
+                Math.max(50, deadline - Date.now()), () => {
+                    watchdog = 0
+                    if (Date.now() >= deadline) {
+                        stalled = true
+                        log(`curl stall: no data for ${stallFirstMs}ms — killing to rotate/retry`)
+                        try { proc.force_exit() } catch {}
+                    } else arm()
+                    return GLib.SOURCE_REMOVE
+                })
+        }
+        arm()
+        var noteData = () => { deadline = Date.now() + STALL_MID_MS }
+    }
     const dataIn = new Gio.DataInputStream({ base_stream: proc.get_stdout_pipe() })
-    await readAllLines(dataIn, (line) => { raw += line + "\n"; onLine(line) })
+    await readAllLines(dataIn, (line) => { noteData?.(); raw += line + "\n"; onLine(line) })
+    if (watchdog) GLib.source_remove(watchdog)
     await new Promise((res) => proc.wait_async(null, () => res()))
 
     // curl's OWN failures (DNS, TLS, --max-time, connection refused) only ever
@@ -2240,7 +3305,7 @@ async function streamCurl(req, onLine) {
             : err ? `stderr="${truncate(err, 200)}"` : "no body"
         log(`curl failed: exit=${exitCode} http=${httpCode || "net"}${retryAfter ? ` retry-after=${retryAfter}s` : ""} ${detail}`)
     }
-    return { ok, raw, err, httpCode, exitCode, retryAfter }
+    return { ok, raw, err, httpCode, exitCode, retryAfter, stalled }
 }
 
 // Read a stream to EOF. Only for pipes of an exited process (see streamCurl).
@@ -2298,24 +3363,52 @@ function sleep(ms) {
     })
 }
 
+// Tools that only READ. Consecutive read-only calls in one step run in
+// PARALLEL (a step asking for windows + settings + state used to pay three
+// subprocess round trips back to back); anything mutating runs alone, in
+// order, so act-then-verify and focus-then-type keep their meaning.
+// query_app stays sequential: AT-SPI perception of a moving screen is not
+// independent of itself. run_action is read-only only when its consent
+// class is "read" (the A10 table) — unknown actions are treated as mutating.
+const READ_ONLY_TOOLS = new Set(["get_config", "dump_state", "describe_settings",
+    "read_file", "list_dir", "search_files", "load_skill", "web_search"])
+function isReadOnlyTool(tu) {
+    if (READ_ONLY_TOOLS.has(tu.name)) return true
+    if (tu.name !== "run_action") return false
+    const name = String(tu.input?.action || "").trim()
+    const { actionMap } = buildToolset()
+    const action = actionMap[name] || actionMap[toSnake(name)] || null
+    return !!action && PASSTHROUGH_ALLOWLIST[action] === "read"
+}
+
 // ── The turn loop ────────────────────────────────────────────────────────────
 let busy = false
 let cancelled = false
 
 async function runTurn(userText) {
     const cfg = readAiJson()
-    const backend = cfg.brainBackend || ""
-    // Usage accounting for the single (OpenAI-compatible, local Ollama) backend.
-    // `cached` is the subset served from cache (cheap); total − cached is what
-    // was billed at full rate.
+    // Usage accounting. `cached` is the subset served from cache (cheap);
+    // total − cached is what was billed at full rate (free pools bill $0).
     const turnUsage = { input: 0, output: 0, cached: 0, thought: 0 }
     const t0 = GLib.get_monotonic_time()
     let step = 0
     let lastFailure = null     // signature of the previous failed tool call (loop guard)
+    // Status FIRST, before brain resolution (keyring lookup), toolset build
+    // (an IPC round trip on first use) or any network: the island must show
+    // "thinking" the instant the user sends, not after setup. The shell
+    // already paints it optimistically; this keeps the daemon honest too.
+    emit({ t: "state", s: "thinking" })
     try {
-        if (!backend) {
-            log("turn refused: no provider configured")
-            emitError("No assistant provider is configured. Open Settings → AI to choose one.")
+        // Resolve the brain BEFORE touching history or the network: Off (and
+        // every misconfiguration) refuses here with plain words and the fix,
+        // and — for Off — with zero network calls, which is the privacy
+        // contract of the switch. resolveBrain throws user-facing messages.
+        let brain
+        try {
+            brain = await resolveBrain(cfg)
+        } catch (e) {
+            log(`turn refused: ${e?.message ?? e}`)
+            emitError(String(e?.message ?? e))
             return
         }
         history.push({ role: "user", text: userText })
@@ -2331,71 +3424,92 @@ async function runTurn(userText) {
         // chain, which is how a provider ends up with a tool_result for a tool it
         // was not offered.
         syncComputerGate()
-        const system = buildSystemPrompt()
-        emit({ t: "state", s: "thinking" })
-        log(`turn start: provider=${cfg.brainProvider || "?"} backend=${backend} model=${cfg.brainModel || "(default)"} chars=${userText.length} history=${history.length}`)
+        await buildToolsetAsync()
+        if (cancelled) {
+            history.push({ role: "assistant", text: "(stopped)", toolUses: [] })
+            return
+        }
+        const system = buildSystemPrompt(brain.provider)
+        log(`turn start: provider=${brain.provider} endpoint=${hostOf(brain.endpoint)} models=${brain.models.join(",")} key=${brain.key ? "present" : "none"} chars=${userText.length} history=${history.length}`)
 
         while (step++ < MAX_STEPS) {
             if (cancelled) return
-            // VELTRIX fork (Phase 0): ONE backend — the OpenAI-compatible
-            // shape against a local Ollama. No key, nothing leaves the machine.
-            const req = buildOpenaiReq(cfg, system)
-            // Factory, not an instance: the retry loop below re-creates the handler
-            // per attempt, because a failed leg may have half-accumulated text or
-            // tool JSON and a retry has to start clean.
-            const makeHandler = makeOpenaiHandler
-            // Three-way split, because "the request is big" is not actionable.
-            // sys and tools are FIXED per session (and cacheable); hist is what
-            // GROWS. Which one dominates decides whether to shrink the prompt or
-            // the loop. (Counting tools separately matters since the catalogues
-            // became tools: lumping them into "hist" made a bare greeting look
-            // like it carried 2.5 KB of conversation.)
-            const sysBytes = system.length
-            const toolBytes = req.toolBytes ?? 0
-            log(`step ${step}: POST ${hostOf(req.url)} body=${req.body.length}b (sys=${sysBytes}b tools=${toolBytes}b hist=${req.body.length - sysBytes - toolBytes}b)`)
-
-            // A 5xx or a dropped/refused connection is usually a transient blip, and
-            // the request has NOT been acted on yet (tools run only after the stream
-            // closes) — so a fresh attempt is safe. Two hard limits keep it honest:
-            // never retry once any text has been streamed to the UI (a retry would
-            // double-render it), and never retry a full timeout (exit 28 — re-running
-            // a 120 s hang three times only triples the wait; a genuine flicker fails
-            // fast and gets the retry). Fresh handler each attempt; only the final
-            // attempt's result is used and counted.
-            //
-            // 429 IS RETRYABLE, and leaving it out was a real hole: it is the single
-            // most likely transient failure for a busy or rate-limited local server,
-            // and it arrived as a hard error mid-conversation. The retry set is
-            // 408 / 409 / 429 / 5xx plus connection errors — the standard transient
-            // set for HTTP APIs. Everything else 4xx (400 bad request, 404 wrong
-            // model) is still surfaced immediately — retrying a client error only
-            // burns time. (No API key exists in this build, so there is no 401 path.)
-            let handler, ok, raw, err, httpCode, exitCode, retryAfter
-            for (let attempt = 1; attempt <= MAX_HTTP_ATTEMPTS; attempt++) {
-                handler = makeHandler()
-                const deltasBefore = deltasEmitted
-                ;({ ok, raw, err, httpCode, exitCode, retryAfter } = await streamCurl(req, (l) => handler.onLine(l)))
-                if (cancelled) { log(`step ${step}: cancelled by user`); return }
-                if (ok) break
-                const streamed = deltasEmitted > deltasBefore
-                const transient = httpCode >= 500 || httpCode === 429 || httpCode === 408 || httpCode === 409
-                    || (httpCode === 0 && exitCode !== 28)
-                // The provider said how long to wait: obey it, up to the point where
-                // waiting silently is worse than telling the user (see the constant).
-                const waitMs = retryAfter ? retryAfter * 1000 : RETRY_BASE_MS * attempt
-                const retryable = !streamed && transient && waitMs <= RETRY_AFTER_MAX_MS
-                if (!retryable || attempt === MAX_HTTP_ATTEMPTS) {
-                    if (transient && waitMs > RETRY_AFTER_MAX_MS)
-                        log(`step ${step}: not retrying — provider asked for ${retryAfter}s, past the ${RETRY_AFTER_MAX_MS}ms ceiling`)
-                    break
+            // One wire shape (OpenAI-compatible) for both brains. The model
+            // list is the rotation: a single entry when the user picked a
+            // model (or Ollama auto-picked), the free list on Kilo. A leg
+            // that fails BEFORE any text streamed — 429/422 (shared free
+            // pool busy/exhausted), 5xx, a dropped connection — rotates to
+            // the next model instead of ending the turn; that rotation is
+            // the difference between "free" and "works". Never rotate after
+            // a delta (double-render), never rotate on 401/404 (a bad key
+            // or wrong model fails identically everywhere and must surface),
+            // and never re-run a full timeout.
+            let handler, ok, raw, err, httpCode, exitCode, retryAfter, stalled, model
+            // Vision step: a screenshot in this turn's history routes Kilo to
+            // its free vision pools first (text-only pools reject images).
+            const hasImage = history.slice(turnStartIndex).some(m =>
+                m.role === "tool" && (m.results || []).some(r => r.image))
+            const stepModels = hasImage && brain.provider === "kilo" && brain.models.length > 1
+                ? [...KILO_VISION_MODELS, ...brain.models.filter(m => !KILO_VISION_MODELS.includes(m))]
+                : brain.models
+            for (let mi = 0; mi < stepModels.length; mi++) {
+                model = stepModels[mi]
+                const req = buildReq(brain, model, system)
+                const sysBytes = system.length
+                const toolBytes = req.toolBytes ?? 0
+                log(`step ${step}: POST ${hostOf(req.url)} model=${model} body=${req.body.length}b (sys=${sysBytes}b tools=${toolBytes}b hist=${req.body.length - sysBytes - toolBytes}b)`)
+                // With a rotation list, a transient failure rotates
+                // IMMEDIATELY — retrying the same pool first (the old policy)
+                // paid a backoff + a second dead-pool round trip before the
+                // model that works was even asked. Same-model retry survives
+                // only when there is no other model to rotate to.
+                const stallMs = brain.local ? 0
+                    : parseInt(GLib.getenv("VELTRIX_AGENT_STALL_MS") || "", 10)
+                        || (brain.effort === "low" ? STALL_FIRST_LOW_MS : STALL_FIRST_MS)
+                for (let attempt = 1; attempt <= MAX_HTTP_ATTEMPTS; attempt++) {
+                    handler = makeHandler(brain)
+                    const deltasBefore = deltasEmitted
+                    ;({ ok, raw, err, httpCode, exitCode, retryAfter, stalled } =
+                        await streamCurl(req, (l) => handler.onLine(l), brain.timeout, stallMs))
+                    if (cancelled) { log(`step ${step}: cancelled by user`); break }
+                    if (ok) {
+                        noteModelSuccess(brain.provider, model)
+                        // The badge's truth: which brain ACTUALLY served this
+                        // leg — after a Kilo 429 rotation that is the model
+                        // that answered, not the pool that refused.
+                        emit({ t: "brain", provider: brain.provider, model })
+                        break
+                    }
+                    const streamed = deltasEmitted > deltasBefore
+                    const poolBusy = httpCode === 429 || httpCode === 422
+                    const transient = httpCode >= 500 || poolBusy || httpCode === 408 || httpCode === 409
+                        || stalled || (httpCode === 0 && exitCode !== 28)
+                    if (streamed || !transient) break
+                    if (mi < stepModels.length - 1) break   // rotate now, no backoff
+                    const waitMs = retryAfter ? retryAfter * 1000 : RETRY_BASE_MS * attempt
+                    if (attempt === MAX_HTTP_ATTEMPTS || waitMs > RETRY_AFTER_MAX_MS) break
+                    log(`step ${step}: attempt ${attempt}/${MAX_HTTP_ATTEMPTS} failed (http=${httpCode || "net"}${stalled ? " stall" : ""}) — retrying in ${waitMs}ms`)
+                    await sleep(waitMs)
+                    if (cancelled) { log(`step ${step}: cancelled during retry backoff`); return }
                 }
-                const backoff = waitMs
-                log(`step ${step}: attempt ${attempt}/${MAX_HTTP_ATTEMPTS} failed (http=${httpCode || "net"}${retryAfter ? `, retry-after=${retryAfter}s` : ""}) — retrying in ${backoff}ms`)
-                await sleep(backoff)
-                if (cancelled) { log(`step ${step}: cancelled during retry backoff`); return }
+                if (ok || cancelled) break
+                const rotatable = (httpCode === 429 || httpCode === 422 || httpCode >= 500
+                    || stalled || (httpCode === 0 && exitCode !== 28))
+                if (rotatable && stepModels.length > 1) noteModelFailure(model, httpCode, stalled)
+                if (!rotatable || mi === stepModels.length - 1) break
+                log(`step ${step}: model ${model} failed (http=${httpCode || "net"}${stalled ? " stall" : ""}) — rotating to ${stepModels[mi + 1]}`)
             }
 
             const r = handler.result()
+            if (cancelled) {
+                // STOP mid-stream: the partial answer stands in the UI and
+                // in history (an unanswered user turn would break strict
+                // providers next request). Tool calls in the partial are
+                // NOT run — stopping means stopping.
+                history.push({ role: "assistant", text: r.text || "(stopped)", toolUses: [] })
+                log(`step ${step}: stopped mid-stream, kept ${r.text.length}c partial`)
+                return
+            }
             // finish= is the provider's RAW value; stop= is how the loop read it.
             // Keep both: the two disagreeing is exactly how a compat endpoint
             // was caught dropping tool calls.
@@ -2418,7 +3532,12 @@ async function runTurn(userText) {
             turnUsage.thought += r.usage.thought ?? 0
 
             if (r.errorMsg) { log(`step ${step}: provider error: ${truncate(r.errorMsg, 200)}`); emitError(r.errorMsg); return }
-            if (!ok) { emitError(bestError(raw, err)); return }
+            if (!ok) {
+                emitError(stalled
+                    ? `${brain.name} model "${model}" didn't start answering, so I stopped waiting on it. Ask again — a different free pool may answer — or pick another provider in Settings → AI.`
+                    : plainHttpError(brain, model, httpCode, exitCode, raw, err))
+                return
+            }
 
             // The per-call extras ride in history with the calls (toolUses[].extra,
             // see the converter above): echoed back verbatim on the next request,
@@ -2428,15 +3547,41 @@ async function runTurn(userText) {
 
             if (r.stopReason === "tool_use" && r.toolUses.length) {
                 emit({ t: "state", s: "acting" })
-                const results = []
+                const results = new Array(r.toolUses.length)
                 let stuckOn = null, stuckWhy = ""
-                for (const tu of r.toolUses) {
-                    if (cancelled) return
-                    emit({ t: "tool", name: tu.name, summary: summarizeTool(tu) })
-                    const res = execTool(tu)
-                    log(`tool ${summarizeTool(tu)} → ${res.ok ? "ok" : "FAIL"} ${truncate(res.content, 120).replace(/\n/g, " ")}`)
-                    emit({ t: "toolresult", ok: res.ok, summary: truncate(res.content, 200) })
-                    results.push({ id: tu.id, name: tu.name, content: res.content, ok: res.ok })
+                // Groups: a run of consecutive read-only calls executes in
+                // parallel; a mutating call is its own group. Results keep
+                // call order regardless of finish order; tool/toolresult
+                // events carry the call id so the island settles the right
+                // chip when parallel results land out of order.
+                const groups = []
+                for (let i = 0; i < r.toolUses.length; i++) {
+                    const last = groups[groups.length - 1]
+                    if (last && last.readOnly && isReadOnlyTool(r.toolUses[i])) last.idx.push(i)
+                    else groups.push({ readOnly: isReadOnlyTool(r.toolUses[i]), idx: [i] })
+                }
+                for (const group of groups) {
+                    await Promise.all(group.idx.map(async (i) => {
+                        const tu = r.toolUses[i]
+                        if (cancelled) {
+                            results[i] = { id: tu.id, name: tu.name, ok: false,
+                                content: "Stopped by the user before this finished. Do not retry it unless asked." }
+                            return
+                        }
+                        emit({ t: "tool", id: tu.id, name: tu.name, summary: summarizeTool(tu) })
+                        const res = await execTool(tu)
+                        if (cancelled) {
+                            res.ok = false
+                            res.content = "Stopped by the user before this finished. Do not retry it unless asked."
+                        }
+                        log(`tool ${summarizeTool(tu)} → ${res.ok ? "ok" : "FAIL"} ${truncate(res.content, 120).replace(/\n/g, " ")}`)
+                        emit({ t: "toolresult", id: tu.id, ok: res.ok, summary: truncate(res.content, 200) })
+                        results[i] = { id: tu.id, name: tu.name, content: res.content, ok: res.ok, ...(res.image ? { image: res.image } : {}) }
+                    }))
+                }
+                for (let i = 0; i < r.toolUses.length; i++) {
+                    const tu = r.toolUses[i]
+                    const res = results[i]
 
                     // A model that repeats a call it was just told is invalid will
                     // usually keep repeating it: on 2026-07-21 the identical bad
@@ -2454,6 +3599,7 @@ async function runTurn(userText) {
                 // History FIRST, always: every tool call needs its matching result
                 // or the next request is malformed and the provider rejects it.
                 history.push({ role: "tool", results })
+                if (cancelled) { log(`step ${step}: stopped during tool run`); return }
                 if (stuckOn) {
                     log(`aborting turn: identical failing tool call repeated (${stuckOn})`)
                     // SAY WHAT REFUSED, and do not prescribe a remedy we cannot know
@@ -2512,6 +3658,7 @@ async function runTurn(userText) {
         // history is in a consistent state (every tool_use has its result — a
         // half-written turn restored later would be rejected by the provider).
         saveSession()
+        if (cancelled) emit({ t: "stopped" })
         emit({ t: "done", usage: turnUsage })
         log(`turn end: steps=${Math.min(step, MAX_STEPS)} tok=${turnUsage.input}/${turnUsage.output}${turnUsage.thought ? ` think=${turnUsage.thought}` : ""} cached=${turnUsage.cached} ${Math.round((GLib.get_monotonic_time() - t0) / 1000)}ms`)
         emit({ t: "state", s: "idle" })
@@ -2532,13 +3679,45 @@ function handleMessage(msg) {
                 .catch((e) => { log(`turn threw: ${e?.stack || e}`); emitError(String(e?.message ?? e)) })
                 .finally(() => { busy = false })
             break
+        case "prewarm":
+            // Shell asks at login/idle so the FIRST user turn is not also the
+            // cold start (gjs spawn + toolset IPC + skills scan + keyring
+            // module load measured ~150ms before the first token could even
+            // be requested). Local work only: NO provider request is made —
+            // resolveBrain reads the keyring / asks local Ollama, nothing
+            // leaves the machine, and Off still means zero network.
+            if (busy) break
+            ;(async () => {
+                const t0 = Date.now()
+                try {
+                    syncComputerGate()
+                    await buildToolsetAsync()
+                    const cfg = readAiJson()
+                    try {
+                        const brain = await resolveBrain(cfg)
+                        buildSystemPrompt(brain.provider)
+                    } catch { /* Off / unconfigured: toolset warm is enough */ }
+                    loadPoolHealth()
+                } catch (e) { log(`prewarm failed: ${e?.message ?? e}`) }
+                log(`prewarmed in ${Date.now() - t0}ms`)
+                emit({ t: "prewarmed" })
+            })()
+            break
+        case "confirmResult":
+            resolveConfirm(String(msg.id || ""), msg.ok === true)
+            break
         case "cancel":
             log("cancel")
             cancelled = true
+            denyAllConfirms()   // STOP also answers every open card: no
             if (currentCurl) { try { currentCurl.force_exit() } catch {} }
+            killToolProc()
             break
         case "reset":
             log("reset: history cleared")
+            sessionGrant = false
+            grantDeniedAt = 0
+            denyAllConfirms()
             history.length = 0
             turnStartIndex = 0
             // "New conversation" must mean it on disk too, or the next restart
@@ -2556,7 +3735,34 @@ function handleMessage(msg) {
             readThisSession.clear()
             cancelled = true
             if (currentCurl) { try { currentCurl.force_exit() } catch {} }
+            killToolProc()
             break
+        case "restore": {
+            // History reopen (shell core/AgentHistory.ts): swap the model's
+            // context for a saved conversation's. Same trust boundary as
+            // reset — grants/confirms/read-memory from the chat being left
+            // must not carry into the one being opened. Entries are the
+            // neutral history this daemon itself wrote; validate shape, cap
+            // length, drop anything else rather than feeding the provider a
+            // malformed thread.
+            if (busy) { log("restore dropped: turn in flight"); break }
+            const entries = (Array.isArray(msg.history) ? msg.history : [])
+                .filter(m => m && (m.role === "user" || m.role === "assistant" || m.role === "tool"))
+                .slice(-MAX_PERSISTED)
+            history.length = 0
+            history.push(...entries)
+            turnStartIndex = history.length
+            sessionGrant = false
+            grantDeniedAt = 0
+            denyAllConfirms()
+            systemCache = null
+            toolsetCache = null
+            skillsCache = null
+            readThisSession.clear()
+            saveSession()
+            log(`restore: ${history.length} context entries`)
+            break
+        }
     }
 }
 
@@ -2580,5 +3786,6 @@ log("started")
 // Before the first message, so a restored conversation is already the model's
 // context when the user's next turn arrives.
 loadSession()
+emit({ t: "ready" })
 readLoop()
 loop.run()

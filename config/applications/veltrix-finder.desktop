@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Files
+Comment=Browse files the Veltrix way
+Exec=veltrix-ipc openFinder %U
+Icon=system-file-manager
+Type=Application
+Categories=System;FileManager;
+MimeType=inode/directory;
+StartupWMClass=veltrix-finder

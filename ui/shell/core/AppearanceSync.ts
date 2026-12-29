@@ -108,9 +108,17 @@ function syncTitleFont(): void {
  */
 function syncWindowBackground(): void {
     const veltrix = keep[1]
+    if (!veltrix) return   // schema not installed; warned once at start
+    // The material reaches Hyalo's window background too: solid is opaque
+    // like reduce transparency, frosted floors the level at tinted (0.92) —
+    // the same numbers glassOpacities gives GTK windows, so both kinds of
+    // window thicken together. An older schema has no material keys.
+    const has = (k: string) => veltrix.settings_schema.has_key(k)
+    const effective = has("material-effective") ? veltrix.get_string("material-effective") : "glass"
+    const level = asWindowBackground(veltrix.get_string("window-background"))
     settings.setWindowBackgrounds({
-        level: asWindowBackground(veltrix.get_string("window-background")),
-        reduceTransparency: veltrix.get_boolean("reduce-transparency"),
+        level: effective === "frosted" && level === "translucent" ? "tinted" : level,
+        reduceTransparency: veltrix.get_boolean("reduce-transparency") || effective === "solid",
         levels: WINDOW_BACKGROUNDS,
     })
 }
@@ -327,8 +335,21 @@ export function startAppearanceSync(): void {
     // Held for the life of the process: an unreferenced Gio.Settings is collected and its
     // handlers with it. keep[0] is the interface schema — the effects read it.
     const iface = new Gio.Settings({ schema_id: "org.gnome.desktop.interface" })
-    const veltrix = new Gio.Settings({ schema_id: "org.veltrix.appearance" })
-    keep.push(iface, veltrix)
+    // Looked up, never constructed blind: `new Gio.Settings({schema_id})` on a
+    // schema that is not installed (stale compiled schema after an update that
+    // added keys, or install.sh not re-run) throws "GSettings schema
+    // org.veltrix.appearance not found" — and this runs at shell start, so the
+    // throw took the whole sync (and its caller) down with it. defineSettings
+    // already degrades to an in-memory store in that state; match it: warn
+    // once, keep the GNOME-interface half, skip the Veltrix half.
+    const appearanceSchema = Gio.SettingsSchemaSource.get_default()
+        ?.lookup("org.veltrix.appearance", true)
+    const veltrix = appearanceSchema
+        ? new Gio.Settings({ settings_schema: appearanceSchema })
+        : null
+    if (!veltrix)
+        console.warn("[AppearanceSync] org.veltrix.appearance schema not installed — window-background sync off; re-run install.sh (it installs + compiles the schemas)")
+    keep.push(iface, ...(veltrix ? [veltrix] : []))
 
     const mode = () => iface.get_string("color-scheme") === "prefer-dark" ? "dark" : "light"
     lastMode = mode()
@@ -348,9 +369,10 @@ export function startAppearanceSync(): void {
         lastMode = now
         schedule("ini", "mirror")
     })
-    veltrix.connect("changed", () => schedule("mirror"))
-    veltrix.connect("changed::reduce-transparency", () => schedule("windowBackground"))
-    veltrix.connect("changed::window-background", () => schedule("windowBackground"))
+    veltrix?.connect("changed", () => schedule("mirror"))
+    veltrix?.connect("changed::reduce-transparency", () => schedule("windowBackground"))
+    veltrix?.connect("changed::window-background", () => schedule("windowBackground"))
+    veltrix?.connect("changed::material-effective", () => schedule("windowBackground"))
 
     // A `hyprctl reload` re-reads the config and silently discards what was pushed
     // live and is in no file: the groupbar accent (the static config paints it white)

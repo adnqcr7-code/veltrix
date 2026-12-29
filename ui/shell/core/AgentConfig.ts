@@ -1,5 +1,5 @@
 import GLib from "gi://GLib"
-import { providerById } from "./AgentProviders"
+import { providerById, customEndpointProblem, brainMode, modeSwitchTarget, type AgentBackend, type BrainMode, type EffortLevel } from "./AgentProviders"
 import { defineSettings } from "./configFile"
 import { spawnCommandLine } from "../../lib/process"
 
@@ -49,25 +49,37 @@ interface AgentSettings {
                                // Legible and revertible (plain text, git-tracked), but
                                // execution nonetheless — hence opt-in, like computer-use.
 
-    // ── The built-in Assistant's BRAIN (local Ollama only) ───────────────────
+    // ── The built-in Assistant's BRAIN ──────────────────────────────────────
     // Which LLM the native assistant (surfaces/island Agent mode + bin/veltrix-agent)
     // talks to. NOT a gate — these are plain config values the daemon re-reads per
-    // turn from org.veltrix.ai. "" = no brain configured (assistant shows an empty state).
-    // VELTRIX fork: there is no API key anywhere in this build. The only
-    // provider is local Ollama (see core/AgentProviders.ts); the endpoint is
-    // fixed to http://localhost:11434/v1 and the daemon refuses any other host.
+    // turn from org.veltrix.ai. "kilo" (DEFAULT) = Kilo Gateway free models,
+    // keyless, works out of the box; prompts leave the machine (disclosed in
+    // Settings → AI and in the panel). OpenAI/Anthropic/Gemini/OpenRouter/
+    // Groq/custom run on the user's own key; "ollama" = local/private.
+    // "" = Off: no brain, no network calls. Endpoints are pinned per
+    // provider (see core/AgentProviders.ts; custom is the user's own
+    // validated URL); the daemon refuses any other host. API keys live
+    // ONLY in the login keyring, per provider, never here.
     //
-    // brainProvider is what the USER picks ("ollama" or ""). brainBackend/
+    // brainProvider is what the USER picks. brainBackend/
     // brainEndpoint are DERIVED from it and written alongside so bin/veltrix-agent
     // stays dumb: it reads the protocol and URL it needs without carrying a
     // provider table of its own.
-    brainProvider: string                       // "" = off; else a provider id from AGENT_PROVIDERS
-    brainBackend: "" | "openai"  // derived wire protocol ("" = off)
+    brainProvider: string                       // "" = off; else a provider id from AGENT_PROVIDERS (the MAIN AI)
+    brainBackend: "" | AgentBackend  // derived wire protocol ("" = off)
     brainModel: string                          // model id of the ACTIVE provider (what the daemon reads)
-    brainEndpoint: string                       // base URL (local Ollama, fixed)
+    brainEndpoint: string                       // base URL of the active provider (pinned; user's own for custom)
     /** Per-provider model memory, keyed by provider id. Switching providers restores
      *  the model you last used there instead of carrying a wrong one across. */
     brainModels: Record<string, string>
+    /** The custom provider's base URL, remembered across provider switches. */
+    brainCustomEndpoint: string
+    /** Reasoning effort per "provider/model" (low/medium/high/max; absent =
+     *  provider default). The daemon maps it onto each wire's own field. */
+    brainEfforts: Record<string, string>
+    /** Last CLOUD provider picked, so the Local/Cloud toggle restores it
+     *  (your Anthropic setup) instead of resetting to Kilo. Default Kilo. */
+    brainLastCloudProvider: string
 
     /** Glow the focused window's border while the Assistant is running a turn
      *  (core/AgentGlow.ts). Not a gate — a visual preference, and the one setting
@@ -75,6 +87,13 @@ interface AgentSettings {
      *  owner of Hyprland's `decoration:glow`. Off is for users who set that up
      *  themselves in hyprland-user.lua and would rather keep it. */
     assistantGlow: boolean
+
+    /** Keep every Assistant conversation in local History (core/AgentHistory.ts,
+     *  ~/.local/state/veltrix/agent/conversations, 0600, never synced) so old
+     *  chats can be reopened. Default ON — that is the feature. OFF means chats
+     *  are not written to disk at all (no history file, no session mirror);
+     *  history already saved stays until the user clears it. */
+    historyEnabled: boolean
 }
 
 const DEFAULTS: AgentSettings = {
@@ -90,15 +109,19 @@ const DEFAULTS: AgentSettings = {
     allowComputerControl: false,
     allowFileRead: false,
     allowFileWrite: false,
-    brainProvider: "",
-    brainBackend: "",
+    brainProvider: "kilo",
+    brainBackend: "openai",
     brainModel: "",
-    brainEndpoint: "http://localhost:11434/v1",
+    brainEndpoint: "https://api.kilo.ai/api/gateway",
     brainModels: {},
+    brainCustomEndpoint: "",
+    brainEfforts: {},
+    brainLastCloudProvider: "kilo",
     assistantGlow: true,
+    historyEnabled: true,
 }
 
-const BACKENDS: readonly AgentSettings["brainBackend"][] = ["", "openai"]
+const BACKENDS: readonly AgentSettings["brainBackend"][] = ["", "openai", "anthropic", "gemini"]
 
 const config = defineSettings<AgentSettings>("ai", DEFAULTS, {
     // The one string in this file the daemon BRANCHES on: bin/veltrix-agent picks
@@ -125,10 +148,9 @@ const _settings: Readonly<AgentSettings> = config.all
     if (p) {
         config.update({
             brainBackend: p.backend,
-            // The endpoint is FIXED (localhost Ollama) — never the user's value,
-            // so it is always pinned here. (VELTRIX fork, Phase 0: the old
-            // `editableEndpoint` branch died with the custom-endpoint escape hatch.)
-            brainEndpoint: p.endpoint,
+            // The endpoint is FIXED per provider — never the user's value —
+            // except custom, whose whole point is the user's own server.
+            brainEndpoint: p.customEndpoint ? _settings.brainCustomEndpoint : p.endpoint,
         })
     }
 }
@@ -176,7 +198,17 @@ export const agentConfig = {
     get brainBackend() { return _settings.brainBackend },
     get brainModel() { return _settings.brainModel },
     get brainEndpoint() { return _settings.brainEndpoint },
+    get brainCustomEndpoint() { return _settings.brainCustomEndpoint },
+    /** "local" | "cloud" | "off" — what the toggle + badge show. */
+    get brainMode(): BrainMode { return brainMode(_settings.brainProvider, _settings.brainEndpoint) },
+    get brainLastCloudProvider() { return _settings.brainLastCloudProvider },
+    /** Effort for the CURRENT provider+model ("" = provider default). */
+    get brainEffort(): EffortLevel {
+        const v = _settings.brainEfforts[`${_settings.brainProvider}/${_settings.brainModel}`]
+        return v === "low" || v === "medium" || v === "high" || v === "max" ? v : ""
+    },
     get assistantGlow() { return _settings.assistantGlow },
+    get historyEnabled() { return _settings.historyEnabled },
 
     // True for ACTING_DECAY_MS after the most recent computer-use action fired.
     get computerActing() { return _acting },
@@ -200,6 +232,10 @@ export const agentConfig = {
     // the glow away immediately rather than at the end of the turn.
     setAssistantGlow(val: boolean) {
         config.set("assistantGlow", val)
+    },
+
+    setHistoryEnabled(val: boolean) {
+        config.set("historyEnabled", val)
     },
 
     setAllowConfigWrite(val: boolean) {
@@ -267,7 +303,7 @@ export const agentConfig = {
 
     // ── Assistant brain setters ─────────────────────────────────────────────
     // Read live by bin/veltrix-agent (re-reads org.veltrix.ai per turn), so changing the
-    // brain needs no restart. There is no API key in this build (local Ollama only).
+    // brain needs no restart. The optional API key is keyring-only (custom/ai.ts).
     /** Pick a provider by id. Resolves the wire backend + endpoint and restores the
      *  model last used with THAT provider (falling back to its default), so the three
      *  derived fields the daemon reads are always consistent with the pick. */
@@ -282,16 +318,30 @@ export const agentConfig = {
         // file per turn and would find a backend that disagrees with its endpoint.
         config.update({
             brainProvider: p.id,
+            // Remember cloud picks for the Local/Cloud toggle (a loopback
+            // custom server is local in effect, so it does not count).
+            ...(brainMode(p.id, p.customEndpoint ? _settings.brainCustomEndpoint : p.endpoint) === "cloud"
+                ? { brainLastCloudProvider: p.id } : {}),
             brainBackend: p.backend,
             // No fallback default: an unset model is an honest empty state the user
             // fills from the catalog, not a stale guess pretending to be configured.
             brainModel: _settings.brainModels[p.id] || "",
-            // The endpoint is FIXED (localhost Ollama): always pinned to the
-            // provider's own. (VELTRIX fork, Phase 0: the old editable-endpoint
-            // branch — per-provider saved URLs for Ollama/Custom — died with the
-            // custom-endpoint escape hatch.)
-            brainEndpoint: p.endpoint,
+            // The endpoint is FIXED per provider: always pinned to the
+            // provider's own (custom restores the user's saved server).
+            brainEndpoint: p.customEndpoint ? _settings.brainCustomEndpoint : p.endpoint,
         })
+    },
+
+    /** One-tap Local/Cloud switch (Assistant header + Settings → AI, same
+     *  store so both stay in sync and the choice persists). Local = Ollama
+     *  with its remembered model; Cloud = the last cloud provider with its
+     *  remembered model (Kilo free until another is picked). The daemon
+     *  re-reads this per turn and its history is provider-neutral, so a
+     *  mid-conversation switch keeps the full context — the next reply
+     *  simply comes from the new brain. */
+    setBrainMode(mode: "local" | "cloud") {
+        const target = modeSwitchTarget(mode, _settings.brainLastCloudProvider)
+        if (target !== _settings.brainProvider) agentConfig.setBrainProvider(target)
     },
 
     /** Empty is a valid value: clearing the field must actually clear it, and must
@@ -314,10 +364,32 @@ export const agentConfig = {
         config.update({ brainModel: val, brainModels })
     },
 
-    // NOTE (Phase 0 fix): there is deliberately NO setBrainEndpoint. The endpoint
-    // is derived, pinned by setBrainProvider() to the provider's own localhost
-    // URL — an editable endpoint was the custom-endpoint escape hatch, and it
-    // died with it. The daemon enforces loopback at request time regardless.
+    /** The ONE editable endpoint: the custom provider's base URL. Validated
+     *  here (https, or loopback http; no credentials/query) and again in the
+     *  daemon, so a hand-edited config can't smuggle a key into a URL. */
+    setBrainCustomEndpoint(val: string): string {
+        const url = val.trim().replace(/\/+$/, "")
+        const problem = url ? customEndpointProblem(url) : ""
+        if (problem) return problem
+        config.update(_settings.brainProvider === "custom"
+            ? { brainCustomEndpoint: url, brainEndpoint: url }
+            : { brainCustomEndpoint: url })
+        return ""
+    },
+
+    /** Persist effort for the current provider+model; "" clears to default. */
+    setBrainEffort(val: EffortLevel) {
+        const key = `${_settings.brainProvider}/${_settings.brainModel}`
+        const brainEfforts = { ..._settings.brainEfforts }
+        if (val) brainEfforts[key] = val
+        else delete brainEfforts[key]
+        config.set("brainEfforts", brainEfforts)
+    },
+
+    // NOTE: there is deliberately NO setBrainEndpoint. The endpoint is
+    // derived, pinned by setBrainProvider() to the provider's own URL (the
+    // custom provider's saved URL aside). The daemon enforces the pinned
+    // host at request time regardless.
 
     onChange(fn: () => void) {
         _listeners.add(fn)

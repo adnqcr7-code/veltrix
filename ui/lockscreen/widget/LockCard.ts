@@ -5,8 +5,10 @@ import { getCurrentUser } from "../../lib/users"
 import { execAsync } from "../../lib/process"
 import { buildAuthCard } from "../../lib/auth-card"
 import { t } from "../lib/i18n"
+import { makePasswordPill } from "./PasswordPill"
+import { splitAuthCard } from "../../lib/lock-layout-apply"
 
-export default function LockCard(onUnlock: () => void): Gtk.Widget {
+export default function LockCard(onUnlock: () => void) {
   // The session owner, NOT getDefaultUser(): this is both the displayed
   // identity and the PAM account the password is verified against — the
   // first /etc/passwd user would lock everyone else out of their own session.
@@ -19,9 +21,25 @@ export default function LockCard(onUnlock: () => void): Gtk.Widget {
     user,
     t,
     primary: { label: t("unlock"), spinner: false },
-    margins: { username: 10, entry: 20, button: 8 },
+    margins: { username: 12, entry: 20, button: 8 },
     onSubmit: () => doUnlock(),
   })
+
+  // Concept identity stack: avatar, name, muted "Welcome back", then the
+  // pill. Inserted between the shared card's username and its entry —
+  // presentation only.
+  const welcomeLabel = new Gtk.Label({
+    label: t("welcomeBack"),
+    halign: Gtk.Align.CENTER,
+    margin_top: 5,
+    css_classes: ["greeter-welcome"],
+  })
+  const usernameLabel = card.widget.get_first_child()?.get_next_sibling()
+  if (usernameLabel) card.widget.insert_child_after(welcomeLabel, usernameLabel)
+
+  // Concept composition: wide pill + arrow disc (visual reparent only —
+  // see PasswordPill.ts; the PAM path below is untouched).
+  makePasswordPill(card)
 
   const setLoading = (loading: boolean) => {
     isAuthenticating = loading
@@ -119,5 +137,7 @@ export default function LockCard(onUnlock: () => void): Gtk.Widget {
     pam.start_authenticate()
   }
 
-  return card.widget
+  // Layout editor composition: the card split into movable pieces
+  // (visual reparent only). Null split = classic column stands.
+  return { split: splitAuthCard(card.widget), column: card.widget, entry: card.passwordEntry }
 }

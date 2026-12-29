@@ -5,6 +5,9 @@ import SquircleContainer, { Shape } from "../../common/SquircleContainer"
 import { ON_WHITE } from "../../../lib/veltrix-kit/platform/tokens"
 import { bindWhileRealized } from "../../../lib/veltrix-kit/lifetime"
 import { WidgetSize } from "../../common/widget-kit"
+import GLib from "gi://GLib"
+import { EASE, ISLAND_MOTION } from "../../core/motion"
+import { reduceMotion } from "../../core/ReduceMotion"
 
 /**
  *  BaseIsland: Geometric Identity — the tiles share the 1×1's corner, half a cell (owner,
@@ -143,5 +146,50 @@ export default function BaseIsland({
     }
 
     island.set_size_request(width, height)
+    playTileEntrance(island)
     return island
+}
+
+/**
+ * Tile entrance on map: opacity only, on the shared Apple motion
+ * tokens (core/motion.ts ISLAND_MOTION — gentle curve, 260 ms, from 0.4).
+ *
+ * Opacity ONLY, deliberately: the Control Center panel's ScaleRevealer owns
+ * the geometry of the open, and a second transform here would fight it (and
+ * CSS transforms on clickables break hit-testing — repo rule B9). A soft
+ * fade under the panel's grow is the macOS CC feel without either problem.
+ * Starts at 0.4, never 0: the tile is legible from the first frame, so a
+ * stalled frame clock degrades to "slightly dim", never "invisible" — and a
+ * watchdog lands opacity 1 regardless (the entrance.ts contract: animation
+ * is an enhancement, never a gate). Reduced motion: no fade at all.
+ */
+function playTileEntrance(island: Gtk.Widget): void {
+    if (reduceMotion()) return
+    const { tileEntranceMs: duration, tileOpacityFrom: from } = ISLAND_MOTION
+    const ease = EASE[ISLAND_MOTION.tileEase]
+    // Replays on every map (every CC open), like macOS — the panel unmaps
+    // its tiles when it closes, so map is the open signal.
+    island.connect("map", () => {
+        if (reduceMotion()) { island.opacity = 1; return }
+        let done = false
+        const settle = () => { if (!done) { done = true; island.opacity = 1 } }
+        island.opacity = from
+        let start = 0
+        let tickId = 0
+        tickId = island.add_tick_callback(() => {
+            if (done) return GLib.SOURCE_REMOVE
+            // Clock starts at the first frame, not at map (entrance.ts: wall
+            // time before the first frame is startup cost, not animation).
+            if (start === 0) { start = GLib.get_monotonic_time(); return GLib.SOURCE_CONTINUE }
+            const t = (GLib.get_monotonic_time() - start) / 1000 / duration
+            if (t >= 1) { settle(); return GLib.SOURCE_REMOVE }
+            island.opacity = from + (1 - from) * ease(t)
+            return GLib.SOURCE_CONTINUE
+        })
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, duration + 400, () => {
+            if (!done && tickId) island.remove_tick_callback(tickId)
+            settle()
+            return GLib.SOURCE_REMOVE
+        })
+    })
 }

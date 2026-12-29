@@ -11,15 +11,17 @@ import { RADIUS } from "../../../lib/veltrix-kit/platform/tokens"
 import { t } from "../../core/i18n"
 import { uiIcon } from "../../core/Icons"
 import { prismActions, webSearchAction, type PrismAction } from "../../core/prism-actions"
+import { openUrl, resolveSpotlightWebSearch } from "../../core/WebSearch"
 import shellActions from "../../core/ShellActions"
 import { dontDisturb, toggleDontDisturb } from "../../core/NotifService"
+import focusService from "../../core/FocusService"
 import nightLight from "../../core/NightLightManager"
 import { clearChildren, subscriptionBag } from "../../common/dispose"
 
 const MAX_FILE_RESULTS = 6
 
 function AppResultRow(appData: AppData): Gtk.ListBoxRow {
-    const box = new Gtk.Box({ css_classes: ["prism-result-content"], spacing: 12, margin_start: 12, margin_end: 12, margin_top: 8, margin_bottom: 8 })
+    const box = new Gtk.Box({ css_classes: ["prism-result-content"], spacing: 11, margin_start: 10, margin_end: 10, margin_top: 7, margin_bottom: 7 })
     const icon = new Gtk.Image({ pixel_size: 32 })
     const resolved = appService.getIconName(appData.icon)
     if (resolved && (resolved.startsWith("/") || resolved.startsWith("file://"))) icon.file = resolved.replace("file://", "")
@@ -36,7 +38,7 @@ function AppResultRow(appData: AppData): Gtk.ListBoxRow {
 }
 
 function FileResultRow(uri: string, displayName: string, mimeType: string): Gtk.ListBoxRow {
-    const box = new Gtk.Box({ css_classes: ["prism-result-content"], spacing: 12, margin_start: 12, margin_end: 12, margin_top: 8, margin_bottom: 8 })
+    const box = new Gtk.Box({ css_classes: ["prism-result-content"], spacing: 11, margin_start: 10, margin_end: 10, margin_top: 7, margin_bottom: 7 })
 
     const icon = new Gtk.Image({ pixel_size: 32 })
     try {
@@ -66,9 +68,10 @@ function FileResultRow(uri: string, displayName: string, mimeType: string): Gtk.
 // the globe. Titles/subtitles for system and web rows come from i18n here —
 // the pure module only names the action.
 function ActionResultRow(action: PrismAction): Gtk.ListBoxRow {
-    const box = new Gtk.Box({ css_classes: ["prism-result-content"], spacing: 12, margin_start: 12, margin_end: 12, margin_top: 8, margin_bottom: 8 })
+    const box = new Gtk.Box({ css_classes: ["prism-result-content"], spacing: 11, margin_start: 10, margin_end: 10, margin_top: 7, margin_bottom: 7 })
     const iconName = action.kind === "web" ? "nd-globe"
         : action.systemId === "lock" ? "nd-system-lock-screen"
+        : action.focusMinutes ? "nd-notifications-disabled"
         : action.systemId === "dnd" ? "nd-notifications-disabled"
         : action.systemId === "night-light" ? "nd-night-light"
         : action.systemId === "settings" ? "nd-preferences-system"
@@ -78,8 +81,13 @@ function ActionResultRow(action: PrismAction): Gtk.ListBoxRow {
     let title = action.title
     let subtitle = action.subtitle
     if (action.kind === "web") {
-        title = t("prism.web-search")
-        subtitle = `${action.title} · ${action.subtitle}`
+        // Honest row: where Enter actually goes, resolved live
+        // ("Search Google in Helium"), query underneath.
+        title = action.subtitle
+        subtitle = action.title
+    } else if (action.focusMinutes) {
+        title = t("focus.timer.title") + " · " + t("focus.timer.preset").replace("%s", String(action.focusMinutes))
+        subtitle = focusService.active ? t("focus.replace") : t("focus.timer.dnd-note")
     } else if (action.kind === "system") {
         title = t(`prism.system.${action.systemId}` as any)
         if (action.systemId === "dnd") subtitle = dontDisturb() ? t("prism.system.on") : t("prism.system.off")
@@ -124,14 +132,14 @@ export default function Prism(connector = "") {
         reveal_child: false,
         child: resultsWrap,
     })
-    const contentBox = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 0, css_classes: ["prism-box"], width_request: 646, halign: Gtk.Align.CENTER })
+    const contentBox = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 0, css_classes: ["prism-box"], width_request: 640, halign: Gtk.Align.CENTER })
     const searchContainer = new Gtk.Box({ css_classes: ["prism-search-box"], spacing: 12 })
-    searchContainer.append(new Gtk.Image({ gicon: uiIcon("nd-system-search"), pixel_size: 20 , css_classes: ["nd-icon"] }))
+    searchContainer.append(new Gtk.Image({ gicon: uiIcon("nd-system-search"), pixel_size: 18, css_classes: ["nd-icon", "prism-search-icon"] }))
     searchContainer.append(entry)
     contentBox.append(searchContainer)
     contentBox.append(revealer)
 
-    const prismWrapper = SquircleContainer({ child: contentBox, radius: RADIUS.xl, n: 3.2, css_classes: ["prism-wrapper"], useShellOpacity: true, gloss: true, borderColor: { r: 1, g: 1, b: 1, a: 0.15 } })
+    const prismWrapper = SquircleContainer({ child: contentBox, radius: 22, n: 3.2, css_classes: ["prism-wrapper"], useShellOpacity: true, gloss: true, borderColor: { r: 1, g: 1, b: 1, a: 0.15 } })   // radius 20: Spotlight corner (was RADIUS.xl 32)
 
     // Rows are rebuilt per keystroke and disposed (A11), not just removed.
     const clearList = () => clearChildren(resultsList)
@@ -146,8 +154,9 @@ export default function Prism(connector = "") {
                     const proc = spawn(["wl-copy"], Gio.SubprocessFlags.STDIN_PIPE)
                     proc.communicate_async(new GLib.Bytes(new TextEncoder().encode(action.copyText)), null, () => {})
                 } else if (action.kind === "web" && action.url) {
-                    execAsync(["xdg-open", action.url]).catch(console.error)
-                } else if (action.systemId === "lock") execAsync(["veltrix-lock"]).catch(console.error)   // the system menu's door; shellActions.lockScreen only hides the bar
+                    openUrl(action.url)
+                } else if (action.focusMinutes) focusService.start(action.focusMinutes)
+                else if (action.systemId === "lock") execAsync(["veltrix-lock"]).catch(console.error)   // the system menu's door; shellActions.lockScreen only hides the bar
                 else if (action.systemId === "dnd") toggleDontDisturb()
                 else if (action.systemId === "night-light") nightLight.setEnabled(!nightLight.enabled)
                 else if (action.systemId === "settings") shellActions.openSettings?.()
@@ -224,7 +233,13 @@ export default function Prism(connector = "") {
             }
         } catch (e) { console.error("[Prism] Recent files error:", e) }
 
-        const web = webSearchAction(query)
+        const resolved = resolveSpotlightWebSearch(query)
+        const web = webSearchAction(query, {
+            url: resolved.url,
+            label: t("prism.web-search.in")
+                .replace("{engine}", resolved.engine.name)
+                .replace("{browser}", resolved.browserName),
+        })
         if (web) resultsList.append(ActionResultRow(web))
 
         // No matches at all: say so. An empty revealed panel read as a hang

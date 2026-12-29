@@ -132,7 +132,10 @@ function finish() {
         if (result === "finished") {
             // Defer one turn: the notification client may not be listening
             // yet in the first moments of boot.
-            GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => { finish(); return GLib.SOURCE_REMOVE })
+            const completed = Math.round(timer.durationMs / 60_000)
+            setDontDisturb(timer.priorDnd)
+            persist()
+            GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => { notifyFinished(completed); return GLib.SOURCE_REMOVE })
         } else {
             setDontDisturb(true)
             ensureTick()
@@ -152,6 +155,11 @@ export const focusService = {
         setDontDisturb(true)
         persist()
         ensureTick()
+        emit()
+    },
+    extend(): void {
+        if (!timer.extend(Date.now())) return
+        persist()
         emit()
     },
     pause(): void {

@@ -2,7 +2,11 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # Veltrix — Developer installer
 # Usage:
-#   ./install.sh --dev      # Developer install (run the UI from this source tree)
+#   ./install.sh --dev      # Developer install (run the UI from this source tree;
+#                           # system config + shell bundle are still real copies)
+#   ./install.sh --dev --dev-live-config
+#                           # …plus symlink hyprland.lua into this tree for live
+#                           # edits (refused from Downloads/tmp/removable trees)
 #   ./install.sh --update   # Update a dev install (or use veltrix-update)
 #
 # ⚠️ THIS IS NOT HOW THE DESKTOP IS INSTALLED. Since 2026-09-02 it does one job:
@@ -95,6 +99,40 @@ fi
 
 CONFIG_DIR="${REAL_HOME}/.config/veltrix"
 
+# ── Ephemeral source tree? (2026-12-28 greeter-loop root cause) ──────────────
+# bootstrap.sh extracts releases into ~/Downloads/veltrix-install and runs
+# THIS script with --dev from there. Dev mode used to (a) symlink
+# /usr/share/veltrix/config/hypr/hyprland.lua into that tree and (b) skip
+# installing the system shell bundle. Deleting the Downloads folder then
+# removed the compositor config (greeter loop on a correct password) and
+# left the shell with only a stale .dev marker. Rule from now on, every
+# mode: /usr/share/veltrix gets REAL COPIES (config + all bundles), so no
+# login path depends on the source tree surviving. The one exception is an
+# explicit --dev-live-config symlink, and even that is refused from a tree
+# a person is likely to delete or unmount (Downloads, tmp, removable media).
+source_is_ephemeral() { # $1=path
+    case "$1" in
+        "$REAL_HOME"/Downloads|"$REAL_HOME"/Downloads/*|*/Downloads/*|\
+        /tmp|/tmp/*|/var/tmp|/var/tmp/*|/run/media/*|/media/*|/mnt/*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+SOURCE_EPHEMERAL=no
+if source_is_ephemeral "$REGISTER_TREE" || source_is_ephemeral "$REPO_DIR"; then
+    SOURCE_EPHEMERAL=yes
+fi
+if [ "$DEV_LIVE_CONFIG" = yes ] && [ "$MODE" != "dev" ]; then
+    echo "  [WARN] --dev-live-config only applies with --dev; installing a real config copy instead." >&2
+    DEV_LIVE_CONFIG=no
+fi
+if [ "$DEV_LIVE_CONFIG" = yes ] && [ "$SOURCE_EPHEMERAL" = yes ]; then
+    echo "  [WARN] --dev-live-config REFUSED: source tree is under Downloads/tmp/removable media" >&2
+    echo "         ($REGISTER_TREE). Symlinking the login config into a deletable tree is" >&2
+    echo "         exactly what looped the greeter on 2026-12-28. Installing a real copy;" >&2
+    echo "         move the clone somewhere permanent (e.g. ~/veltrix) for live config edits." >&2
+    DEV_LIVE_CONFIG=no
+fi
+
 # Where makepkg builds the local `veltrix` package and caches its sources.
 #
 # ⚠️ RESTORED 2026-08-24 — it had been UNSET since #200 (2026-08-20). That PR removed
@@ -126,12 +164,14 @@ REPO_URL="https://github.com/adnqcr7-code/veltrix.git"
 # update-apply = internal: like system, but skips unchanged deps and never
 #                touches the user's dev/source markers
 MODE=""
+DEV_LIVE_CONFIG=no
 for arg in "$@"; do
     case "$arg" in
         --dev)          MODE="dev" ;;
+        --dev-live-config) DEV_LIVE_CONFIG=yes ;;
         --update)       MODE="update" ;;
         --update-apply) MODE="update-apply" ;;
-        --help) echo "Usage: $0 [--dev|--update]"; exit 0 ;;
+        --help) echo "Usage: $0 [--dev [--dev-live-config]|--update]"; exit 0 ;;
     esac
 done
 
@@ -1361,12 +1401,14 @@ if [ "$MODE" = "dev" ]; then
     [ -d @girs ] || "$REPO_DIR/scripts/gen-types.sh" .
 fi
 
-if [ "$MODE" != "dev" ]; then
-    echo "  Bundling shell UI..."
-    mkdir -p build
-    "$REPO_DIR/scripts/bundle.sh" app.ts build/veltrix --native-host=veltrix-shell --kit-external=/usr/share/veltrix-kit/js
-    echo "  [OK] Bundle: $REPO_DIR/ui/shell/build/veltrix"
-fi
+# ALWAYS bundle the shell, dev included: the system bundle is the fallback
+# that makes a stale/deleted .dev tree survivable (bin/veltrix-ui falls back
+# to it). Skipping it in dev mode is what turned a deleted Downloads folder
+# into a desktop with no shell (2026-12-28).
+echo "  Bundling shell UI..."
+mkdir -p build
+"$REPO_DIR/scripts/bundle.sh" app.ts build/veltrix --native-host=veltrix-shell --kit-external=/usr/share/veltrix-kit/js
+echo "  [OK] Bundle: $REPO_DIR/ui/shell/build/veltrix"
 
 echo "  Building Settings..."
 cd "$REPO_DIR/ui/shell"
@@ -1444,10 +1486,22 @@ done
 sudo mkdir -p /usr/share/veltrix
 sudo install -Dm644 "$REPO_DIR/VERSION" /usr/share/veltrix/VERSION
 
-# Hyprland config (dev: symlink hyprland.lua to the repo so edits apply live;
-# system installs get a real copy from the package instead)
+# Hyprland config: a REAL COPY, every mode (2026-12-28). This file is what
+# the session launcher hands Hyprland at login; symlinking it into the
+# source tree meant deleting that tree (bootstrap's ~/Downloads extract!)
+# looped the greeter. Live edits are opt-in via --dev-live-config from a
+# permanent clone only (refused above for ephemeral trees). rm first:
+# `install` onto an existing symlink must never write through it into the
+# old tree — and on upgrade from the broken state, that symlink is exactly
+# what is sitting there.
 sudo mkdir -p /usr/share/veltrix/config/hypr
-sudo ln -sf "$REGISTER_TREE/config/hypr/hyprland.lua" /usr/share/veltrix/config/hypr/hyprland.lua
+sudo rm -f /usr/share/veltrix/config/hypr/hyprland.lua
+if [ "$DEV_LIVE_CONFIG" = yes ]; then
+    sudo ln -s "$REGISTER_TREE/config/hypr/hyprland.lua" /usr/share/veltrix/config/hypr/hyprland.lua
+    echo "  [Dev] hyprland.lua symlinked for live edits (--dev-live-config): $REGISTER_TREE"
+else
+    sudo install -Dm644 "$REPO_DIR/config/hypr/hyprland.lua" /usr/share/veltrix/config/hypr/hyprland.lua
+fi
 sudo install -Dm644 "$REPO_DIR/config/hypr/hypridle.conf" /usr/share/veltrix/config/hypr/hypridle.conf
 
 # Setup payloads consumed by veltrix-setup (greetd templates, per-user seeds) —
@@ -1487,14 +1541,16 @@ fi
 # Migration: drop the pre-rename system tree (ui/ags-v3 → ui/shell, 2026-06)
 sudo rm -rf /usr/share/veltrix/ui/ags-v3
 sudo mkdir -p /usr/share/veltrix/ui/settings/build
+sudo rm -f /usr/share/veltrix/ui/settings/build/veltrix-settings
 sudo install -Dm755 "$REPO_DIR/ui/settings/build/veltrix-settings" /usr/share/veltrix/ui/settings/build/
 sudo install -Dm644 "$REPO_DIR/ui/settings/style.css" /usr/share/veltrix/ui/settings/
 # Replaced whole, so a file the export no longer writes does not linger.
 sync_tree "$REPO_DIR/build/settings-data" /usr/share/veltrix/settings-data
 sudo mkdir -p /usr/share/veltrix/ui/shell/build
-if [ "$MODE" != "dev" ]; then
-    sudo install -Dm755 "$REPO_DIR/ui/shell/build/veltrix" /usr/share/veltrix/ui/shell/build/
-fi
+# Always installed, dev included — the fallback shell (see §3 note). rm
+# first so an upgrade never writes through a pre-existing symlink.
+sudo rm -f /usr/share/veltrix/ui/shell/build/veltrix
+sudo install -Dm755 "$REPO_DIR/ui/shell/build/veltrix" /usr/share/veltrix/ui/shell/build/
 sudo install -Dm644 "$REPO_DIR/ui/shell/style.css" /usr/share/veltrix/ui/shell/
 # Static assets (icons, svgs) — resolved via SHELL_ROOT in prod (core/Paths.ts).
 sync_tree "$REPO_DIR/ui/shell/assets" /usr/share/veltrix/ui/shell/assets
@@ -1527,6 +1583,7 @@ fix_tree_perms /usr/share/veltrix-kit
 
 # Greeter bundle + style
 sudo mkdir -p /usr/share/veltrix/ui/greeter/build
+sudo rm -f /usr/share/veltrix/ui/greeter/build/veltrix-greeter
 sudo install -Dm755 "$REPO_DIR/ui/greeter/build/veltrix-greeter" /usr/share/veltrix/ui/greeter/build/
 sudo install -Dm644 "$REPO_DIR/ui/greeter/style.css" /usr/share/veltrix/ui/greeter/
 
@@ -1540,6 +1597,7 @@ sudo rm -rf /usr/share/themes/crystal-shell
 
 # Lockscreen bundle (shares greeter's style.css)
 sudo mkdir -p /usr/share/veltrix/ui/lockscreen/build
+sudo rm -f /usr/share/veltrix/ui/lockscreen/build/veltrix-lock
 sudo install -Dm755 "$REPO_DIR/ui/lockscreen/build/veltrix-lock" /usr/share/veltrix/ui/lockscreen/build/
 
 # Session wrapper scripts — every one installed 755 (the old single `chmod +x`
@@ -1585,8 +1643,11 @@ sudo install -Dm755 "$REPO_DIR/bin/veltrix-prayer-times" /usr/bin/veltrix-prayer
 sudo install -Dm755 "$REPO_DIR/bin/veltrix-prayer-lock" /usr/bin/veltrix-prayer-lock
 sudo install -Dm755 "$REPO_DIR/bin/veltrix-weather" /usr/bin/veltrix-weather
 sudo install -Dm755 "$REPO_DIR/bin/veltrix-content-safety" /usr/bin/veltrix-content-safety
+sudo install -Dm755 "$REPO_DIR/bin/veltrix-regdomain" /usr/bin/veltrix-regdomain
+sudo install -Dm755 "$REPO_DIR/bin/veltrix-depth-mask" /usr/bin/veltrix-depth-mask
 sudo install -Dm755 "$REPO_DIR/bin/veltrix-anonymity" /usr/bin/veltrix-anonymity
 sudo install -Dm755 "$REPO_DIR/bin/veltrix-halal-audio" /usr/bin/veltrix-halal-audio
+sudo install -Dm755 "$REPO_DIR/bin/veltrix-cloud" /usr/bin/veltrix-cloud
 # The migration units, at the same path the package ships them to, so
 # veltrix-migrate reads ONE location in both modes. Sourced, never executed —
 # 644 is the right mode (the old plain `cp` left them 660 root-owned).
@@ -1839,6 +1900,10 @@ fi
 # user" text. The file is ours, not user-edited, so a plain copy is right.
 sudo install -Dm644 "$REPO_DIR/config/polkit/org.veltrix.content-safety.policy" \
     /usr/share/polkit-1/actions/org.veltrix.content-safety.policy
+# Polkit action for the Wi-Fi region (Settings → Network → Wi-Fi region):
+# pkexec veltrix-regdomain, named in the prompt. Ours, plain copy.
+sudo install -Dm644 "$REPO_DIR/config/polkit/org.veltrix.regdomain.policy" \
+    /usr/share/polkit-1/actions/org.veltrix.regdomain.policy
 # Polkit action for the background updater (Settings → About / the shell's
 # update notification): the apply helper runs as root through pkexec,
 # authorised without a password for the active local session. No password
@@ -1893,6 +1958,7 @@ sudo install -Dm644 "$REPO_DIR/bin/veltrix.service" /usr/lib/systemd/user/veltri
 sudo install -Dm644 "$REPO_DIR/bin/veltrix-sessiond.service" /usr/lib/systemd/user/veltrix-sessiond.service
 sudo install -Dm644 "$REPO_DIR/bin/veltrix-sessiond-legacy.service" /usr/lib/systemd/user/veltrix-sessiond-legacy.service
 sudo install -Dm644 "$REPO_DIR/bin/veltrix-rust-shell.service" /usr/lib/systemd/user/veltrix-rust-shell.service
+sudo install -Dm644 "$REPO_DIR/bin/veltrix-cloud@.service" /usr/lib/systemd/user/veltrix-cloud@.service
 # Anonymity's boot restore — a SYSTEM unit, not a user one: the nftables
 # ruleset does not survive a reboot, so it must be re-applied before the
 # network is up. Unlike the user units above it IS enabled (by target):
@@ -2056,12 +2122,46 @@ done
 # every file §4 installed is world-readable (executables world-executable)
 # and aborts the install naming the file if any check fails. It also runs
 # from bootstrap.sh after the install, and on --update-apply (same §4).
-# --dev skips the installed shell bundle (dev runs it from source).
-if [ "$MODE" = "dev" ]; then
-    bash "$REPO_DIR/scripts/verify-installed-perms.sh" --dev
-else
-    bash "$REPO_DIR/scripts/verify-installed-perms.sh"
+# No --dev exemption any more: dev installs ship the system shell bundle
+# too (2026-12-28), so the bundle check applies to every mode. The flag
+# still exists in the verifier for inspecting pre-fix installs by hand.
+bash "$REPO_DIR/scripts/verify-installed-perms.sh"
+
+# ── Login-path integrity — assert the brick shape is gone ────────────────────
+# Permissions being right is not enough: the 2026-12-28 failure had perfect
+# modes on a symlink into a deleted tree and no shell bundle at all. Assert
+# the actual login dependencies before claiming success: real config copy
+# (or an explicit live symlink that resolves), all four bundles executable,
+# and no broken symlink anywhere under the system trees. Fail the install
+# loudly rather than hand back a desktop that loops the greeter.
+_integrity_fail=0
+_hypr_installed=/usr/share/veltrix/config/hypr/hyprland.lua
+if [ "$DEV_LIVE_CONFIG" = yes ]; then
+    [ -f "$_hypr_installed" ] || { echo "  [ERR] live hyprland.lua symlink does not resolve: $_hypr_installed" >&2; _integrity_fail=1; }
+elif [ -L "$_hypr_installed" ] || [ ! -f "$_hypr_installed" ]; then
+    echo "  [ERR] $_hypr_installed is not a real file (symlink or missing) — login would depend on the source tree" >&2
+    _integrity_fail=1
 fi
+for _bundle in ui/shell/build/veltrix ui/settings/build/veltrix-settings \
+               ui/greeter/build/veltrix-greeter ui/lockscreen/build/veltrix-lock; do
+    if [ ! -x "/usr/share/veltrix/$_bundle" ]; then
+        echo "  [ERR] system bundle missing/not executable: /usr/share/veltrix/$_bundle" >&2
+        _integrity_fail=1
+    fi
+done
+_broken_links="$(sudo find /usr/share/veltrix /usr/share/veltrix-kit -xtype l -print 2>/dev/null | head -20)"
+if [ -n "$_broken_links" ]; then
+    echo "  [ERR] broken symlink(s) under /usr/share/veltrix{,-kit}:" >&2
+    printf '%s\n' "$_broken_links" | sed 's/^/         /' >&2
+    _integrity_fail=1
+fi
+if [ "$_integrity_fail" -ne 0 ]; then
+    echo "  [ERR] install integrity check FAILED — not claiming success. The previous" >&2
+    echo "        install backup is in $VELTRIX_BACKUP_ROOT (see above); veltrix-doctor" >&2
+    echo "        --install names each problem and its fix." >&2
+    exit 1
+fi
+echo "  [OK] Login-path integrity: real hyprland.lua copy, shell/settings/greeter/lock bundles installed, no broken symlinks."
 
 # The pacman list fingerprint — --update compares it to decide whether
 # phase 1 (package sync) can be skipped.
@@ -2095,8 +2195,25 @@ mkdir -p "$CONFIG_DIR"
 # root, which silently breaks the whole session (rationale in bin/veltrix-setup).
 chown "$REAL_USER:" "${REAL_HOME}/.config" "$CONFIG_DIR"
 
-# Dev mode marker. An update never changes the install's mode: --update-apply
-# leaves the marker exactly as it found it.
+# Dev mode marker. An update never changes the install's mode — with one
+# exception: a STALE marker (tree deleted, the 2026-12-28 shape) is healed
+# on --update-apply instead of preserved. Repoint it at this install's tree
+# when that tree is usable; otherwise drop it so the session runs the
+# system bundle this install just shipped. Preserving a ghost marker is how
+# an upgrade "succeeds" into a shell-less desktop.
+if [ "$MODE" = "update-apply" ] && [ -f "$CONFIG_DIR/.dev" ]; then
+    _dev_tree="$(cat "$CONFIG_DIR/.dev" 2>/dev/null | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    if [ ! -f "$_dev_tree/ui/shell/app.ts" ]; then
+        if [ -f "$REGISTER_TREE/ui/shell/app.ts" ]; then
+            write_marker_file "$CONFIG_DIR/.dev" "$REGISTER_TREE" || true
+            chown "$REAL_USER:" "$CONFIG_DIR/.dev" 2>/dev/null || true
+            echo "  [Heal] stale .dev ('$_dev_tree' gone) repointed to $REGISTER_TREE"
+        else
+            rm -f "$CONFIG_DIR/.dev"
+            echo "  [Heal] stale .dev ('$_dev_tree' gone) removed — shell will use the system bundle"
+        fi
+    fi
+fi
 if [ "$MODE" = "dev" ]; then
     write_marker_file "$CONFIG_DIR/.dev" "$REGISTER_TREE" || { echo "  [ERR] could not write $CONFIG_DIR/.dev" >&2; exit 1; }
     chown "$REAL_USER:" "$CONFIG_DIR/.dev"
@@ -2190,6 +2307,13 @@ else
         echo "         Recorded in $APPS_CHOICE_FILE — retry them by hand (see the README, 'Removing the extra apps')."
     fi
     echo "  veltrix-ui will run from source at $REGISTER_TREE"
+    echo "  System fallback installed: /usr/share/veltrix/ui/shell/build/veltrix + real hyprland.lua copy"
+    if [ "$SOURCE_EPHEMERAL" = yes ]; then
+        echo "  [NOTE] That source tree is in Downloads/tmp/removable media. Deleting it"
+        echo "         will NOT break login any more (config + shell bundle are real system"
+        echo "         copies; the shell falls back automatically) — but dev mode and"
+        echo "         delta updates follow it, so keep it or re-run bootstrap after deleting."
+    fi
     echo "  Select 'Veltrix' at the login screen; update later with: veltrix-update"
     echo ""
     # Leaving dev mode is no longer "run this script the other way" — this script

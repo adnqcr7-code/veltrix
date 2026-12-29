@@ -66,6 +66,7 @@ mod tests {
                     dark,
                     reduce_transparency: reduce,
                     window_background: "opaque".into(),
+                    material: "glass".into(),
                     reduced_motion: false,
                     font: "Inter Variable 11".into(),
                     text_scale: 1.0,

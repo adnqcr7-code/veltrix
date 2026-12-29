@@ -24,6 +24,12 @@
 // language; Arabic is the exception because the verse IS the Arabic text.
 export default {
     // Native session energy notifications.
+    "focus.start": "ابدأ",
+    "focus.extend": "أضف 5 دقائق",
+    "notes.undo": "تراجع",
+    "notes.redo": "إعادة",
+    "notes.full": "الملاحظة ممتلئة",
+    "focus.replace": "استبدل المؤقت",
     "power1.alert.low": "البطارية منخفضة",
     "power1.alert.critical": "البطارية منخفضة بشدة",
     "power1.alert.remaining": "المتبقي: {percent}٪",
@@ -258,6 +264,8 @@ export default {
     "update.failed-download.action": "إعادة المحاولة",
 
     // Appearance
+    "settings.appearance.group.lock-editor": "تخصيص شاشة القفل",
+    "settings.appearance.group.lock-depth": "تأثير العمق",
     "settings.appearance.group.base-style": "النمط الأساسي",
     "settings.appearance.group.windows": "النوافذ",
     "settings.appearance.group.wallpaper": "الخلفية",
@@ -828,6 +836,10 @@ export default {
     "settings.network.ap.connecting": "جاري الاتصال…",
     "settings.network.ap.label.error": "خطأ",
     "settings.network.ap.scan": "مسح",
+    "settings.network.ap.scanning": "Scanning…",
+    "settings.network.ap.scan-failed": "Couldn't scan for networks",
+    "settings.network.wifi.toggle-failed": "Couldn't change Wi-Fi",
+    "settings.network.ap.disconnect-failed": "Couldn't disconnect",
     "settings.network.ap.empty": "لم يتم العثور على شبكات. انقر «مسح» للبحث.",
     "settings.network.ap.forget": "نسيان هذه الشبكة",
     "settings.network.ap.details": "تفاصيل الشبكة",
@@ -1012,6 +1024,7 @@ export default {
     // Workspace Overview
     "workspace.mode.floating": "عائم",
     "workspace.mode.tiling": "مبلط",
+    "overview.minimized": "مصغّرة",
     "overview.workspace": "سطح المكتب",
     "overview.empty": "فارغ",
     // Workspace Overview — window count by plural form. The call site selects

@@ -6,9 +6,10 @@ import { VeltrixButton, VeltrixClamp, VeltrixWindow, type VeltrixWindowResult, a
 import status from "../../core/Status"
 import shellActions from "../../core/ShellActions"
 import { t } from "../../core/i18n"
-import { SHELL_ROOT, readShellVersion } from "../../core/Paths"
+import { readShellVersion, SHELL_ROOT } from "../../core/Paths"
 import { safeDisconnect } from "../../core/signals"
 import * as sys from "../../core/SystemInfo"
+import GLib from "gi://GLib"
 
 // ── Row builders ───────────────────────────────────────────────────────────────
 
@@ -58,7 +59,7 @@ const KEY_GUTTER = 8
  * one picks, which is exactly why wrapping is the mechanism and the width is only
  * the comfort.
  */
-const CARD_WIDTH = 460
+const CARD_WIDTH = 520
 
 /**
  * A value: wraps, never ellipsises, and FILLS its column — `halign: START` would
@@ -77,14 +78,14 @@ const valueLabel = (text: string): Gtk.Label => new Gtk.Label({
 const keyLabel = (keyCol: Gtk.SizeGroup, label: string): Gtk.Label => {
     const key = new Gtk.Label({
         label, css_classes: ["about-spec-key"],
-        halign: Gtk.Align.START, valign: Gtk.Align.START, xalign: 0,
+        halign: Gtk.Align.FILL, valign: Gtk.Align.START, xalign: 1,
     })
     keyCol.add_widget(key)
     return key
 }
 
 function specRow(keyCol: Gtk.SizeGroup, label: string, value: string): Gtk.Box {
-    const box = new Gtk.Box({ spacing: KEY_GUTTER, margin_top: 4, margin_bottom: 4 })
+    const box = new Gtk.Box({ spacing: KEY_GUTTER, css_classes: ["about-spec-row"] })
     box.append(keyLabel(keyCol, label))
     box.append(valueLabel(value))
     return box
@@ -95,7 +96,7 @@ function asyncSpecRow(keyCol: Gtk.SizeGroup, label: string, src: Promise<string>
     // `core/SystemInfo` never rejects and answers "" for unknown, so the only
     // fallback left is the one both surfaces share.
     src.then(v => { val.label = v || t("settings.about.unavailable") })
-    const box = new Gtk.Box({ spacing: KEY_GUTTER, margin_top: 4, margin_bottom: 4 })
+    const box = new Gtk.Box({ spacing: KEY_GUTTER, css_classes: ["about-spec-row"] })
     box.append(keyLabel(keyCol, label))
     box.append(val)
     return box
@@ -103,6 +104,48 @@ function asyncSpecRow(keyCol: Gtk.SizeGroup, label: string, src: Promise<string>
 
 /** A sync value, with the same "" → placeholder contract as the async rows. */
 const shown = (v: string): string => v || t("settings.about.unavailable")
+
+/** Startup disk, real: filesystem size of / (macOS "Macintosh HD" row). */
+function startupDisk(): string {
+    try {
+        const info = Gio.File.new_for_path("/").query_filesystem_info("filesystem::size,filesystem::free", null)
+        const size = Number(info.get_attribute_uint64("filesystem::size"))
+        const free = Number(info.get_attribute_uint64("filesystem::free"))
+        const gb = (n: number) => n >= 1e12 ? `${(n / 1e12).toFixed(2)} TB` : `${Math.round(n / 1e9)} GB`
+        return size ? `${gb(size)} (${gb(free)} available)` : ""
+    } catch { return "" }
+}
+
+/** Serial, honest: DMI if the firmware exposes a real one, else say so.
+ *  Never invent an Apple-style serial. */
+function serialNumber(): string {
+    try {
+        const [ok, bytes] = GLib.file_get_contents("/sys/devices/virtual/dmi/id/product_serial")
+        const v = ok ? new TextDecoder().decode(bytes).trim() : ""
+        if (v && !/^(none|unknown|not specified|to be filled|default string|0+)$/i.test(v)) return v
+    } catch { /* permission-denied on most distros — that is the answer */ }
+    return "Not available on this hardware"
+}
+
+/** Hero logo moment: the full Veltrix lockup (own navy/blue, never
+ *  recoloured) presented on a light plate — the plate is what makes the
+ *  navy wordmark legible on a dark window, in both modes. */
+function logoHero(): Gtk.Box {
+    const plate = new Gtk.Box({
+        halign: Gtk.Align.CENTER,
+        css_classes: ["about-logo-plate"],
+    })
+    const pic = new Gtk.Picture({
+        width_request: 252,
+        height_request: 65,
+        halign: Gtk.Align.CENTER,
+        valign: Gtk.Align.CENTER,
+        css_classes: ["about-logo"],
+    })
+    pic.set_file(Gio.File.new_for_path(`${SHELL_ROOT}/assets/veltrix/assets/veltrix-logo.svg`))
+    plate.append(pic)
+    return plate
+}
 
 // ── Singleton guard ─────────────────────────────────────────────────────────────
 let _instance: Gtk.Window | null = null
@@ -125,22 +168,13 @@ export default function AboutWindow(): Gtk.Window | null {
     const keyCol = new Gtk.SizeGroup({ mode: Gtk.SizeGroupMode.HORIZONTAL })
 
     // ── Header ────────────────────────────────────────────────────────────────
-    // The Veltrix mark, not a `distributor-logo-<id>` theme icon: that depends on
-    // whatever icon pack is installed and renders broken on a clean machine (e.g.
-    // the VM has no Arch distributor logo). Our own mark always resolves. It is
-    // the two-tone V (navy + blue, fixed colours since the 2026-11-14 logo
-    // change — no longer recoloured via .about-logo). 72px is a big surface;
-    // the traced mark is the design itself at any size.
-    const markPath = `${SHELL_ROOT}/assets/veltrix/assets/veltrix-symbolic.svg`
     const headerBox = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 4, halign: Gtk.Align.CENTER, margin_bottom: 16 })
-    headerBox.append(new Gtk.Image({ gicon: Gio.FileIcon.new(Gio.File.new_for_path(markPath)), pixel_size: 72, css_classes: ["about-logo"], halign: Gtk.Align.CENTER }))
-    // The name under the mark is the DESKTOP's, and nothing else goes here. The
-    // operating system used to be printed underneath it, and that stacking made a
-    // claim the layout had no business making: on somebody's Arch it read
-    // "Veltrix / Arch Linux", as if the two were one thing, and on the product it
-    // said the word twice. It is a labelled row now, in the block where the other
-    // versions live — a fact among facts, not part of the brand.
-    headerBox.append(new Gtk.Label({ label: "VELTRIX", css_classes: ["about-shell-name"], halign: Gtk.Align.CENTER }))
+    // macOS "About This Mac" shape: product art, the machine's name big,
+    // the OS version under it. Art is own-drawn; name/version are real.
+    headerBox.append(logoHero())
+    headerBox.append(new Gtk.Label({ label: shown(sys.deviceName()), css_classes: ["about-device-name"], halign: Gtk.Align.CENTER }))
+    headerBox.append(new Gtk.Label({ label: `Veltrix ${readShellVersion()}`, css_classes: ["about-os-version"], halign: Gtk.Align.CENTER }))
+    headerBox.append(new Gtk.Label({ label: shown(sys.osName()), css_classes: ["about-os-name"], halign: Gtk.Align.CENTER }))
 
     // ── What this computer is ─────────────────────────────────────────────────
     // This window is the SHORT one, deliberately: the machine, the system it
@@ -155,31 +189,13 @@ export default function AboutWindow(): Gtk.Window | null {
     //
     // Device (hostname) first, like GNOME/Windows About: it disambiguates the
     // machine's name from "Veltrix" in the header, which is the desktop, not the box.
-    const specsBox = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 0, margin_top: 8, margin_bottom: 8, margin_start: 16, margin_end: 16 })
-    specsBox.append(specRow(keyCol, t("settings.about.device"), shown(sys.deviceName())))
-    specsBox.append(specRow(keyCol, t("settings.about.cpu"), shown(sys.cpuModel())))
-    specsBox.append(specRow(keyCol, t("settings.about.ram"), shown(sys.totalRam())))
+    const specsBox = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 0, margin_top: 14, margin_bottom: 4, css_classes: ["about-specs-card"] })
+    specsBox.append(specRow(keyCol, "Chip", shown(sys.cpuModel())))
+    specsBox.append(specRow(keyCol, "Memory", shown(sys.totalRam())))
     specsBox.append(asyncSpecRow(keyCol, t("settings.about.graphics"), sys.graphics()))
+    specsBox.append(specRow(keyCol, "Startup disk", shown(startupDisk())))
+    specsBox.append(specRow(keyCol, "Serial number", serialNumber()))
 
-    // ── The two versions ──────────────────────────────────────────────────────
-    // Adjacent and each saying which thing it counts — that adjacency is the
-    // whole reason this window exists in PRODUCT.md.
-    //
-    // OS: whatever /etc/os-release calls this machine. "Veltrix 0.1.0" on the
-    // product (the `veltrix-release` package owns that file), "Arch Linux" on
-    // somebody's own Arch running install.sh — both true, and the second is a
-    // supported outcome, not a fallback.
-    //
-    // VELTRIX: this tree's VERSION in a dev checkout, /usr/share/veltrix's
-    // copy when installed. It is a proper noun, so no translation key, and it is
-    // the one place in this window where that name is the right one.
-    //
-    // Neither number derives from the other, which is why both rows are labelled:
-    // "0.1.0" and "0.8.1" under one brand read as a contradiction unless each says
-    // what it is counting.
-    const verBox = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 0, margin_top: 8, margin_bottom: 8, margin_start: 16, margin_end: 16 })
-    verBox.append(specRow(keyCol, t("settings.about.os"), shown(sys.osName())))
-    verBox.append(specRow(keyCol, "VELTRIX", readShellVersion()))
 
     // ── The way through to the detail ─────────────────────────────────────────
     // Without this the summary is a dead end and the rows it dropped are simply
@@ -197,7 +213,7 @@ export default function AboutWindow(): Gtk.Window | null {
     // 12 from the window's top and sides, as in every window built on the kit (its header,
     // `.veltrix-window-header`, #921): outside the card, whose content keeps its 24.
     // The normal close buttons are prepended to this row once the window exists (below):
-    // close-only, on the side the user's button-layout says, beside the slot they stand
+    // full traffic lights, on the side the user's button-layout says, beside the slot
     // in for where the compositor draws none. The row sizes to the buttons now (12 px,
     // where the old close button set it), so the card below sits a little higher than the
     // 48 from the top the old row gave it.
@@ -214,8 +230,6 @@ export default function AboutWindow(): Gtk.Window | null {
     const card = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, margin_top: 0, margin_bottom: 24, margin_start: 24, margin_end: 24, width_request: CARD_WIDTH })
     card.append(headerBox)
     card.append(specsBox)
-    card.append(new Gtk.Separator({ css_classes: ["about-sep"], margin_top: 8, margin_bottom: 8 }))
-    card.append(verBox)
     card.append(moreBtn)
     const body = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL })
     body.append(controlsRow)
@@ -269,7 +283,10 @@ export default function AboutWindow(): Gtk.Window | null {
         // min = max = CARD_WIDTH: the clamp is the ceiling the card's own
         // `width_request` cannot be (see the note on the constant).
         content: VeltrixClamp(body, CARD_WIDTH + 48, false, CARD_WIDTH + 48),
-        resizable: false,
+        // Resizable so the green light is real (2026-12-28: full traffic
+        // lights on every system app — maximize fills the working area,
+        // the card stays clamped and centred).
+        resizable: true,
         closeOnEscape: true,
         // DESTROY, not hide: a hidden window keeps the application alive.
         closeMode: "destroy",
@@ -283,25 +300,24 @@ export default function AboutWindow(): Gtk.Window | null {
     })
     const win = shell.window
     _instance = win
-    // The normal close button, close-only: nothing to minimize or maximize in an About
-    // window. One at each end of the controls row, and only the one on the user's side
-    // shows — the fallback where the compositor draws none, hidden where it draws its
-    // own. The close button runs the window's one close path (`win.close()`), the same
-    // place Escape and the compositor's close request end.
-    const closeBtnStart = normalWindowControls(win, ["close"])
+    // Full traffic lights (2026-12-28): close / minimize / maximize, all
+    // working — minimize hides (AboutWindow() presents the instance
+    // again), maximize fills the working area. One row at each end of
+    // the controls row, only the user's side shows — the fallback where
+    // the compositor draws none, hidden where it draws its own.
+    const closeBtnStart = normalWindowControls(win, ["close", "minimize", "maximize"])
     controlsStart.prepend(closeBtnStart)
     closeBtnStart.visible = readControlsSide() === "left"
-    const closeBtnEnd = normalWindowControls(win, ["close"])
+    const closeBtnEnd = normalWindowControls(win, ["close", "minimize", "maximize"])
     controlsEnd.prepend(closeBtnEnd)
     closeBtnEnd.visible = readControlsSide() === "right"
-    // Close alone: nothing to minimize or maximize in an About window.
     attachWindowControls(win, [
         { widget: leftSlot, when: side => side === "left" },
         { widget: rightSlot, when: side => side === "right" },
     ], [
         { widget: closeBtnStart, when: () => readControlsSide() === "left" },
         { widget: closeBtnEnd, when: () => readControlsSide() === "right" },
-    ], ["close"])
+    ], ["close", "minimize", "maximize"])
 
     // Closed from elsewhere (the Settings row, an IPC action) — same path.
     sigId = status.connect("notify::about-open", () => {

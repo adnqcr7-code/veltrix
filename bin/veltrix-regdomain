@@ -1,0 +1,284 @@
+#!/bin/bash
+# ─────────────────────────────────────────────────────────────────────────────
+# veltrix-regdomain — the Wi-Fi regulatory domain, persistently.
+#
+# Why this exists (field report 2026-12-21, again 2026-12-28): cfg80211 boots
+# on the WORLD domain ("00") until something names a country. The world domain
+# forbids whole channel ranges, so a home AP on a DFS 5 GHz channel (e.g. 157)
+# or 2.4 GHz ch 12/13 never appears in a scan while neighbours on allowed
+# channels do — "Wi-Fi disappeared after reboot/update", and `iw reg set CA`
+# by hand made it reappear until the next boot. The fix is one persistent
+# line the kernel reads at module load:
+#
+#   /etc/modprobe.d/veltrix-regdomain.conf
+#     options cfg80211 ieee80211_regdom=<CC>
+#
+# plus the same country applied live (`iw reg set`) so nobody reboots to get
+# their network back, and mirrored into iwd's main.conf when iwd is present
+# (iwd keeps its own country and would otherwise re-impose world rules).
+# NetworkManager has no country key — it follows the kernel domain — so NM
+# only gets a rescan nudge. wireless-regdb (a package dependency) is the
+# database cfg80211 validates the code against.
+#
+# This helper is the ONE implementation; every path goes through it:
+#   • the installer — plan.ts writes the chosen country in the chroot, and
+#     first-boot `veltrix-setup` runs `ensure` (below) as the backstop;
+#   • `veltrix-setup` / `veltrix-update` — `ensure` on every run, so an
+#     install that predates this, or an update that lost the file, heals
+#     itself instead of waiting for a reboot to hide the network again;
+#   • Settings → Network → Wi-Fi region — `pkexec veltrix-regdomain set <CC>`;
+#   • `veltrix-doctor` — `check`, configured vs live, with the fix command.
+#
+# Detection order in `ensure` when nothing is configured yet:
+#   1. timezone (/etc/localtime → zone1970.tab, first country listed);
+#   2. locale territory (/etc/locale.conf LANG, then $LANG: en_CA → CA);
+#   3. NOTHING. The sane default is the world domain plus a note telling the
+#      person to pick their country in Settings — never a guessed country
+#      (writing US for everyone would be wrong, and for some channels
+#      unlawful, everywhere else).
+# An existing configured country is the user's/installer's choice: `ensure`
+# re-asserts it live and in iwd, and never changes it. A hand-written
+# /etc/modprobe.d/regdom.conf (the manual fix support used to hand out) is
+# honoured the same way and left untouched.
+#
+# Usage:
+#   veltrix-regdomain detect [TZ] [LOCALE]  print "<CC> <source>" or nothing
+#   veltrix-regdomain configured            print configured <CC> or nothing
+#   veltrix-regdomain current               print live kernel <CC>/00 or nothing
+#   veltrix-regdomain check                 configured vs live; warn + fix cmd
+#   veltrix-regdomain set <CC>              (root) persist + apply immediately
+#   veltrix-regdomain ensure                (root) heal/derive, idempotent
+#   veltrix-regdomain remove                (root) rollback: drop our config
+#
+# Rollback / uninstall: `sudo veltrix-regdomain remove`, or by hand delete
+# /etc/modprobe.d/veltrix-regdomain.conf (and the Country= line in
+# /etc/iwd/main.conf if present) and reboot — the radio returns to the world
+# domain. Nothing else on the system is touched, so removal cannot break boot.
+#
+# Test hooks (scripts/dev/regdomain-probe.sh): VELTRIX_REGDOMAIN_ROOT prefixes
+# every /etc path (and waives the root check — it writes only under the
+# prefix, which must not be "/" or "/etc"), VELTRIX_ZONE1970 / VELTRIX_ISO3166
+# point at fixture tables, VELTRIX_IW / VELTRIX_NMCLI at stub binaries,
+# VELTRIX_LOCALTIME at a fixture symlink target name. pkexec does not pass
+# the caller's environment, so none of these reach a real privileged run.
+# ─────────────────────────────────────────────────────────────────────────────
+set -uo pipefail
+
+ROOT="${VELTRIX_REGDOMAIN_ROOT:-}"
+ZONE1970="${VELTRIX_ZONE1970:-/usr/share/zoneinfo/zone1970.tab}"
+ISO3166="${VELTRIX_ISO3166:-/usr/share/zoneinfo/iso3166.tab}"
+IW="${VELTRIX_IW:-iw}"
+NMCLI="${VELTRIX_NMCLI:-nmcli}"
+MODPROBE_CONF="$ROOT/etc/modprobe.d/veltrix-regdomain.conf"
+LEGACY_CONF="$ROOT/etc/modprobe.d/regdom.conf"
+IWD_CONF="$ROOT/etc/iwd/main.conf"
+LOCALE_CONF="$ROOT/etc/locale.conf"
+
+valid_code() { printf '%s' "$1" | grep -Eq '^[A-Z]{2}$'; }
+
+# A code tzdata does not know is a typo, not a country. Only enforced when the
+# table is readable — a system without tzdata still gets the shape check.
+known_code() {
+    valid_code "$1" || return 1
+    [ -r "$ISO3166" ] || return 0
+    awk -F'\t' -v cc="$1" '$1 == cc { found=1 } END { exit !found }' "$ISO3166"
+}
+
+need_root() {
+    # Fixture mode writes only under the prefix; see the header.
+    if [ -n "$ROOT" ]; then
+        case "$ROOT" in
+            /|/etc|/etc/*) echo "veltrix-regdomain: refusing fixture root '$ROOT'" >&2; exit 2 ;;
+        esac
+        return 0
+    fi
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "veltrix-regdomain: '$1' changes the system and must run as root (pkexec veltrix-regdomain $1 …)" >&2
+        exit 1
+    fi
+}
+
+system_timezone() {
+    if [ -n "${VELTRIX_LOCALTIME:-}" ]; then printf '%s' "$VELTRIX_LOCALTIME"; return; fi
+    readlink -f "$ROOT/etc/localtime" 2>/dev/null | sed 's|.*/zoneinfo/||'
+}
+
+country_for_timezone() {
+    [ -n "$1" ] && [ -r "$ZONE1970" ] || return 0
+    awk -v tz="$1" '$3 == tz { split($1, c, ","); print c[1]; exit }' "$ZONE1970"
+}
+
+country_for_locale() {
+    # en_CA.UTF-8 / de_DE@euro / pt_BR → CA / DE / BR. C, POSIX, en (no
+    # territory) say nothing about where the machine is.
+    local territory
+    territory="$(printf '%s' "$1" | sed -n 's/^[a-z][a-z]*_\([A-Z][A-Z]\).*/\1/p')"
+    if valid_code "$territory" && known_code "$territory"; then printf '%s' "$territory"; fi
+}
+
+system_locale() {
+    local lang=""
+    [ -r "$LOCALE_CONF" ] && lang="$(sed -n 's/^LANG=//p' "$LOCALE_CONF" | tr -d '"' | head -1)"
+    [ -n "$lang" ] || lang="${LANG:-}"
+    printf '%s' "$lang"
+}
+
+# detect [TZ] [LOCALE] → "<CC> timezone:<tz>" | "<CC> locale:<locale>" | ""
+cmd_detect() {
+    local tz="${1:-$(system_timezone)}" locale="${2:-$(system_locale)}" cc
+    cc="$(country_for_timezone "$tz")"
+    if valid_code "$cc" && known_code "$cc"; then printf '%s timezone:%s\n' "$cc" "$tz"; return 0; fi
+    cc="$(country_for_locale "$locale")"
+    if [ -n "$cc" ]; then printf '%s locale:%s\n' "$cc" "$locale"; return 0; fi
+    return 1
+}
+
+# The country a modprobe drop-in names, ours first, then the legacy manual one.
+configured_from() {
+    [ -r "$1" ] || return 0
+    sed -n 's/.*ieee80211_regdom=\([A-Za-z][A-Za-z]\).*/\1/p' "$1" | head -1 | tr 'a-z' 'A-Z'
+}
+
+cmd_configured() {
+    local cc
+    cc="$(configured_from "$MODPROBE_CONF")"
+    valid_code "$cc" && { printf '%s\n' "$cc"; return 0; }
+    cc="$(configured_from "$LEGACY_CONF")"
+    valid_code "$cc" && { printf '%s\n' "$cc"; return 0; }
+    return 1
+}
+
+# Live kernel domain: first "country XX:" line of `iw reg get` (XX may be 00).
+cmd_current() {
+    command -v "$IW" >/dev/null 2>&1 || return 1
+    "$IW" reg get 2>/dev/null | sed -n 's/^country \([A-Z0-9][A-Z0-9]\):.*/\1/p' | head -1 | grep -E '^[A-Z0-9]{2}$'
+}
+
+apply_live() {
+    # Best effort by design: some drivers lock the domain to their EEPROM and
+    # refuse; the persistent file still wins at next module load, and doctor
+    # reports the mismatch instead of this failing the whole set.
+    if command -v "$IW" >/dev/null 2>&1; then
+        if ! "$IW" reg set "$1" 2>/dev/null; then
+            echo "veltrix-regdomain: warning: 'iw reg set $1' was refused (driver may lock the domain); $1 applies at next boot" >&2
+        fi
+    fi
+    # NM follows the kernel domain; a rescan is what makes a newly-allowed
+    # channel's network appear without waiting for NM's own scan timer.
+    if command -v "$NMCLI" >/dev/null 2>&1; then
+        "$NMCLI" device wifi rescan >/dev/null 2>&1 || true
+    fi
+}
+
+write_modprobe() {
+    local cc="$1" tmp
+    mkdir -p "$(dirname "$MODPROBE_CONF")" || return 1
+    tmp="$(mktemp "$(dirname "$MODPROBE_CONF")/.veltrix-regdomain.XXXXXX")" || return 1
+    {
+        printf '# Wi-Fi regulatory domain, written by veltrix-regdomain (Settings → Network\n'
+        printf '# → Wi-Fi region). Without it cfg80211 stays on the world domain and some\n'
+        printf '# networks — DFS 5 GHz channels especially — never appear in a scan.\n'
+        printf '# Undo: delete this file (or `sudo veltrix-regdomain remove`) and reboot.\n'
+        printf 'options cfg80211 ieee80211_regdom=%s\n' "$cc"
+    } > "$tmp" && chmod 644 "$tmp" && mv "$tmp" "$MODPROBE_CONF"
+}
+
+# iwd keeps its own country; mirror ours when iwd is actually in play (its
+# config dir exists). Preserves every other line; inserts under [General],
+# creating the section/file only inside an existing /etc/iwd.
+sync_iwd() {
+    local cc="$1" dir
+    dir="$(dirname "$IWD_CONF")"
+    [ -d "$dir" ] || return 0
+    if [ -f "$IWD_CONF" ] && grep -Eq '^[[:space:]]*Country[[:space:]]*=' "$IWD_CONF"; then
+        sed -i "s|^[[:space:]]*Country[[:space:]]*=.*|Country=$cc|" "$IWD_CONF"
+    elif [ -f "$IWD_CONF" ] && grep -Eq '^\[General\]' "$IWD_CONF"; then
+        sed -i "/^\[General\]/a Country=$cc" "$IWD_CONF"
+    elif [ -f "$IWD_CONF" ]; then
+        printf '\n[General]\nCountry=%s\n' "$cc" >> "$IWD_CONF"
+    else
+        printf '[General]\nCountry=%s\n' "$cc" > "$IWD_CONF"
+    fi
+}
+
+cmd_set() {
+    need_root set
+    local cc
+    cc="$(printf '%s' "${1:-}" | tr 'a-z' 'A-Z')"
+    if ! known_code "$cc"; then
+        echo "veltrix-regdomain: '$1' is not a country code (two letters, e.g. CA, DE, US)" >&2
+        exit 2
+    fi
+    write_modprobe "$cc" || { echo "veltrix-regdomain: could not write $MODPROBE_CONF" >&2; exit 1; }
+    sync_iwd "$cc"
+    apply_live "$cc"
+    echo "veltrix-regdomain: Wi-Fi region set to $cc (persistent in $MODPROBE_CONF, applied now)"
+}
+
+cmd_ensure() {
+    need_root ensure
+    local cc detected source
+    if cc="$(cmd_configured)"; then
+        # Already chosen (installer, Settings, or the legacy manual file):
+        # re-assert live + iwd so an update/reboot cannot strand it, and
+        # never second-guess the choice. If only the legacy file exists,
+        # adopt it into ours so there is one file Settings/doctor manage —
+        # the legacy file itself is left in place, same value, harmless.
+        if [ ! -f "$MODPROBE_CONF" ]; then write_modprobe "$cc" || true; fi
+        sync_iwd "$cc"
+        apply_live "$cc"
+        echo "veltrix-regdomain: Wi-Fi region $cc already configured; re-applied"
+        return 0
+    fi
+    if detected="$(cmd_detect)"; then
+        cc="${detected%% *}"; source="${detected#* }"
+        write_modprobe "$cc" || { echo "veltrix-regdomain: could not write $MODPROBE_CONF" >&2; exit 1; }
+        sync_iwd "$cc"
+        apply_live "$cc"
+        echo "veltrix-regdomain: Wi-Fi region set to $cc (detected from $source; change it in Settings → Network → Wi-Fi region)"
+        return 0
+    fi
+    # Unknown: world domain is the sane default. Say so, write nothing.
+    echo "veltrix-regdomain: could not detect a country from timezone/locale; Wi-Fi stays on the world domain, which hides some networks — pick your country in Settings → Network → Wi-Fi region"
+    return 0
+}
+
+cmd_check() {
+    local configured="" current=""
+    configured="$(cmd_configured || true)"
+    current="$(cmd_current || true)"
+    echo "regdomain configured: ${configured:-none (world domain at boot)}"
+    echo "regdomain current: ${current:-unknown (iw missing or no wireless)}"
+    if [ -n "$configured" ] && [ -n "$current" ] && [ "$configured" != "$current" ]; then
+        echo "regdomain: MISMATCH — configured $configured but the kernel is on $current; some networks may be hidden"
+        echo "regdomain fix: sudo veltrix-regdomain set $configured   (or reboot; $MODPROBE_CONF applies at boot)"
+        return 1
+    fi
+    if [ -z "$configured" ]; then
+        echo "regdomain: WARNING — no country configured; the world domain hides some networks (DFS 5 GHz channels especially)"
+        echo "regdomain fix: pick your country in Settings → Network → Wi-Fi region, or: sudo veltrix-regdomain ensure"
+        return 1
+    fi
+    echo "regdomain: ok ($configured)"
+    return 0
+}
+
+cmd_remove() {
+    need_root remove
+    rm -f "$MODPROBE_CONF"
+    if [ -f "$IWD_CONF" ]; then
+        sed -i '/^[[:space:]]*Country[[:space:]]*=/d' "$IWD_CONF"
+    fi
+    echo "veltrix-regdomain: removed $MODPROBE_CONF; Wi-Fi returns to the world domain at next boot (a hand-written $LEGACY_CONF, if any, was left alone)"
+}
+
+case "${1:-}" in
+    detect)     shift; cmd_detect "$@" ;;
+    configured) cmd_configured ;;
+    current)    cmd_current ;;
+    check)      cmd_check ;;
+    set)        [ $# -eq 2 ] || { echo "Usage: veltrix-regdomain set <CC>" >&2; exit 2; }; cmd_set "$2" ;;
+    ensure)     cmd_ensure ;;
+    remove)     cmd_remove ;;
+    *) echo "Usage: veltrix-regdomain detect|configured|current|check|set <CC>|ensure|remove" >&2; exit 2 ;;
+esac

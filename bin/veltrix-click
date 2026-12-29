@@ -707,9 +707,18 @@ function act(mode, app, spec, islandBounds) {
     // we hold (~0.45-1.2 s, distance-scaled — inside visual()'s `timeout 2`); it
     // only ripples AFTER the real injection is re-verified — the visual never lies.
     const cursorBase = cursorPos()
+    // Action label for the blue AI cursor pill ("Clicking Search"): the node
+    // name when aimed by name, else the verb alone. Sanitised to plain words
+    // because visual() interpolates into a command line.
+    const verb = { click: "Clicking", rightclick: "Right-clicking", move: "Moving to",
+        scroll: "Scrolling", drag: "Dragging" }[spec.action] || "Acting"
+    const nodeLabel = spec.target === "app" ? String(ARGV[2] ?? "") : ""
+    const label = `${verb} ${nodeLabel}`.replace(/[^\p{L}\p{N} ._-]/gu, " ")
+        .replace(/\s+/g, " ").trim().slice(0, 42)
     visual(`${spec.action} ${gx} ${gy}`
         + (isDrag ? ` ${gx2} ${gy2}` : "")
-        + (cursorBase ? ` from ${cursorBase.x} ${cursorBase.y}` : ""))
+        + (cursorBase ? ` from ${cursorBase.x} ${cursorBase.y}` : "")
+        + (label ? ` label ${label}` : ""))
     // Re-check the gate: the kill switch (bar indicator / Super+Shift+Esc /
     // disableComputerControl) can fire DURING the travel animation — this is what
     // lets it stop an injection inside that window.

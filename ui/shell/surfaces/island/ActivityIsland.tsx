@@ -15,6 +15,12 @@ import AgentIsland, { AGENT_GLASS } from "./AgentIsland"
 import { buildActivities, DOTS_ID } from "./IslandActivities"
 import { trackFusionGroup, pulseFusion } from "../../../lib/veltrix-kit/platform/material"
 import { barConfig } from "../bar/barState"
+import { ISLAND_MOTION, gtkMs, setReducedMotionProvider } from "../../core/motion"
+import { reduceMotion, onReduceMotionChange } from "../../core/ReduceMotion"
+
+// The shared Apple motion system (core/motion.ts) reads reduced motion
+// through an injected provider so it can stay pure/node-testable.
+setReducedMotionProvider(reduceMotion)
 
 // The Activity Island — the bar-center capsule as a MULTI-PURPOSE morphing
 // surface. The capsule is the island's COMPACT state; each thing it can host
@@ -161,18 +167,30 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
     // interpolate_size + non-homogeneous: the capsule's pill WIDTH animates
     // along with the crossfade when the compact mutates — one shape reshaping,
     // not a jump-cut (same principle as the big morph, GTK-native here).
-    const COMPACT_SWAP_MS = 350
+    // One token for every compact-swap animation (core/motion.ts ISLAND_MOTION):
+    // the capsule stack, the chip stacks/revealers and the fusion pulse all
+    // trade places on the same clock, and reduced motion collapses the whole
+    // swap to an instant cut (travel removed, the mutation still happens).
+    // GTK owns the interpolation curve for Stack/Revealer and it is not
+    // settable — duration is the only lever here; see motion.ts header.
+    const COMPACT_SWAP_MS = ISLAND_MOTION.compactSwapMs
+    const swapAnimated: Array<{ transition_duration: number }> = []
+    const applySwapDuration = () => {
+        const ms = gtkMs(COMPACT_SWAP_MS)
+        for (const w of swapAnimated) w.transition_duration = ms
+    }
     // The island's fusion group (#705 step 2): its pieces are one silhouette on Hyalo — see
     // where the containers join it, below. A swap PULSES it: the pieces sit apart at rest and
     // join by a bridge while what they show trades places (`pulseFusion`).
     const fusion = {}
     const compactStack = new Gtk.Stack({
         transition_type: Gtk.StackTransitionType.CROSSFADE,
-        transition_duration: COMPACT_SWAP_MS,
+        transition_duration: gtkMs(COMPACT_SWAP_MS),
         hhomogeneous: false,
         vhomogeneous: false,
         interpolate_size: true,
     })
+    swapAnimated.push(compactStack)
     // buildActivities returns the dots first, so the stack's initial visible
     // child is the dots page — the capsule's resting form, before the first
     // arbitration has run.
@@ -240,7 +258,7 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
     const openAfterSwap = (a: IslandActivity, explicit = false) => {
         if (!a.expandMode) return
         if (autoExpandTimer !== null) GLib.source_remove(autoExpandTimer)
-        autoExpandTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, COMPACT_SWAP_MS + 80, () => {
+        autoExpandTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, gtkMs(COMPACT_SWAP_MS) + 80, () => {
             autoExpandTimer = null
             // Still the front and still live: the beat is long enough for the
             // world to have moved on (the turn ended, the battery recovered).
@@ -287,7 +305,7 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
         const prev = front
         front = next
         compactStack.visible_child_name = front.id
-        pulseFusion(fusion, capsule, COMPACT_SWAP_MS)
+        pulseFusion(fusion, capsule, gtkMs(COMPACT_SWAP_MS))
         // The thing the open surface was showing is GONE (player left the bus,
         // battery recovered) — close it; a mere front takeover by a higher
         // priority leaves a still-live activity's surface open.
@@ -332,7 +350,7 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
     for (let i = 0; i < INDICATOR_MAX; i++) {
         const stack = new Gtk.Stack({
             transition_type: Gtk.StackTransitionType.CROSSFADE,
-            transition_duration: COMPACT_SWAP_MS,
+            transition_duration: gtkMs(COMPACT_SWAP_MS),
             halign: Gtk.Align.CENTER,
             valign: Gtk.Align.CENTER,
         })
@@ -343,6 +361,7 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
             stack.add_named(glyph, a.id)
         }
 
+        swapAnimated.push(stack)
         let slotRef: IndicatorSlot
         const chip = SquircleContainer({
             child: stack,
@@ -362,10 +381,11 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
 
         const revealer = new Gtk.Revealer({
             transition_type: Gtk.RevealerTransitionType.SLIDE_RIGHT,
-            transition_duration: COMPACT_SWAP_MS,
+            transition_duration: gtkMs(COMPACT_SWAP_MS),
             reveal_child: false,
         })
         revealer.set_child(chip)
+        swapAnimated.push(revealer)
 
         revealer.connect("notify::child-revealed", () => {
             for (const cb of chipSettledSubs) cb()
@@ -382,7 +402,7 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
         // A chip born, gone or showing something else is the group changing: it buds off the
         // capsule, or melts back into it, rather than appearing beside it.
         if (slots.some((slot, i) => (shown[i] ?? null) !== slot.currentActivity))
-            pulseFusion(fusion, capsule, COMPACT_SWAP_MS)
+            pulseFusion(fusion, capsule, gtkMs(COMPACT_SWAP_MS))
 
         for (let i = 0; i < INDICATOR_MAX; i++) {
             const slot = slots[i]
@@ -404,7 +424,9 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
     // Closing a mode can end a liveness clause (media holds its compact while
     // its panel is open; a pause grace may have expired underneath).
     subs.connect(status, "notify::island-mode", () => { if (status.island_mode === "") arbitrate() })
+    const offReduceMotion = onReduceMotionChange(applySwapDuration)
     capsule.connect("destroy", () => {
+        offReduceMotion()
         if (autoExpandTimer !== null) { GLib.source_remove(autoExpandTimer); autoExpandTimer = null }
     })
     arbitrate()
@@ -605,7 +627,7 @@ export function ActivityIsland(gdkmonitor: Gdk.Monitor) {
         /** Seed the open mode's keyboard nav (call on open, after sync). */
         onOpened: () => { (active()?.mode.widget as any)?.onOpen?.() },
         /** Route a key to the open mode. */
-        handleKey: (keyval: number): boolean => ((active()?.mode.widget as any)?.handleKey?.(keyval)) ?? false,
+        handleKey: (keyval: number, state = 0): boolean => ((active()?.mode.widget as any)?.handleKey?.(keyval, state)) ?? false,
         /** The monitor changed shape: any mode that SOLVED a size from it has to
          *  solve again. Duck-typed like `onOpen`/`handleKey` above, so a mode
          *  that derives nothing from the monitor implements nothing — today only

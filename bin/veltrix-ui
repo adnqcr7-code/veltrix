@@ -7,7 +7,10 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/veltrix"
-SYS_BUNDLE="/usr/share/veltrix/ui/shell/build/veltrix"
+# Test seam (probes point this at a fixture root); shipped installs leave it
+# unset. Same pattern as VELTRIX_HYPRLAND_CONFIG in bin/veltrix.
+SYS_SHARE="${VELTRIX_SYS_SHARE:-/usr/share/veltrix}"
+SYS_BUNDLE="$SYS_SHARE/ui/shell/build/veltrix"
 # Per-user log path: a fixed /tmp file collides on multi-user systems (the
 # second user can't append to the first user's file, and a failed redirect
 # makes bash skip the exec entirely — the UI would silently never launch).
@@ -43,11 +46,21 @@ export XDG_DATA_DIRS
 # ── Dev mode ─────────────────────────────────────────────────────────────────
 # If ~/.config/veltrix/.dev exists and contains a source path, run from source.
 # This file is created by: install.sh --dev
+#
+# ⚠️ A stale .dev must NEVER take the shell down with it (2026-12-28: the
+# marker pointed into a deleted ~/Downloads tree and, because dev installs
+# skipped the system bundle, there was nothing to fall back to — login
+# succeeded into a desktop with no shell). Every dev-mode failure below
+# falls back to the system bundle, which install.sh now ALWAYS installs,
+# and says so in the log. Deleting a dev/bootstrap tree is survivable.
 DEV_FILE="$CONFIG_DIR/.dev"
 if [ -f "$DEV_FILE" ]; then
     SOURCE_DIR="$(cat "$DEV_FILE")"
+    # Trim surrounding whitespace: a hand-edited marker with a stray space
+    # or CRLF must not read as a missing tree.
+    SOURCE_DIR="$(printf '%s' "$SOURCE_DIR" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     APP_TS="$SOURCE_DIR/ui/shell/app.ts"
-    if [ -f "$APP_TS" ]; then
+    if [ -f "$APP_TS" ] && [ -x "$SOURCE_DIR/scripts/run.sh" ]; then
         echo "[$(date '+%H:%M:%S')] veltrix-ui: DEV mode — $SOURCE_DIR" | tee -a "$LOG"
         # Asset root for the shell (core/Paths.ts). We start in ui/shell so the
         # bundler resolves from there, but the process then chdirs to $HOME so
@@ -68,17 +81,17 @@ if [ -f "$DEV_FILE" ]; then
         # only mode that runs from source, so the repo is always at hand.
         exec "$SOURCE_DIR/scripts/run.sh" app.ts >> "$LOG" 2>&1
     else
-        echo "[$(date '+%H:%M:%S')] veltrix-ui: WARNING — .dev points to '$SOURCE_DIR' but app.ts not found" | tee -a "$LOG"
+        echo "[$(date '+%H:%M:%S')] veltrix-ui: WARNING — .dev points to '$SOURCE_DIR' but that tree is gone or incomplete (no ui/shell/app.ts + scripts/run.sh); falling back to the system bundle. Fix: rm '$DEV_FILE' to stay on the system bundle, or re-run the installer from a tree that will stay put." | tee -a "$LOG"
     fi
 fi
 
 # ── Production mode ───────────────────────────────────────────────────────────
 if [ -x "$SYS_BUNDLE" ]; then
     echo "[$(date '+%H:%M:%S')] veltrix-ui: bundle $SYS_BUNDLE" >> "$LOG"
-    export VELTRIX_SHELL_ROOT="/usr/share/veltrix/ui/shell"
-    cd /usr/share/veltrix/ui/shell
+    export VELTRIX_SHELL_ROOT="$SYS_SHARE/ui/shell"
+    cd "$SYS_SHARE/ui/shell"
     exec "$SYS_BUNDLE" >> "$LOG" 2>&1
 fi
 
-echo "[$(date '+%H:%M:%S')] veltrix-ui: ERROR — no bundle found at $SYS_BUNDLE" | tee -a "$LOG"
+echo "[$(date '+%H:%M:%S')] veltrix-ui: ERROR — no shell to run: system bundle missing at $SYS_BUNDLE and no usable dev tree in $DEV_FILE. Fix: run 'veltrix-doctor --install' for the full picture, then reinstall (re-run bootstrap.sh / ./install.sh --dev from the release tree, or 'sudo pacman -Syu veltrix && veltrix-setup')." | tee -a "$LOG"
 exit 1

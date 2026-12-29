@@ -188,6 +188,21 @@ if (!policyPkg) error("content-safety polkit policy is not installed by the PKGB
 else if (!policyDev) error("content-safety polkit policy is not installed by install.sh")
 else pass("content-safety polkit policy is installed by both paths")
 
+// The Wi-Fi region helper + its polkit policy, both paths — same trap as
+// content-safety: Settings → Network pkexecs veltrix-regdomain, and a
+// packaged install missing either half leaves the picker dead (127 /
+// generic prompt) while the dev path works.
+const regPolicyPkg = pkgbuild.includes("config/polkit/org.veltrix.regdomain.policy")
+    && pkgbuild.includes("/usr/share/polkit-1/actions/org.veltrix.regdomain.policy")
+const regPolicyDev = installSh.includes("config/polkit/org.veltrix.regdomain.policy")
+    && installSh.includes("/usr/share/polkit-1/actions/org.veltrix.regdomain.policy")
+if (!regPolicyPkg) error("regdomain polkit policy is not installed by the PKGBUILD")
+else if (!regPolicyDev) error("regdomain polkit policy is not installed by install.sh")
+else pass("regdomain polkit policy is installed by both paths")
+if (!loopNames.has("veltrix-regdomain")) error("veltrix-regdomain is not in the PKGBUILD /usr/bin loop")
+else if (!installSh.includes('bin/veltrix-regdomain" /usr/bin/veltrix-regdomain')) error("veltrix-regdomain is not installed by install.sh")
+else pass("veltrix-regdomain helper is installed by both paths")
+
 if (failed) {
     log("package-contents-check: FAILED")
     process.exit(1)

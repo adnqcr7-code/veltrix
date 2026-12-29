@@ -514,6 +514,10 @@ export default {
     "settings.network.ap.connecting": "Verbinden…",
     "settings.network.ap.label.error": "Fehler",
     "settings.network.ap.scan": "Suchen",
+    "settings.network.ap.scanning": "Scanning…",
+    "settings.network.ap.scan-failed": "Couldn't scan for networks",
+    "settings.network.wifi.toggle-failed": "Couldn't change Wi-Fi",
+    "settings.network.ap.disconnect-failed": "Couldn't disconnect",
     "settings.network.ap.empty": "Keine Netzwerke gefunden. Tippen Sie auf Suchen.",
     "settings.network.ap.forget": "Dieses Netzwerk entfernen",
     "settings.network.ap.details": "Netzwerkdetails",
@@ -604,6 +608,7 @@ export default {
     "prism.no-results": "Keine Ergebnisse für „{query}“",
 
     // Workspace Overview
+    "overview.minimized": "Minimiert",
     "overview.workspace": "Desktop",
     "overview.empty": "Leer",
 

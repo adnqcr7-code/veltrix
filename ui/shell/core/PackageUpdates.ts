@@ -53,12 +53,17 @@ function capture(argv: string[]): Promise<Capture | null> {
             resolve(null)   // not installed — an omitted source
             return
         }
-        const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, TIMEOUT_MS, () => {
+        // The timer takes itself out of play when it fires: removing a dead
+        // source id is a GLib-CRITICAL ("Source ID … was not found", the
+        // #3–#5 family) — which is exactly the timeout path, where the
+        // communicate callback runs after SOURCE_REMOVE already happened.
+        let timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, TIMEOUT_MS, () => {
+            timer = 0
             try { proc.force_exit() } catch { /* already gone */ }
             return GLib.SOURCE_REMOVE
         })
         proc.communicate_utf8_async(null, null, (_s: any, res: any) => {
-            GLib.source_remove(timer)
+            if (timer) { GLib.source_remove(timer); timer = 0 }
             try {
                 const [, stdout] = proc.communicate_utf8_finish(res)
                 resolve({ stdout: stdout ?? "", exitCode: proc.get_exit_status() })

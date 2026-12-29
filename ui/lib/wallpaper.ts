@@ -1,4 +1,11 @@
 import GLib from "gi://GLib"
+import {
+  normalizeFitMode, normalizeFocal,
+  type WallpaperFitMode, type WallpaperFocal,
+} from "./wallpaper-scaling"
+import { isAnimatedWallpaper } from "./animated-wallpaper"
+
+export { isAnimatedWallpaper }
 
 // Wallpaper resolution shared by the shell, greeter and lockscreen bundles.
 //
@@ -10,6 +17,9 @@ import GLib from "gi://GLib"
 //   {
 //     "path": "/home/user/Pictures/foo.jpg",   // global (desktop) wallpaper
 //     "transition": "fade",                     // awww transition (shell-only)
+//     "fit": "fill",                            // scaling mode (wallpaper-scaling.ts)
+//     "focal": { "x": 0.5, "y": 0.5 },          // fill-mode crop focal point
+//     "fitByPath": { "/path": { "fit": "fit", "focal": {…} } },  // per-wallpaper
 //     "surfaces": {                             // optional per-surface overrides
 //       "lockscreen": { "path": "…" },
 //       "greeter":    { "path": "…" }
@@ -41,6 +51,26 @@ export const SYSTEM_WALLPAPERS_DIR = "/usr/share/veltrix/wallpapers"
 export interface WallpaperConfig {
   path?: string
   transition?: string
+  /** Scaling mode: "fill" (default) | "fit" | "stretch" | "centre" | "tile".
+   *  The last mode chosen; a wallpaper with its own `fitByPath` entry wins
+   *  over it, so framing a portrait photo as Fit does not reframe every
+   *  bundled landscape after it. */
+  fit?: string
+  /** Fill-mode crop focal point (0..1), companion to `fit`. */
+  focal?: Partial<WallpaperFocal>
+  /** Per-wallpaper scaling overrides, keyed by absolute path. */
+  fitByPath?: Record<string, { fit?: string; focal?: Partial<WallpaperFocal> }>
+  /** True when `path` is a moving wallpaper (MP4/WebM/GIF). The shell's
+   *  animated surface plays it; every other surface paints `staticFrame`. */
+  animated?: boolean
+  /** Representative still extracted from an animated wallpaper (cached per
+   *  file hash by core/AnimatedWallpaper.ts). This is the contract the
+   *  greeter, the lockscreen and the depth-effect segmentation consume —
+   *  they never decode video. Serialized AFTER `path` (see header). */
+  staticFrame?: string
+  /** Moving-wallpaper performance caps (see ui/lib/animated-wallpaper.ts). */
+  animatedFps?: number
+  animatedMaxHeight?: number
   /** Rotation mode: "off" | "hourly" | "unlock" | "shuffle" (default "off"). */
   rotation?: string
   /** Index of the last wallpaper a sequential rotation played (-1 = none yet). */
@@ -70,14 +100,25 @@ function usable(path: string | undefined | null): path is string {
   return !!path && GLib.file_test(path, GLib.FileTest.EXISTS)
 }
 
-/** Absolute path of the image a surface should paint, or null if nothing
- *  usable exists on disk (not even the system default). */
+/** Absolute path of the STILL image a surface should paint, or null if
+ *  nothing usable exists on disk (not even the system default).
+ *
+ *  An animated wallpaper resolves to its extracted `staticFrame` on EVERY
+ *  surface, shell included: the moving picture is owned by the shell's
+ *  animated layer-shell surface, while awww (the underlay), the greeter, the
+ *  lockscreen, depth-effect segmentation and every thumbnail consumer paint
+ *  stills. Returning the video path here would hand an MP4 to gdk-pixbuf. */
 export function resolveWallpaper(surface: WallpaperSurface, homeDir?: string): string | null {
   const cfg = readWallpaperConfig(homeDir)
   const override = cfg.surfaces?.[surface]?.path
-  if (usable(override)) return override
+  if (usable(override) && !isAnimatedWallpaper(override)) return override
   if (surface === "greeter" && usable(DEFAULT_GREETER_WALLPAPER)) return DEFAULT_GREETER_WALLPAPER
-  if (usable(cfg.path)) return cfg.path
+  if (cfg.animated || isAnimatedWallpaper(cfg.path)) {
+    if (usable(cfg.staticFrame)) return cfg.staticFrame
+    // Animated but its frame is gone (cache cleared): fall through to the
+    // default still rather than painting a video file as an image. The
+    // shell re-extracts the frame on next start (AnimatedWallpaper.prepare).
+  } else if (usable(cfg.path)) return cfg.path
   if (usable(DEFAULT_WALLPAPER)) return DEFAULT_WALLPAPER
   return null
 }
@@ -133,4 +174,20 @@ export function getBundledWallpapers(): string[] {
     if (bName === "wallpaper.jpg") return 1
     return aName.localeCompare(bName)
   })
+}
+
+/** The scaling that applies to `path`: its per-wallpaper override, else the
+ *  last-chosen global mode, else Fill/centre. Every painter (desktop via
+ *  WallpaperManager, Settings preview, lockscreen) resolves through here so
+ *  they cannot disagree about how the same image is framed. */
+export function resolveWallpaperScaling(
+  path: string | null | undefined,
+  homeDir?: string,
+): { fit: WallpaperFitMode; focal: WallpaperFocal } {
+  const cfg = readWallpaperConfig(homeDir)
+  const own = path ? cfg.fitByPath?.[path] : undefined
+  return {
+    fit: normalizeFitMode(own?.fit ?? cfg.fit),
+    focal: normalizeFocal(own?.focal ?? cfg.focal),
+  }
 }

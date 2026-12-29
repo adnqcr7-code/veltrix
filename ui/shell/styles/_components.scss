@@ -23,13 +23,64 @@
 // despite the `bar-` prefix.
 
 
+/* ══════════════════════════════════════════════════════════════════════════
+   TYPE SYSTEM (typography lane, 2026-12-28) — the macOS register in Inter
+   ══════════════════════════════════════════════════════════════════════════
+   Reference: SF on macOS — body/headline 13, callout 12, subhead/caption 11,
+   title3 15, title2 17, title1 22; semibold titles, bold only ≥22; tracking
+   tightens with size (≈0 at 11, −0.01em at 13, −0.02em at 22+). Inter is
+   wider/taller than SF, so the same px reads bigger — tracking + line-height
+   below buy the register back; do NOT shrink px to compensate (11 floor:
+   the Dell panel is not Retina).
+   Rules that fix the audited sins:
+   · ONE body size. 13 is body; 14 ($fs-body) is not a rung — surfaces using
+     it read a half-step louder than every menu/row beside them.
+   · Weight does hierarchy at 13 (400 label / 600 headline), size does it
+     above 13. Bold (700) at ≤15 is banned — 22 call sites did it; macOS
+     essentially never does. 500 is for segmented/selected labels only.
+   · Every role sets line-height. Unset = GTK ~1.4 = loose menu rows.
+   · Section headers are 11 semibold secondary, sentence case. ALL-CAPS
+     tracked headers (Settings BASE STYLE/WALLPAPER, CC, Prism) read as
+     iOS/AI-eyebrow, not macOS.
+   · Numbers that align or tick (clock, dates, sizes, values) are tabular.
+   · Secondary/tertiary tiers: see _base.scss — tertiary is non-essential
+     only. A subtitle is 11–12 secondary, never 13 secondary beside a 13
+     title (Spotlight/CC/Settings rows all did this: flat hierarchy). */
+.type-large-title { font-size: 22px; line-height: 26px; font-weight: $fw-bold;     letter-spacing: -0.021em; }
+.type-title-2     { font-size: 17px; line-height: 22px; font-weight: $fw-semibold; letter-spacing: -0.017em; }
+.type-title-3     { font-size: 15px; line-height: 20px; font-weight: $fw-semibold; letter-spacing: -0.014em; }
+.type-headline    { font-size: 13px; line-height: 16px; font-weight: $fw-semibold; letter-spacing: -0.01em; }
+.type-body        { font-size: 13px; line-height: 18px; font-weight: $fw-regular;  letter-spacing: -0.01em; }
+.type-callout     { font-size: 12px; line-height: 16px; font-weight: $fw-regular;  letter-spacing: -0.005em; }
+.type-subhead     { font-size: 11px; line-height: 14px; font-weight: $fw-regular;  letter-spacing: 0; }
+.type-caption     { font-size: 11px; line-height: 14px; font-weight: $fw-regular;  letter-spacing: 0;
+                    color: var(--veltrix-text-secondary); }
+/* Sidebar/grouped-list section header (Finder "Favourites", Settings groups). */
+.type-section-header, .veltrix-section-header {
+    font-size: 11px; line-height: 14px; font-weight: $fw-semibold;
+    letter-spacing: 0.01em; color: var(--veltrix-text-secondary);
+}
+/* Link text: brand blue darkened/lightened to AA (fill blue #027CFE is
+   3.95:1 on white — fine as a fill, not as 13px text). Light skin flips
+   via .veltrix-skin-light; a fully-light shell needs the token engine to
+   emit --mac-link per mode (proposed in _macos.scss token diff). */
+.type-link, label.type-link {
+    color: var(--mac-link, #4da3ff);
+    font-size: 13px; line-height: 16px; letter-spacing: -0.01em;
+}
+.veltrix-skin-light .type-link { color: var(--mac-link, #0263d6); }
+/* Tabular numerals for anything that aligns in a column or ticks. */
+.type-numeric { font-feature-settings: "tnum" 1; }
+
+
 /* Small/large "A" endpoints for a text-size slider — real text (crisp at any
    size) instead of a tiny SVG glyph that loses detail. */
 .slider-text-endpoint {
-    color: var(--veltrix-text-dim);
+    color: var(--veltrix-text-secondary);
     font-weight: $fw-medium;
-    &.is-sm { font-size: 11px; }
-    &.is-lg { font-size: 18px; }
+    letter-spacing: 0;
+    &.is-sm { font-size: 11px; line-height: 14px; }
+    &.is-lg { font-size: 18px; line-height: 22px; letter-spacing: -0.014em; }
 }
 
 
@@ -48,8 +99,19 @@
     // icon↔label spacing, no ad-hoc margins. Generous like the clipboard list so
     // the hover reads roomy, and radius-sm so the rounded hover sits comfortably
     // inside the menu's squircle instead of fighting its corner.
-    padding: 7px 12px;
-    border-radius: $veltrix-radius-sm;
+    /* macOS menu item: 22px row, 6px radius concentric inside the menu's
+       10px corner (4px menu padding), 13px label on a 16px line. The
+       line-height is load-bearing: without it GTK's ~1.4 default inflates
+       the row to ~28px and the menu reads loose (menubar-logo audit).
+       Icon column is a fixed 16px box + 8px gap so labels share one
+       vertical whether or not a row carries a glyph/checkmark. */
+    padding: 3px 10px;
+    min-height: 22px;
+    font-size: 13px;
+    line-height: 16px;
+    letter-spacing: -0.01em;
+    image.nd-icon { -gtk-icon-size: 14px; min-width: 16px; }
+    border-radius: var(--mac-radius-menu-item, 6px);
     @include veltrix-row-states;
 
     // The row you are about to choose takes the ACCENT, at full strength, and its text
@@ -95,18 +157,56 @@
     &:active:not(:disabled) { background-color: rgba(var(--veltrix-danger-rgb), 0.22); }
 }
 
-.veltrix-menu-label {
-    font-size: $fs-small;
-    font-weight: $fw-medium;
+/* Force Quit dialog (SystemMenu): the selected app row keeps the accent
+   fill the hover shows, and a hung app carries its badge in danger ink. */
+.veltrix-menu-row.selected {
+    background-color: var(--veltrix-accent);
+    color: var(--veltrix-accent-fg);
+    label, .nd-icon { color: var(--veltrix-accent-fg); }
 }
-.veltrix-menu-header {        // dim section/submenu header inside a menu
-    font-size: $fs-caption;
+.force-quit-hung {
+    font-size: 11px;
+    color: rgb(var(--veltrix-danger-rgb));
+}
+.veltrix-menu-row.selected .force-quit-hung { color: var(--veltrix-accent-fg); }
+
+.veltrix-menu-label {
+    font-size: 13px;
+    line-height: 16px;
+    letter-spacing: -0.01em;
     font-weight: $fw-regular;
-    color: var(--veltrix-text-dim);
+}
+/* Right-aligned shortcut hint: same 13px as the label (macOS), secondary
+   tier, tabular so ⌘-combos align. Was full-strength ink in the system
+   menu ("Super+L" competed with "Lock screen"). On the accent hover it
+   flips to accent-fg at 75% — handled with the row hover below. */
+.veltrix-menu-hint {
+    font-size: 13px;
+    line-height: 16px;
+    letter-spacing: -0.01em;
+    font-weight: $fw-regular;
+    color: var(--veltrix-text-secondary);
+    font-feature-settings: "tnum" 1;
+}
+.veltrix-menu-row:hover .veltrix-menu-hint,
+.veltrix-menu-row:focus-visible .veltrix-menu-hint {
+    color: color-mix(in srgb, var(--veltrix-accent-fg) 75%, transparent);
+}
+.veltrix-menu-header {        // section/submenu header inside a menu
+    /* 11 semibold secondary, sentence case — same voice as sidebar
+       section headers (.type-section-header), not a dim 12 regular. */
+    font-size: 11px;
+    line-height: 14px;
+    letter-spacing: 0.01em;
+    font-weight: $fw-semibold;
+    color: var(--veltrix-text-secondary);
+    padding: 4px 10px 2px;
 }
 .veltrix-menu-sep {
-    background: var(--veltrix-surface);
+    /* macOS menu separator: hairline, inset to the item padding. */
+    background: var(--mac-separator, rgba(255, 255, 255, 0.10));
     min-height: 1px;
+    margin: 4px 10px;
 }
 
 // ── Bare GTK nodes we build and must therefore draw ──────────────────────────
@@ -118,7 +218,7 @@
 // nothing, with no error anywhere to say why. This is that default, and every class
 // above out-ranks it.
 separator {
-    background: var(--veltrix-surface);
+    background: var(--mac-separator, rgba(255, 255, 255, 0.10));
     min-width: 1px;
     min-height: 1px;
 }
@@ -134,15 +234,16 @@ separator {
 // leaving it there is what made _bar.scss look like it had to stay unscoped.
 .veltrix-confirm-secondary {
     background: var(--veltrix-surface-back);
-    color: var(--veltrix-text-dim);
-    font-size: $fs-caption;
+    color: var(--veltrix-text-secondary);
+    /* 13, not caption 12: this is a menu-row action, it speaks at menu size. */
+    font-size: 13px; line-height: 16px; letter-spacing: -0.01em;
     &:hover { color: var(--veltrix-text); }
 }
 
 .veltrix-confirm-primary {
     background: var(--veltrix-surface);
     color: var(--veltrix-text);
-    font-size: $fs-caption;
+    font-size: 13px; line-height: 16px; letter-spacing: -0.01em;
     font-weight: $fw-semibold;
 }
 
@@ -188,30 +289,35 @@ button.settings-action-row {
 /* --- Segmented mode buttons (screenshot / screenrecord) --- */
 /* Unselected state; selected is handled by panel-level .suggested-action rules */
 button.veltrix-seg-btn {
-    background: var(--veltrix-surface);
+    /* macOS segmented control: segment sits on a --mac-fill track (the
+       container paints it); the SELECTED segment is a raised neutral pill
+       with a soft shadow — macOS never fills it with the accent. */
+    background: transparent;
     background-image: none;
     border: none;
     box-shadow: none;
-    border-radius: $veltrix-radius-xs;
-    padding: 5px 10px;
-    font-size: $fs-small;
+    border-radius: 5px;
+    padding: 3px 10px;
+    min-height: 20px;
+    /* Segmented labels: 12 medium — the one place 500 is the resting weight. */
+    font-size: 12px;
+    line-height: 16px;
+    letter-spacing: -0.005em;
     font-weight: $fw-medium;
-    color: var(--veltrix-text-dim);
+    color: var(--mac-label-secondary, rgba(255, 255, 255, 0.55));
     transition: background 0.15s ease, color 0.15s ease;
 
-    &:hover  { background: var(--veltrix-surface-hover); color: var(--veltrix-text); }
-    &:active { background: var(--veltrix-surface-active); }
+    &:hover  { color: var(--veltrix-text); }
+    &:active { background: var(--mac-fill-secondary, rgba(255, 255, 255, 0.08)); }
 
     &.suggested-action {
         @include veltrix-reset;
-        background: var(--veltrix-accent);
-        color: var(--veltrix-accent-fg);
+        background: var(--mac-control-raised, rgba(255, 255, 255, 0.16));
+        color: var(--veltrix-text);
+        box-shadow: var(--mac-shadow-control, 0 1px 3px rgba(0, 0, 0, 0.35));
 
-        &:hover  { background: rgba(var(--veltrix-accent-rgb), 0.82); color: var(--veltrix-accent-fg); }
-        &:active { background: rgba(var(--veltrix-accent-rgb), 0.65); }
-        // veltrix-reset clears `outline` too, and the SELECTED segment is where the
-        // focus lands when its panel opens — it took the ring away from exactly the
-        // control holding the keyboard (measured in the CC's capture detail, 2026-09-27).
+        &:hover  { background: var(--mac-control-raised, rgba(255, 255, 255, 0.16)); color: var(--veltrix-text); }
+        &:active { background: var(--mac-fill-primary, rgba(255, 255, 255, 0.10)); }
         &:focus-visible { @include veltrix-focus-ring; }
     }
 }
@@ -229,7 +335,7 @@ button.veltrix-seg-btn {
 // that promises styling and delivers none is how `.accent-label` ended up on
 // MenuRow's tick.
 .dimmed {
-    color: var(--veltrix-text-dim);
+    color: var(--veltrix-text-secondary);
 }
 
 // (.slider-value-label moved to ui/lib/veltrix-kit/styles/_components.scss 2026-08-16: the kit's
@@ -254,7 +360,11 @@ label.accent-label {
     background: rgba(var(--veltrix-accent-rgb), 0.14);
     border-radius: $veltrix-radius-pill;
     padding: 2px 8px;
-    font-size: $fs-caption;
+    /* Badge text: 11 semibold, slight positive tracking (small text opens
+       up, it never tightens). Was 12 — same size as the row it annotates. */
+    font-size: 11px;
+    line-height: 14px;
+    letter-spacing: 0.01em;
     font-weight: $fw-semibold;
 }
 
@@ -298,6 +408,9 @@ label.accent-label {
 .wifi-badge {
     min-width: 24px;
     min-height: 24px;
+    /* Glyph ≈58% of its circle (14/24) — CC circles audited at ~40%,
+       which reads lost. Same ratio: 20 in a 32 CC circle, 16 in 28 chip. */
+    image.nd-icon { -gtk-icon-size: 14px; }
     border-radius: $veltrix-radius-pill;
     background-color: var(--veltrix-surface);
     transition: background-color 0.12s ease;
@@ -316,21 +429,26 @@ label.accent-label {
     margin: 2px 12px 8px 46px;
 }
 
+/* Key/value readout: 12px (callout), key secondary / value medium primary,
+   values tabular so columns of numbers align. Was 13/13 — popovers shouted
+   at menu size and the key competed with the value. */
 .bar-popover-key {
-    font-size: $fs-small;
-    color: var(--veltrix-text-dim);
+    font-size: 12px; line-height: 16px; letter-spacing: -0.005em;
+    color: var(--veltrix-text-secondary);
 }
 
 .bar-popover-val {
-    font-size: $fs-small;
+    font-size: 12px; line-height: 16px; letter-spacing: -0.005em;
     font-weight: $fw-medium;
     color: var(--veltrix-text);
+    font-feature-settings: "tnum" 1;
 }
 
 .bar-popover-value {
-    font-size: $fs-small;
+    font-size: 12px; line-height: 16px; letter-spacing: -0.005em;
     font-weight: $fw-medium;
     color: var(--veltrix-text);
+    font-feature-settings: "tnum" 1;
     min-width: 40px;
 }
 
@@ -342,6 +460,8 @@ label.accent-label {
     padding: 4px;
     border-radius: $veltrix-radius-xs;
     transition: background-color 0.15s ease, box-shadow 0.15s ease;
+    /* Fixed 16px glyph box: popover icon buttons align across widgets. */
+    image.nd-icon { -gtk-icon-size: 16px; min-width: 16px; min-height: 16px; }
 
     @include veltrix-tile-states;
 }
@@ -365,9 +485,11 @@ button.settings-icon-btn {
     box-shadow: none;
     border-radius: $veltrix-radius-sm;
     padding: 4px;
-    color: var(--veltrix-text-dim);
+    color: var(--veltrix-text-secondary);
     min-width: 28px;
     min-height: 28px;
+    /* 28px hit box, 16px glyph centred on cap-height of the row label. */
+    image.nd-icon { -gtk-icon-size: 16px; }
 
     // Tints are NEUTRAL and one step DEEPER than the row's own, on purpose.
     // This button lives inside a `.veltrix-row`, which is already wearing
@@ -428,8 +550,102 @@ spinbutton.time-spin {
         box-shadow: none;
         min-width: 18px;
         padding: 0;
-        color: var(--veltrix-text-dim);
+        color: var(--veltrix-text-secondary);
 
         &:hover { color: var(--veltrix-text); background: var(--veltrix-surface-hover); }
+    }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   macOS CONTROLS (theme lane, 2026-12-28)
+   The kit sheet (loaded before this one) owns the base switch/checkbutton
+   geometry; these rules re-skin them to the macOS register inside shell
+   windows only — the kit's own sheet is another lane's file, and a global
+   unscoped re-skin here would leak into bundles that never asked for it.
+   Settings' separate bundle loads kit.css + its own sheet, NOT this file:
+   the coordinator/kit lane must mirror these three controls there.
+   ══════════════════════════════════════════════════════════════════════════ */
+#veltrix-bar, #veltrix-dock, .veltrix-bar-window, .veltrix-dock-window,
+window.veltrix-settings-window {
+    /* Switch: 38×22 pill, GREEN when on (macOS pins this colour; it is not
+       the accent), white thumb with a soft drop shadow. */
+    switch, .veltrix-switch {
+        min-width: 38px;
+        min-height: 22px;
+        border: none;
+        background-color: var(--mac-fill-primary, rgba(255, 255, 255, 0.10));
+        box-shadow: inset 0 0 0 0.5px var(--mac-edge-border, rgba(0, 0, 0, 0.35));
+        transition: background-color 0.2s ease;
+
+        &:checked {
+            background-color: var(--mac-switch-green, #34c759);
+            box-shadow: none;
+        }
+        slider {
+            margin: 2px;
+            min-width: 18px;
+            min-height: 18px;
+            background-color: #ffffff;
+            box-shadow: var(--mac-shadow-thumb, 0 2px 6px rgba(0, 0, 0, 0.35));
+        }
+        &:disabled { opacity: 0.4; }
+    }
+
+    /* Checkbox/radio: 14px, 4px radius, accent fill + white tick when on
+       (the tick glyph itself is the kit's -gtk-icon-source rule). */
+    checkbutton check, check {
+        min-width: 14px;
+        min-height: 14px;
+        border-radius: var(--mac-radius-checkbox, 4px);
+        border: 0.5px solid var(--mac-separator, rgba(255, 255, 255, 0.10));
+        background-color: var(--mac-control-field, rgba(255, 255, 255, 0.08));
+        box-shadow: var(--mac-shadow-control, 0 1px 3px rgba(0, 0, 0, 0.35));
+    }
+    checkbutton radio, radio {
+        min-width: 14px;
+        min-height: 14px;
+        border: 0.5px solid var(--mac-separator, rgba(255, 255, 255, 0.10));
+        background-color: var(--mac-control-field, rgba(255, 255, 255, 0.08));
+    }
+    checkbutton:checked check, check:checked,
+    checkbutton:checked radio, radio:checked {
+        background-color: var(--veltrix-accent);
+        border-color: transparent;
+        color: #ffffff;
+    }
+
+    /* Slider (native Gtk.Scale; the shell's Cairo slider is painted in
+       veltrix-kit/slider.ts and must mirror these numbers there):
+       4px track, accent fill, 20px white thumb. */
+    scale {
+        trough {
+            min-height: 4px;
+            border-radius: var(--mac-radius-pill, 9999px);
+            background-color: var(--mac-fill-primary, rgba(255, 255, 255, 0.10));
+            border: none;
+        }
+        highlight {
+            min-height: 4px;
+            border-radius: var(--mac-radius-pill, 9999px);
+            background-color: var(--veltrix-accent);
+        }
+        slider {
+            min-width: 20px;
+            min-height: 20px;
+            margin: -8px;
+            border-radius: var(--mac-radius-pill, 9999px);
+            background-color: #ffffff;
+            border: 0.5px solid var(--mac-separator, rgba(255, 255, 255, 0.10));
+            box-shadow: var(--mac-shadow-thumb, 0 2px 6px rgba(0, 0, 0, 0.35));
+        }
+        &:disabled { opacity: 0.4; }
+    }
+
+    /* Text selection: brand accent fill, white ink. (macOS tints selection
+       at ~28% and keeps ink colour; over glass that washed out here, so
+       full-strength fill + white — same call as the menu hover.) */
+    selection {
+        background-color: var(--veltrix-accent);
+        color: var(--veltrix-accent-fg);
     }
 }

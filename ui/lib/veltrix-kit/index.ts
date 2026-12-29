@@ -30,7 +30,7 @@ export { VeltrixDropDown, attachScrollBar, adoptGtkScrolled } from "./scrolled"
 // VeltrixSplitView — sidebar+content with auto-collapse (replaces Adw.OverlaySplitView + Adw.Breakpoint)
 export type { VeltrixSplitViewResult } from "./split-view"
 export { VeltrixSplitView } from "./split-view"
-export { attachWindowControls, controlsSlotWidget, normalWindowControls, readControlsSide, type ControlsFallback, type ControlsSlot, type ControlsSide, type WindowButton } from "./platform/window-controls"
+export { attachWindowControls, controlsSlotWidget, minimizeGtkWindow, normalWindowControls, readControlsSide, type ControlsFallback, type ControlsSlot, type ControlsSide, type WindowButton } from "./platform/window-controls"
 
 // VeltrixButton — unified button component (replaces suggested-action / destructive-action / pill)
 export type { VeltrixButtonVariant, VeltrixButtonOpts } from "./button"

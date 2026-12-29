@@ -3686,6 +3686,23 @@ failure; the header's HTTP-date form simply won't match the digit regex and fall
 backoff), kept off the SSE stdout stream on purpose. Handler is re-created per attempt (a failed leg
 may hold partial state).
 
+**Assistant fast paths (2026-12-28).** With a rotation list (Kilo free), a
+transient failure rotates IMMEDIATELY — same-model retry+backoff survives only
+for a single configured model. Exhausted pools are remembered
+(`pool-health.json` in the agent state dir: 429/422 → 10-min cooldown,
+5xx/stall → 90s, last-good model first next turn; all-cooled-down still
+tries). A first-data stall watchdog (`STALL_FIRST_MS` 25s, 12s at low
+effort, none for local Ollama; `VELTRIX_AGENT_STALL_MS` overrides for the
+probe) kills a silent curl so rotation can happen instead of waiting out
+`--max-time`. Consecutive read-only tools in one step run in parallel
+(mutating calls stay ordered; tool/toolresult events carry the call `id`);
+read-only IPC state is cached with short TTLs and any mutation invalidates
+it. The shell prewarms the daemon at login idle + island open (`{t:"prewarm"}`,
+local work only, no provider request, Off spawns nothing) and coalesces
+delta renders (first token immediate, then ~32ms batches). Numbers:
+`scripts/dev/agent-perf-probe.py` (mock brain; asserts the mechanisms, prints
+the timings).
+
 ### Re-syncing a wire lane against its provider (the defined procedure)
 
 The three lanes in `bin/veltrix-agent` are **our** code speaking someone else's protocol, by choice
@@ -4191,7 +4208,7 @@ PAM can, so restarting the daemon by hand never fixes either.
 | `Super+Ctrl+B` | Walk the bar's items (←/→ move, Enter/Space/↓ open, Esc back, Esc again leaves) |
 | `Super+Ctrl+D` | Walk the dock's icons (arrows along it move, Enter/Space open, ↑ or Menu the app menu, Esc leaves) |
 | `Super+T` | Kitty |
-| `Super+E` | Nautilus |
+| `Super+E` | Files (Finder, `veltrix-ipc openFinder`) |
 | `Super+L` | Lock |
 | `Super+B` | Bar overlay (bar above fullscreen) |
 | `Super+Tab` / `Super+Shift+Tab` | Cycle windows (same as Alt+Tab) |

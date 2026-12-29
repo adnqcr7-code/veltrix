@@ -180,6 +180,32 @@ settings_computed_default() {
     esac
 }
 
+# ── Stale .dev quarantine (self-heal, every session start) ───────────────────
+# If ~/.config/veltrix/.dev points at a tree that is gone (2026-12-28: a
+# deleted ~/Downloads bootstrap tree) and the system shell bundle exists,
+# rename the marker aside so dev mode, Settings and updates stop following a
+# ghost. Rename, never delete: if the tree was on an unmounted drive, moving
+# the marker back restores dev mode exactly. Without a system bundle the
+# marker stays — it is then the only shell there is, and removing it helps
+# nobody. Fail-soft like everything here: exit 0 regardless.
+heal_stale_dev_marker() {
+    local dev_file="$CONFIG_DIR/.dev" tree bundle aside
+    [ -f "$dev_file" ] || return 0
+    tree="$(cat "$dev_file" 2>/dev/null | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    [ -n "$tree" ] || return 0
+    [ -f "$tree/ui/shell/app.ts" ] && return 0
+    bundle="${VELTRIX_SYS_SHARE:-/usr/share/veltrix}/ui/shell/build/veltrix"
+    [ -x "$bundle" ] || { warn ".dev points at missing tree '$tree' and no system bundle at $bundle — leaving the marker; run veltrix-doctor --install"; return 0; }
+    aside="$dev_file.stale-$(date +%Y%m%d-%H%M%S)"
+    if mv "$dev_file" "$aside" 2>/dev/null; then
+        log "stale .dev quarantined: '$tree' is gone; shell uses the system bundle. Marker kept at $aside (move it back to restore dev mode)"
+    else
+        warn "stale .dev ('$tree' gone) could not be quarantined — shell will fall back to the system bundle anyway"
+    fi
+    return 0
+}
+heal_stale_dev_marker
+
 # ── The run ──────────────────────────────────────────────────────────────────
 [ -d "$MIGRATIONS_DIR" ] || exit 0
 mkdir -p "$STATE_DIR" 2>/dev/null || { warn "no state dir ($STATE_DIR) — skipping"; exit 0; }

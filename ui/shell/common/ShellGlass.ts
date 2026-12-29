@@ -114,14 +114,18 @@ export function registerGlassSurface(opts: GlassSurfaceOpts): void {
  *  screenshot. */
 export function shellGlassState() {
     const round = (v: number) => Math.round(v * 1000) / 1000
-    return [...surfaces.values()].map(s => ({
+    return {
+        material: Theme.material,
+        materialEffective: Theme.materialEffective,
+        surfaces: [...surfaces.values()].map(s => ({
         id: s.id,
         role: s.role,
         mapped: s.root.get_mapped(),
         floor: round(floorOf(s.role)),
         skin: skinOf(s) ? "dark" : "light",
         skinFrom: s.skinFromMode ? "mode" : "shell",
-    }))
+        })),
+    }
 }
 
 let wired = false

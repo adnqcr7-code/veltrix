@@ -16,6 +16,34 @@
    not have the `image` rule. */
 .nd-icon { color: var(--veltrix-text); }
 
+/* ── Iconography system (typography/iconography lane, 2026-12-28) ────────────
+   ONE optical ladder; a glyph's size is chosen by the TEXT it sits with,
+   never by the surface it happens to be on:
+     12  inline with 11–12px text (chevrons, disclosure, badge glyphs)
+     14  menu-row / list-row glyph beside 13px labels
+     16  sidebar + toolbar glyph (the default nd- canvas), Settings chip glyph
+     18  menu-bar extras (BAR_ICON_SIZE — the one size already unified)
+     20  glyph centred in a 32px Control Center circle
+   Stroke: 1.5px on the 16 canvas (≈ SF Symbols regular). The shipped nd-
+   set draws stroke-width 2 on a 16 viewBox — 12.5% of canvas, visibly
+   chunkier than SF/Lucide-at-size; redrawing the set is the brand lane's,
+   this is the number it should land on. Stroke scales with size
+   (12→1.25, 14→1.4, 16→1.5, 18→1.6, 20→1.75) so weight stays constant.
+   Alignment: every row type reserves a FIXED icon box (menu 16, sidebar 20,
+   chip 28) so labels start on one vertical; the glyph centres on the
+   label's cap-height, not the line box. Colour tier follows the TEXT tier
+   beside it (secondary row → secondary glyph) — never opacity, which
+   double-dims over glass. Accent-tinted glyphs are nav-only (Finder
+   sidebar, active state); a glyph is never the accent just for decoration. */
+image.nd-icon-12 { -gtk-icon-size: 12px; }
+image.nd-icon-14 { -gtk-icon-size: 14px; }
+image.nd-icon-16 { -gtk-icon-size: 16px; }
+image.nd-icon-18 { -gtk-icon-size: 18px; }
+image.nd-icon-20 { -gtk-icon-size: 20px; }
+.nd-icon.is-secondary { color: var(--veltrix-text-secondary); }
+.nd-icon.is-tertiary  { color: var(--veltrix-text-disabled); }
+.nd-icon.is-accent    { color: var(--veltrix-accent); }
+
 
 /* The shell's own layer-shell windows. What used to be here was a NEUTRALIZATION
    layer — borders, shadows, outlines, GTK's internal nodes (ripple, highlight,
@@ -27,11 +55,27 @@
 #veltrix-dock,
 #veltrix-bar,
 .veltrix-dock-window,
-.veltrix-bar-window {
-    /* Deterministic type base: 14px body. The whole ramp ($fs-*)
-       is anchored to this so em-less elements default to body, independent of
-       the GNOME font size (which only governs family via ThemeManager). */
-    font-size: $fs-body;
+.veltrix-bar-window,
+.veltrix-finder-window,
+window.veltrix-settings-window {
+    /* Deterministic type base: 13px — the macOS UI size (menus, controls,
+       rows). Inter/system stack is the SF equivalent; no Apple font ships.
+       Inter is wider and taller-x-height than SF, so it reads ~half a size
+       larger at the same px: tracking is what buys the SF register back.
+       Tracking is SIZE-DEPENDENT (SF tightens as size grows, loosens to 0
+       at caption sizes) — the ladder lives in _components.scss (.type-*);
+       -0.01em here is the 13px rung, not a global constant. Line-height
+       16/13 for single-line chrome; running text opts into 18/13 (.type-body
+       in _components.scss). Before this, line-height was set almost nowhere
+       and GTK's default (~1.4) made menu rows read loose vs macOS's 22px.
+       The kit $fs-* ramp still anchors em-less elements in kit components;
+       shell chrome migrates to $mac-fs-* (_macos.scss). */
+    font-size: 13px;
+    line-height: 1.23; /* 16px at 13 — menu/row register */
+    font-family: "Inter", "SF Pro Text", -apple-system, "Helvetica Neue",
+        "Noto Naskh Arabic", "Noto Sans Arabic", "Noto Sans", sans-serif;
+    letter-spacing: -0.01em;
+    font-weight: 400;
 
     /* Ensure symbolic icons inherit the correct foreground color */
     image { color: var(--veltrix-text); }
@@ -55,14 +99,15 @@
         trough { background: transparent; border: none; }
 
         slider {
-            background: var(--veltrix-surface-raised);
+            /* macOS overlay scrollbar: thin pill thumb, no trough/arrows. */
+            background: var(--mac-scrollbar-thumb, rgba(255, 255, 255, 0.32));
             border-radius: var(--veltrix-radius-pill);
-            min-width: 4px;
-            min-height: 20px;
-            margin: 2px;
+            min-width: 6px;
+            min-height: 28px;
+            margin: 3px;
             transition: background 0.2s ease;
 
-            &:hover { background: var(--veltrix-text-dim); }
+            &:hover { background: var(--mac-scrollbar-thumb-hover, rgba(255, 255, 255, 0.45)); }
         }
 
         button { opacity: 0; min-width: 0; min-height: 0; padding: 0; }

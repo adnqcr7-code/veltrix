@@ -90,5 +90,5 @@ color-scheme='$scheme'
 # side alone; minimize is always there. (The macOS order on the left, with the traffic-light
 # circles, was removed 2026-11-13: the buttons are normal buttons now.)
 [org/gnome/desktop/wm/preferences]
-button-layout='appmenu:minimize,maximize,close'
+button-layout='close,minimize,maximize:'
 KEYFILE

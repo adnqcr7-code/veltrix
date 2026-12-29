@@ -47,6 +47,7 @@ export const drawSquircle = (
     emptyColor?: { r: number, g: number, b: number },
     emptyAlpha?: number,
     edgeLight: { width: number, alpha: number, clear?: number } = EDGE_LIGHT, // glossed glass only; see drawGlassEdgeLight
+    rimScale: number = 1, // the material's specular (liquid 1.6, frosted 0.55, solid 0.4)
 ) => {
     if (width <= 0 || height <= 0) return
 
@@ -121,7 +122,7 @@ export const drawSquircle = (
         // light capsule would silently take the dark branch. One ramp deletes the guess and
         // the footgun with it.
         const cx = x + drawW * 0.5
-        cr.setSource(glassRimGradient(cx, y, drawH, r))
+        cr.setSource(glassRimGradient(cx, y, drawH, r, rimScale))
     } else {
         const baseAlpha = borderColor ? borderColor.a : (borderWidth > 1.0 ? 0.12 : 0.10)
         const baseR = borderColor ? borderColor.r : 1

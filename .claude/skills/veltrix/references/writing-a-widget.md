@@ -243,3 +243,23 @@ imports that page. Keep options in GSettings and the page a thin set of rows ove
 `AtomicWidget` and `WidgetCatalogEntry` carry no GTK page builder: a function or a
 widget tree cannot travel to a separate Settings process (#571). An unknown widget id
 has no Configure button.
+
+## Desktop widgets + the gallery (2026-12-28)
+
+`locations` may include `"desktop"`: the widget then appears in the widget
+gallery (`surfaces/control-center/WidgetGallery.tsx`, opened from CC edit
+mode's "+" add-slot / Add pill, and from the desktop's Edit Widgets pill) and
+can be placed on the desktop (`surfaces/desktop-widgets/DesktopWidgets.tsx`,
+a BACKGROUND layer surface; S/M/L = 170² / 356×170 / 356², drag + × + size
+badge in edit mode, overscan margins in `core/desktop-widgets-logic.ts`).
+Desktop layout + editable-widget prefs (notes / custom text / custom command)
+persist in `~/.config/veltrix/desktop-widgets.json` via
+`core/DesktopWidgetStore.ts` — NOT GSettings, and the store must never import
+the registry (widgets import the store; that would cycle at boot). The pure
+rules (add/remove/move/resize/sanitize/argv parsing) live in
+`core/desktop-widgets-logic.ts` with headless tests beside it. A custom
+command is argv-only, never a shell. Empty CC cells in edit mode show ONE
+dashed "+" add-slot (faint outlines only during a drag) — painting every
+empty cell solid was the blank-cream-circles bug; an empty cell is not a
+widget and must never look like one. A widget whose `buildContent` throws
+renders icon + name, never a blank tile.

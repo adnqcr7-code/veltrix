@@ -67,8 +67,8 @@ DEADLINE_S = 30
 # veltrix-click reads the tail POSITIONALLY, so an omitted role has to be padded
 # with "" — drop it and the occurrence lands in the role slot, filtering for a
 # control whose role is "2" (which matches nothing, silently).
-CLICK_ARGS = '{"app":"nautilus","node":"Trash","occurrence":2}'
-CLICK_ARGV = ["app", "nautilus", "Trash", "", "2"]
+CLICK_ARGS = '{"app":"nautilus","node":"Documents","occurrence":2}'
+CLICK_ARGV = ["app", "nautilus", "Documents", "", "2"]
 
 # VELTRIX fork (Phase 0 fix): the hosted Anthropic/Gemini lanes are DELETED
 # with the Assistant's API-key path — the daemon has no Anthropic or Gemini
@@ -112,6 +112,34 @@ class Mock(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+    def do_GET(self):
+        # DuckDuckGo-lite fixture for web_search (VELTRIX_WEB_SEARCH_URL).
+        if "slow" in self.path:
+            import time; time.sleep(10)
+        if "empty" in self.path:
+            body = b"<html><body>no results here</body></html>"
+            self.send_response(200); self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        if "bing" in self.path:
+            body = ("<html><body><ol><li class=\"b_algo\"><h2>"
+                    "<a href=\"https://example.org/fallback\">Fallback Result</a></h2>"
+                    "<p>From the fallback backend.</p></li></ol></body></html>").encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        body = (
+            "<html><body><table>"
+            "<tr><td><a rel='nofollow' href='//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fveltrix&rut=x' class='result-link'>Veltrix Desktop</a></td></tr>"
+            "<tr><td class='result-snippet'>A Wayland desktop environment.</td></tr>"
+            "<tr><td><a rel='nofollow' href='https://example.org/two' class='result-link'>Second Result</a></td></tr>"
+            "<tr><td class='result-snippet'>Another snippet.</td></tr>"
+            "</table></body></html>"
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         Mock.hits += 1
@@ -195,6 +223,40 @@ class Mock(BaseHTTPRequestHandler):
                 send(self._chunk(delta={"role": "assistant", "content": FINAL[:1]}))
                 send(self._chunk(delta={"content": FINAL[1:]}))
                 send(self._chunk(finish="stop"))
+        elif Mock.mode == "web":
+            # "search X" then "open it in my browser": web_search reads the
+            # DDG-lite fixture (do_GET), open_in_browser hits the stub opener.
+            if tool_results == 0:
+                call_tool("web_search", '{"query":"veltrix desktop"}', "call_search")
+            elif tool_results == 1:
+                call_tool("open_in_browser", '{"query":"veltrix desktop"}', "call_open")
+            else:
+                send(self._chunk(delta={"role": "assistant", "content": FINAL}))
+                send(self._chunk(finish="stop"))
+        elif Mock.mode == "see":
+            if tool_results == 0:
+                call_tool("see_screen", "{}", "call_see")
+            else:
+                send(self._chunk(delta={"role": "assistant", "content": FINAL}))
+                send(self._chunk(finish="stop"))
+        elif Mock.mode == "confirm_delete":
+            if tool_results == 0:
+                call_tool("click_app", '{"app":"nautilus","node":"Delete"}', "call_del")
+            else:
+                send(self._chunk(delta={"role": "assistant", "content": FINAL}))
+                send(self._chunk(finish="stop"))
+        elif Mock.mode == "password":
+            if tool_results == 0:
+                call_tool("type_text", '{"app":"firefox","text":"hunter2"}', "call_pw")
+            else:
+                send(self._chunk(delta={"role": "assistant", "content": FINAL}))
+                send(self._chunk(finish="stop"))
+        elif Mock.mode == "locked":
+            if tool_results == 0:
+                call_tool("see_screen", "{}", "call_lock")
+            else:
+                send(self._chunk(delta={"role": "assistant", "content": FINAL}))
+                send(self._chunk(finish="stop"))
         elif not has_tool_result:
             # Round 1: one tool_call, arguments split across two chunks (exercises
             # the daemon's partial-JSON accumulation).
@@ -233,7 +295,8 @@ def make_stub_ipc(bind: Path):
         "\"agentNewConversation\":{\"desc\":\"End the conversation and begin an empty one\"},\"widgetCatalog\":{\"desc\":\"Settings catalogue control plane\"}}' ;;\n"
         "  describeConfig) printf '%s' "
         "'{\"appearance.accent\":{\"type\":\"string\",\"value\":\"purple\",\"writable\":true}}' ;;\n"
-        "  dumpState) printf '%s' '{\"overlays\":{},\"dark\":false}' ;;\n"
+        "  dumpState) if [ -n \"$VELTRIX_TEST_LOCKED\" ]; then printf '%s' '{\"overlays\":{},\"flags\":{\"locked\":true}}'; else printf '%s' '{\"overlays\":{},\"dark\":false,\"flags\":{\"locked\":false}}'; fi ;;\n"
+        "  listWindows) printf '%s' '[{\"class\":\"firefox\",\"title\":\"Example\",\"at\":[10,20],\"size\":[1200,800],\"focused\":true}]' ;;\n"
         "  getConfig) printf '%s' '{\"appearance.accent\":\"purple\"}' ;;\n"
         "  setConfig) printf '%s' 'appearance.accent = blue' ;;\n"
         "  *) printf '%s' '{}' ;;\n"
@@ -270,6 +333,13 @@ LONG_LINK = "list item#" + ("verbose accessible name " * 12)
 STUB_A11Y = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys
 pathlib.Path(os.environ["VELTRIX_TEST_ARGV"], "veltrix-a11y.json").write_text(json.dumps(sys.argv[1:]))
+if os.environ.get("VELTRIX_TEST_PASSWORD"):
+    print(json.dumps({"source": "atspi", "app": sys.argv[1] if sys.argv[1:] else "",
+        "count": 1, "nodes": [{"id": "Password", "role": "password text",
+        "type": "password text", "text": None, "states": ["focused", "showing"],
+        "actions": [], "visible": True, "window": "Sign in",
+        "bounds": {"x": 1, "y": 2, "w": 200, "h": 30}, "path": "frame"}]}))
+    raise SystemExit
 if not sys.argv[1:]:
     print(json.dumps({"error": "computer-use is disabled — enable it in Settings → AI"}))
     raise SystemExit
@@ -288,6 +358,16 @@ print(json.dumps({"source": "atspi", "app": sys.argv[1],
 
 
 def make_stub_helpers(bind: Path):
+    # veltrix-type recorder (password scenario asserts it is NEVER called).
+    p = bind / "veltrix-type"
+    p.write_text(STUB_HELPER.replace("@NAME@", "veltrix-type")
+                 .replace("@REPLY@", repr({"ok": True})))
+    p.chmod(0o755)
+    # Browser opener recorder for open_in_browser.
+    p = bind / "stub-opener"
+    p.write_text(STUB_HELPER.replace("@NAME@", "stub-opener")
+                 .replace("@REPLY@", repr({"ok": True})))
+    p.chmod(0o755)
     # A successful pointer action, the shape veltrix-click prints.
     p = bind / "veltrix-click"
     p.write_text(STUB_HELPER.replace("@NAME@", "veltrix-click")
@@ -300,19 +380,19 @@ def make_stub_helpers(bind: Path):
 
 def drive_daemon(port: int,
                  ai_extra: dict | None = None, argv_rec: Path | None = None,
-                 prompt: str = "make the accent blue"):
+                 prompt: str = "make the accent blue",
+                 on_event=None, extra_env: dict | None = None):
     """Spawn a fresh daemon, send one user turn, return (events, stderr_lines)."""
     tmp = Path(tempfile.mkdtemp(prefix="veltrix-agent-test-"))
     try:
         (tmp / "veltrix").mkdir()
-        # Empty provider → the keyring is never touched (no D-Bus in CI); the mock
-        # needs no key anyway.
-        # Ollama-only: the daemon's only wire lane is OpenAI-compatible, and
-        # its endpoint is the fixed localhost one — pointed here at the mock
-        # server's port. No hosted provider is ever configured.
+        # Provider "ollama" with a loopback endpoint pointed at the mock:
+        # the daemon pins hosts per provider (Kilo gateway or loopback), and
+        # loopback is the honoured dev/test override. The keyring is never
+        # touched on the ollama lane (no D-Bus in CI); the mock needs no key.
         write_ai_settings(tmp, {
             "brainBackend": "openai",
-            "brainProvider": "",
+            "brainProvider": "ollama",
             "brainModel": "mock",
             "brainEndpoint": f"http://127.0.0.1:{port}/v1",
             **(ai_extra or {}),
@@ -320,8 +400,7 @@ def drive_daemon(port: int,
         bind = tmp / "bin"
         bind.mkdir()
         make_stub_ipc(bind)
-        if argv_rec:
-            make_stub_helpers(bind)
+        make_stub_helpers(bind)
         env = dict(os.environ)
         env["XDG_CONFIG_HOME"] = str(tmp)
         env["GSETTINGS_BACKEND"] = "keyfile"
@@ -333,9 +412,12 @@ def drive_daemon(port: int,
         # the test off the developer's own conversation.
         env["XDG_STATE_HOME"] = str(tmp / "state")
         env["PATH"] = f"{bind}:{env.get('PATH', '')}"
+        env["VELTRIX_WEB_SEARCH_URL"] = f"http://127.0.0.1:{port}/lite/"
+        env["VELTRIX_BROWSER_OPENER"] = str(bind / "stub-opener")
+        if extra_env:
+            env.update(extra_env)
         env.setdefault("LANG", "en_US.UTF-8")
-        if argv_rec:
-            env["VELTRIX_TEST_ARGV"] = str(argv_rec)
+        env["VELTRIX_TEST_ARGV"] = str(argv_rec or tmp)
 
         proc = subprocess.Popen(
             ["gjs", "-m", str(DAEMON)],
@@ -356,6 +438,17 @@ def drive_daemon(port: int,
                 except Exception:
                     continue
                 events.append(ev)
+                # Confirmation cards: no shell in CI, so default-approve;
+                # a scenario handler overrides (deny / grant / cancel).
+                if ev.get("t") == "confirm":
+                    if on_event:
+                        on_event(proc, ev)
+                    else:
+                        proc.stdin.write(json.dumps(
+                            {"t": "confirmResult", "id": ev.get("id"), "ok": True}) + "\n")
+                        proc.stdin.flush()
+                elif on_event:
+                    on_event(proc, ev)
                 if ev.get("t") in ("done", "error"):
                     done.set()
 
@@ -540,13 +633,32 @@ def main():
         #  (2) The argv handed to the helper is what the helper's positional CLI
         #      means. Getting it wrong aims at a different control while every
         #      layer still reports success.
+        # Owner, 2026-12-28: tools are ALWAYS offered (a model never told
+        # about them answers "I can't"); the gate is at EXECUTION — first
+        # use raises a per-session grant card, denial runs nothing.
         Mock.reset("computer_use")
-        events, stderr_lines = drive_daemon(port, prompt="empty the trash in files")
-        problems = []
-        offered = [t for t in Mock.last_tools if t in ("query_app", "click_app", "do_app_action")]
-        if offered:
-            problems.append(f"computer-use tools offered with both gates OFF: {offered}")
-        report("computer-use: not offered while gated off", problems, events, stderr_lines)
+        argv_rec = Path(tempfile.mkdtemp(prefix="veltrix-agent-argv-"))
+        try:
+            def deny_grant(proc, ev):
+                if ev.get("t") == "confirm":
+                    proc.stdin.write(json.dumps(
+                        {"t": "confirmResult", "id": ev.get("id"), "ok": False}) + "\n")
+                    proc.stdin.flush()
+            events, stderr_lines = drive_daemon(
+                port, argv_rec=argv_rec, prompt="click Documents in files",
+                on_event=deny_grant)
+            problems = []
+            for expected in ("query_app", "click_app", "web_search", "open_in_browser", "see_screen"):
+                if expected not in Mock.last_tools:
+                    problems.append(f"{expected} not offered with gates off — the model will say it can't")
+            if not any(e.get("t") == "confirm" and e.get("kind") == "grant" for e in events):
+                problems.append("no per-session grant card was raised")
+            if (argv_rec / "veltrix-click.json").exists():
+                problems.append("helper ran despite the grant being declined")
+            report("computer-use: offered always, grant card gates execution",
+                   problems, events, stderr_lines)
+        finally:
+            shutil.rmtree(argv_rec, ignore_errors=True)
 
         # ── Scenario 4b: a HIDDEN action is unreachable, not merely unlisted ──
         # `agentNewConversation` discards the conversation the model is standing
@@ -697,6 +809,141 @@ def main():
             report("computer-use: offered when gated on, argv + refusal honest", problems, events, stderr_lines)
         finally:
             shutil.rmtree(argv_rec, ignore_errors=True)
+
+        # ── Web: "search X" reads results; "in my browser" opens it ────────
+        Mock.reset("web")
+        argv_rec = Path(tempfile.mkdtemp(prefix="veltrix-agent-argv-"))
+        try:
+            events, stderr_lines = drive_daemon(port, argv_rec=argv_rec,
+                                                prompt="search veltrix desktop, then open it in my browser")
+            problems = []
+            results = [str(m.get("content", "")) for m in Mock.last_messages if m.get("role") == "tool"]
+            if not any("Veltrix Desktop" in r and "example.org/veltrix" in r for r in results):
+                problems.append(f"web_search results never reached the model: {results}")
+            opener = argv_rec / "stub-opener.json"
+            for _ in range(50):  # detached opener: give it a beat to land
+                if opener.exists():
+                    break
+                import time; time.sleep(0.1)
+            if not opener.exists():
+                problems.append("open_in_browser never invoked the opener")
+            elif "duckduckgo.com/?q=veltrix%20desktop" not in opener.read_text():
+                problems.append(f"opener got the wrong URL: {opener.read_text()}")
+            report("web: search reads results, browser opens the query",
+                   problems, events, stderr_lines)
+        finally:
+            shutil.rmtree(argv_rec, ignore_errors=True)
+
+        # ── see_screen: screenshot reaches the model as an image ───────────
+        # Web fallback: primary bot-walled, fallback backend answers.
+        Mock.reset("web")
+        events, stderr_lines = drive_daemon(
+            port, prompt="search veltrix desktop",
+            extra_env={"VELTRIX_WEB_SEARCH_URL": f"http://127.0.0.1:{port}/empty/",
+                       "VELTRIX_WEB_SEARCH_FALLBACK_URL": f"http://127.0.0.1:{port}/bing/"})
+        problems = []
+        results = [str(m.get("content", "")) for m in Mock.last_messages if m.get("role") == "tool"]
+        if not any("Fallback Result" in r for r in results):
+            problems.append(f"fallback backend results missing: {results}")
+        report("web: fallback backend when primary is bot-walled",
+               problems, events, stderr_lines)
+
+        Mock.reset("see")
+        # Minimal valid 8x8 PNG for the stub grim (VELTRIX_SCREENSHOT_CMD).
+        import struct, zlib
+        def png_chunk(tag, data):
+            c = struct.pack(">I", len(data)) + tag + data
+            return c + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+        raw = b"".join(b"\x00" + b"\x20\x60\xff" * 8 for _ in range(8))
+        fixture = Path(tempfile.mkdtemp(prefix="veltrix-see-")) / "shot.png"
+        fixture.write_bytes(b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0))
+            + png_chunk(b"IDAT", zlib.compress(raw)) + png_chunk(b"IEND", b""))
+        events, stderr_lines = drive_daemon(
+            port,
+            ai_extra={"allowComputerUse": True, "allowComputerControl": True,
+                      "allowScreenshot": True},
+            prompt="what is on my screen?",
+            extra_env={"VELTRIX_SCREENSHOT_CMD": f"cp {fixture}"})
+        problems = []
+        img = [m for m in Mock.last_messages if isinstance(m.get("content"), list)
+               and any(part.get("type") == "image_url" for part in m["content"])]
+        if not img:
+            problems.append("no image_url reached the model — see_screen has no eyes")
+        report("see_screen: screenshot attached as vision input",
+               problems, events, stderr_lines)
+
+        # ── Confirmation gate: Delete asks first; a no runs nothing ────────
+        Mock.reset("confirm_delete")
+        argv_rec = Path(tempfile.mkdtemp(prefix="veltrix-agent-argv-"))
+        try:
+            def deny_action(proc, ev):
+                if ev.get("t") == "confirm":
+                    proc.stdin.write(json.dumps(
+                        {"t": "confirmResult", "id": ev.get("id"), "ok": False}) + "\n")
+                    proc.stdin.flush()
+            events, stderr_lines = drive_daemon(
+                port,
+                ai_extra={"allowComputerUse": True, "allowComputerControl": True},
+                argv_rec=argv_rec, prompt="delete that file", on_event=deny_action)
+            problems = []
+            if not any(e.get("t") == "confirm" and e.get("kind") == "action" for e in events):
+                problems.append("no confirmation card for a Delete click")
+            if (argv_rec / "veltrix-click.json").exists():
+                problems.append("Delete click ran despite the card being declined")
+            report("safety: confirmation gate blocks delete",
+                   problems, events, stderr_lines)
+        finally:
+            shutil.rmtree(argv_rec, ignore_errors=True)
+
+        # ── Password field: typing refused, helper never runs ──────────────
+        Mock.reset("password")
+        argv_rec = Path(tempfile.mkdtemp(prefix="veltrix-agent-argv-"))
+        try:
+            events, stderr_lines = drive_daemon(
+                port,
+                ai_extra={"allowComputerUse": True, "allowComputerControl": True},
+                argv_rec=argv_rec, prompt="type my password",
+                extra_env={"VELTRIX_TEST_PASSWORD": "1"})
+            problems = []
+            if (argv_rec / "veltrix-type.json").exists():
+                problems.append("veltrix-type ran into a focused password field")
+            results = [str(m.get("content", "")) for m in Mock.last_messages if m.get("role") == "tool"]
+            if not any("password" in r.lower() for r in results):
+                problems.append(f"no plain password hand-back reached the model: {results}")
+            report("safety: password-field refusal",
+                   problems, events, stderr_lines)
+        finally:
+            shutil.rmtree(argv_rec, ignore_errors=True)
+
+        # ── Lockscreen: see_screen refused while locked ────────────────────
+        Mock.reset("locked")
+        events, stderr_lines = drive_daemon(
+            port,
+            ai_extra={"allowComputerUse": True, "allowComputerControl": True,
+                      "allowScreenshot": True},
+            prompt="what is on screen?",
+            extra_env={"VELTRIX_TEST_LOCKED": "1",
+                       "VELTRIX_SCREENSHOT_CMD": "false"})
+        problems = []
+        results = [str(m.get("content", "")) for m in Mock.last_messages if m.get("role") == "tool"]
+        if not any("locked" in r.lower() for r in results):
+            problems.append(f"lockscreen refusal missing: {results}")
+        report("safety: lockscreen refusal", problems, events, stderr_lines)
+
+        # ── STOP mid-action: cancel kills a slow tool, turn ends stopped ───
+        Mock.reset("web")
+        def stop_on_tool(proc, ev):
+            if ev.get("t") == "tool":
+                proc.stdin.write(json.dumps({"t": "cancel"}) + "\n")
+                proc.stdin.flush()
+        events, stderr_lines = drive_daemon(
+            port, prompt="search something slow", on_event=stop_on_tool,
+            extra_env={"VELTRIX_WEB_SEARCH_URL": f"http://127.0.0.1:{port}/lite/?slow=1&"})
+        problems = []
+        if not any(e.get("t") == "stopped" for e in events):
+            problems.append(f"no stopped event after cancel mid-tool: {[e.get('t') for e in events]}")
+        report("safety: STOP halts mid-action", problems, events, stderr_lines)
 
         return 1 if failures else 0
     finally:

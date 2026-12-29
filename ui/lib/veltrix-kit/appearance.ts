@@ -50,6 +50,16 @@ export interface KitAppearance {
     /** The glass material's haze (#674, `frostedFill`), for glass the kit paints itself —
      *  tooltips and menus (default: 0, none). */
     glassFrost?: () => number
+    /** The effective material (Settings → Appearance → Material, resolved:
+     *  never `auto`, and `solid` while reduce transparency is on). Cairo
+     *  painters ask `materialSpecular`/`materialEdge` below rather than
+     *  branching on the name (default: "glass", the shipped look). */
+    materialEffective?: () => string
+    /** Multiplier on the Fresnel rim ramp (liquid 1.6, glass 1, frosted 0.55,
+     *  solid 0.4 — `MATERIALS` in platform/theme-tokens.ts). */
+    materialSpecular?: () => number
+    /** The painted lens edge (`drawGlassEdgeLight` params) for this material. */
+    materialEdge?: () => { width: number; alpha: number; clear: number }
     /** Whether shell chrome is dark (default: follows surfaceIsDark). Given the widget
      *  being painted, the shell answers for the SURFACE it sits in — one surface can wear
      *  the other skin (the dock follows the mode, Hyalo's ink) — so pass it whenever there is one. */
@@ -72,6 +82,9 @@ const FALLBACK: KitAppearance = {
     overlayOpacity: () => 0.55,
     reduceTransparency: () => false,
     glassFrost: () => 0,
+    materialEffective: () => "glass",
+    materialSpecular: () => 1,
+    materialEdge: () => ({ width: 10, alpha: 0.12, clear: 0.7 }),
     chromeIsDark: () => false,
 }
 

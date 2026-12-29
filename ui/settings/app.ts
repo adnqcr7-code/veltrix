@@ -7,7 +7,9 @@ import { applyCrispFontRendering } from "../lib/veltrix-kit/platform/font-render
 import GLib from "gi://GLib"
 import Gio from "gi://Gio"
 import Gtk from "gi://Gtk?version=4.0"
+import Gdk from "gi://Gdk?version=4.0"
 import Settings from "../shell/surfaces/settings/Settings"
+import { openShortcutsWindow } from "./ShortcutsWindow"
 import { bindSettingsCursorRefresh } from "../shell/common/CursorRefresh"
 import { currentLocale } from "../shell/core/i18n"
 import { applyLocaleDirection } from "../lib/rtl"
@@ -64,9 +66,30 @@ app.start({
             // this, a cursor-size drag repaints nothing while the pointer sits in
             // Settings, and the change reads as dead. See common/CursorRefresh.ts.
             bindSettingsCursorRefresh(window)
+            // The keyboard-shortcut cheat sheet (ShortcutsWindow.ts): F1 or
+            // Ctrl+/ while Settings is focused. Attached here, in the
+            // Settings process, so the sheet needs no shell-side wiring;
+            // the D-Bus verb below is the same door for a future button.
+            const shortcutKeys = new Gtk.EventControllerKey()
+            shortcutKeys.connect("key-pressed", (_: any, keyval: number, _code: number, state: Gdk.ModifierType) => {
+                const ctrl = (state & Gdk.ModifierType.CONTROL_MASK) !== 0
+                if (keyval === Gdk.KEY_F1 || (ctrl && (keyval === Gdk.KEY_slash || keyval === Gdk.KEY_question))) {
+                    openShortcutsWindow(compositor.kind, window)
+                    return true
+                }
+                return false
+            })
+            window.add_controller(shortcutKeys)
             window.connect("close-request", () => { Gio.Settings.sync(); catalog.dispose(); app.quit(); return false })
+            // ⚠️ Hiding is MINIMIZING, not closing (2026-12-28): the yellow
+            // traffic light hides the window, and this handler used to quit
+            // the app on any hide — minimize WAS close, page state and all.
+            // Quit belongs to close-request above alone; a hidden Settings
+            // stays alive and the dock/launcher activate presents it again
+            // (`raise`). Sync on hide so a minimized-then-killed process
+            // still leaves its settings written.
             window.connect("notify::visible", () => {
-                if (window && !window.visible) { Gio.Settings.sync(); catalog.dispose(); app.quit() }
+                if (window && !window.visible) Gio.Settings.sync()
             })
             raise()
         })()
@@ -80,6 +103,8 @@ app.start({
                     if (verb === "queryUI") return JSON.stringify(queryUI(id))
                     if (verb === "page") {
                         if (!id || !win.navigateToPage(id)) response = `unknown page: ${id ?? ""} — valid: ${win.pageIds.join(", ")}`
+                    } else if (verb === "shortcuts") {
+                        openShortcutsWindow(compositor.kind, window)
                     } else if (verb === "app") {
                         if (!id) response = "usage: settingsApp <desktop-id>"
                         else if (!win.navigateToApp(id)) response = `no page for app: ${id} — Settings shows the list of apps`

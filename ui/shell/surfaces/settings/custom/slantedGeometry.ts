@@ -9,6 +9,13 @@
 // previous one's right edge by SLANT_OVERLAP, so the strip reads as one
 // continuous slanted band, not a row of separate rectangles.
 //
+// ONE row, horizontally scrollable (owner, 2026-12-28). It was two rows
+// laid out at their natural width — 12 panels ≈ 1037px inside an 800px
+// content pane — so the strip painted past both edges of its card and off
+// the window. A single row inside a Gtk.ScrolledWindow cannot do that:
+// the scroller's minimum width is small, the strip's natural width is the
+// scrollable content, and every panel is reachable by scrolling.
+//
 // No imports at all: this module is pure math, so a probe can drive it
 // without GTK, GJS or a display.
 
@@ -16,12 +23,11 @@ export const SLANT_PANEL_W = 110
 export const SLANT_PANEL_H = 62
 export const SLANT_SHIFT = 25
 export const SLANT_OVERLAP = 28
-export const SLANT_ROW_GAP = 8
 
 export interface SlantedPanel {
     /** Index into the paths array. */
     index: number
-    /** 0 = top row, 1 = bottom row. */
+    /** Always 0: the strip is a single row. Kept for the draw/hit code. */
     row: number
     /** Panel origin: the TOP edge's left corner x, within the widget. */
     x: number
@@ -38,36 +44,32 @@ export function slantedRowWidth(n: number): number {
     return SLANT_PANEL_W + (n - 1) * (SLANT_PANEL_W - SLANT_OVERLAP) + SLANT_SHIFT
 }
 
-/** Height the whole gallery needs: one row, or two with a gap. */
+/** Height the strip needs: exactly one panel row. */
 export function slantedGalleryHeight(count: number): number {
-    if (count <= 0) return 0
-    return count === 1 ? SLANT_PANEL_H : 2 * SLANT_PANEL_H + SLANT_ROW_GAP
+    return count <= 0 ? 0 : SLANT_PANEL_H
 }
 
-/** Lay out `count` panels in two rows (first row takes the ceiling half),
- *  centred in `width`. Panels come back in draw order (left to right, top
- *  row first) — a later panel paints over the previous one's right edge. */
+/** Lay out `count` panels in ONE row. When the allocated `width` is wider
+ *  than the strip (few wallpapers, wide pane) the row centres; when it is
+ *  narrower the row starts at 0 and the scroller owns the rest — panels
+ *  are never squeezed or painted outside the widget. Panels come back in
+ *  draw order (left to right) — a later panel paints over the previous
+ *  one's right edge. */
 export function layoutSlantedPanels(count: number, width: number): SlantedPanel[] {
     const panels: SlantedPanel[] = []
     if (count <= 0) return panels
-    const first = Math.ceil(count / 2)
-    const rows = [first, count - first]
-    rows.forEach((n, row) => {
-        if (n <= 0) return
-        const y = row * (SLANT_PANEL_H + SLANT_ROW_GAP)
-        const x0 = Math.max(0, (width - slantedRowWidth(n)) / 2)
-        for (let i = 0; i < n; i++) {
-            panels.push({
-                index: row === 0 ? i : first + i,
-                row,
-                x: x0 + i * (SLANT_PANEL_W - SLANT_OVERLAP),
-                y,
-                w: SLANT_PANEL_W,
-                h: SLANT_PANEL_H,
-                slant: SLANT_SHIFT,
-            })
-        }
-    })
+    const x0 = Math.max(0, (width - slantedRowWidth(count)) / 2)
+    for (let i = 0; i < count; i++) {
+        panels.push({
+            index: i,
+            row: 0,
+            x: x0 + i * (SLANT_PANEL_W - SLANT_OVERLAP),
+            y: 0,
+            w: SLANT_PANEL_W,
+            h: SLANT_PANEL_H,
+            slant: SLANT_SHIFT,
+        })
+    }
     return panels
 }
 

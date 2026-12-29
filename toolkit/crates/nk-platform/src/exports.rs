@@ -122,20 +122,29 @@ impl Exports {
                     && s["dark"] == a.dark
                     && s["reduceTransparency"] == a.reduce_transparency
                     && s["windowBackground"] == *a.window_background
+                    // An export from before the material choice has no such
+                    // field; its one set per combination is the glass one.
+                    && (s["material"].is_null() || s["material"] == *a.material)
             })
             .ok_or_else(|| format!("no colour set for {a:?}"))?;
-        let by_mode = |export: &str, v: &'_ Json| -> Result<usize, String> {
-            v["variants"]
+        // glass.json variants carry the material; components.json variants do
+        // not (component looks are the mode's, not the material's). An older
+        // export has no material field anywhere: fall back to mode-only.
+        let by_mode = |export: &str, v: &'_ Json, material: bool| -> Result<usize, String> {
+            let variants = v["variants"]
                 .as_array()
-                .ok_or_else(|| format!("{export} has no variants"))?
+                .ok_or_else(|| format!("{export} has no variants"))?;
+            let mode = |v: &Json| {
+                v["dark"] == a.dark && v["reduceTransparency"] == a.reduce_transparency
+            };
+            variants
                 .iter()
-                .position(|v| {
-                    v["dark"] == a.dark && v["reduceTransparency"] == a.reduce_transparency
-                })
+                .position(|v| mode(v) && (!material || v["material"] == *a.material))
+                .or_else(|| variants.iter().position(mode))
                 .ok_or_else(|| format!("{export} has no variant for {a:?}"))
         };
-        let glass = by_mode("glass.json", &self.glass)?;
-        let components = by_mode("components.json", &self.components)?;
+        let glass = by_mode("glass.json", &self.glass, true)?;
+        let components = by_mode("components.json", &self.components, false)?;
         Ok(Tokens {
             colors: set["tokens"]
                 .as_object()
@@ -234,6 +243,7 @@ mod tests {
                             dark,
                             reduce_transparency: reduce,
                             window_background: level.into(),
+                            material: "glass".into(),
                             reduced_motion: false,
                             font: "Inter 11".into(),
                             text_scale: 1.0,
@@ -253,6 +263,7 @@ mod tests {
             dark: true,
             reduce_transparency: false,
             window_background: "opaque".into(),
+            material: "glass".into(),
             reduced_motion: false,
             font: "Inter 11".into(),
             text_scale: 1.0,

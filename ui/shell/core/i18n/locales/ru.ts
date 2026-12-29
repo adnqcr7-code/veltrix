@@ -521,6 +521,10 @@ export default {
     "settings.network.ap.connecting": "Подключение…",
     "settings.network.ap.label.error": "Ошибка",
     "settings.network.ap.scan": "Сканировать",
+    "settings.network.ap.scanning": "Scanning…",
+    "settings.network.ap.scan-failed": "Couldn't scan for networks",
+    "settings.network.wifi.toggle-failed": "Couldn't change Wi-Fi",
+    "settings.network.ap.disconnect-failed": "Couldn't disconnect",
     "settings.network.ap.empty": "Сети не найдены. Нажмите «Сканировать», чтобы найти.",
     "settings.network.ap.forget": "Забыть эту сеть",
     "settings.network.ap.details": "Сведения о сети",
@@ -611,6 +615,7 @@ export default {
     "prism.no-results": "Нет результатов по запросу «{query}»",
 
     // Workspace Overview
+    "overview.minimized": "Свёрнуто",
     "overview.workspace": "Рабочий стол",
     "overview.empty": "Пусто",
 

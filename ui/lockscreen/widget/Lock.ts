@@ -4,8 +4,16 @@ import app from "../../lib/veltrix-kit/platform/host"
 import Gtk4LayerShell from "gi://Gtk4LayerShell"
 import LockCard from "./LockCard"
 import PowerBar from "./PowerBar"
-import Clock from "./Clock"
-import { resolveWallpaper } from "../../lib/wallpaper"
+import Clock, { readRegionConfig } from "./Clock"
+import { DepthClock } from "../../lib/depth-clock"
+import { readLockDepthConfig, depthCutoutFor } from "../../lib/lock-depth"
+import { readLockLayout } from "../../lib/lock-layout"
+import { applyLockLayout, playLayoutEntrance, type LayoutElements } from "../../lib/lock-layout-apply"
+import { stackPowerBar } from "./PasswordPill"
+import { resolveWallpaper, resolveWallpaperScaling, readWallpaperConfig } from "../../lib/wallpaper"
+import { paintWallpaper } from "../../lib/wallpaper-paint"
+import { cairoDraw } from "../../lib/veltrix-kit/platform/cairo-draw"
+import GdkPixbuf from "gi://GdkPixbuf"
 import { setCapsuleBackdrop } from "../../lib/veltrix-kit/platform/glass-capsule"
 import { playExit } from "../../lib/entrance"
 import GLib from "gi://GLib"
@@ -52,31 +60,58 @@ function buildWindow(onUnlock: () => void): Gtk.ApplicationWindow {
   // the session), so the window stays transparent and the capsules' glass is Hyalo's, over
   // the real wallpaper. On Hyprland nothing is drawn behind a lock surface: it paints its own.
   const compositorDrawsWallpaper = !!GLib.getenv("HYALO_SOCKET")
+  // Same scaling as the desktop (mode + focal from the wallpaper config,
+  // keyed by the SOURCE path — an animated wallpaper paints its still
+  // here but keeps its own framing), painted per monitor at that
+  // monitor's exact size: Fill crops, Fit letterboxes over blur, Tile
+  // repeats — never a stretch nobody chose. Gtk.Picture COVER was the
+  // old paint: right for Fill-centre, wrong for every other mode.
+  const scaling = resolveWallpaperScaling(readWallpaperConfig().path ?? wallpaperPath)
   const fill: Gtk.Widget = wallpaperPath && !compositorDrawsWallpaper
     ? (() => {
-        const pic = new Gtk.Picture({ hexpand: true, vexpand: true, content_fit: Gtk.ContentFit.COVER })
-        pic.set_filename(wallpaperPath)
-        return pic
+        try {
+          const raw = GdkPixbuf.Pixbuf.new_from_file(wallpaperPath)
+          const pixbuf = raw.apply_embedded_orientation() ?? raw
+          const area = new Gtk.DrawingArea({ hexpand: true, vexpand: true })
+          area.set_draw_func(cairoDraw((_a: any, cr: any, dw: number, dh: number) =>
+            paintWallpaper(cr, pixbuf, dw, dh, scaling.fit, scaling.focal)))
+          return area
+        } catch {
+          const pic = new Gtk.Picture({ hexpand: true, vexpand: true, content_fit: Gtk.ContentFit.COVER })
+          pic.set_filename(wallpaperPath)
+          return pic
+        }
       })()
     : new Gtk.Box({ hexpand: true, vexpand: true, css_classes: ["greeter-backdrop"] })
 
-  const clockWidget = Clock()
-  clockWidget.halign = Gtk.Align.CENTER
-  clockWidget.valign = Gtk.Align.START
-  clockWidget.margin_top = 72
+  // Composition: free layout (ui/lib/lock-layout.ts, edited in Settings
+  // → Lock Screen → Customize), NO logo plate/wordmark (owner,
+  // 2026-12-28). Default layout = the macOS classic column this screen
+  // shipped with. Every element is clamped on-screen at apply time and
+  // the password field takes keyboard focus in any arrangement — see
+  // lock-layout-apply.ts for the auth-safety contract.
+  // Depth effect (ui/lib/lock-depth.ts): when enabled the hero is the
+  // huge gradient DepthClock, built from the depth config with the
+  // layout's clock size/style/colour folded in, and the wallpaper's
+  // foreground cutout layers OVER the clock but UNDER everything else.
+  const depthCfg = readLockDepthConfig("user")
+  const cutoutPath = depthCutoutFor(depthCfg, wallpaperPath)
+  const layout = readLockLayout("user")
+
+  const clockWidget: Gtk.Widget = depthCfg.enabled
+    ? DepthClock({
+        config: { ...depthCfg, size: Math.max(0.6, Math.min(1.5, layout.clock.size)),
+                  style: layout.clock.style, color: layout.clock.color },
+        readRegion: readRegionConfig,
+      })
+    : Clock()
 
   // The exit runs on EVERY monitor, not just the one that took the password, so
   // the fade targets are collected module-wide (`exitTargets`) and `buildWindow`
   // is called once per monitor. Without that, a two-screen setup would dissolve
   // one and hard-cut the other.
   const lockCard = LockCard(() => requestUnlock(onUnlock))
-  lockCard.halign = Gtk.Align.CENTER
-  lockCard.valign = Gtk.Align.CENTER
-
-  const powerBar = PowerBar()
-  powerBar.halign = Gtk.Align.CENTER
-  powerBar.valign = Gtk.Align.END
-  powerBar.margin_bottom = 40
+  const powerBar = stackPowerBar(PowerBar())
 
   const overlay = new Gtk.Overlay()
   overlay.set_child(fill)
@@ -89,9 +124,63 @@ function buildWindow(onUnlock: () => void): Gtk.ApplicationWindow {
   scrim.set_can_target(false)
   overlay.add_overlay(scrim)
 
-  overlay.add_overlay(clockWidget)
-  overlay.add_overlay(lockCard)
-  overlay.add_overlay(powerBar)
+  // macOS lock wallpaper reads blurred/dimmed behind the hero. The lock
+  // paints its own wallpaper (no compositor blur to borrow, and no blur
+  // threshold to respect — that invariant is the greeter's), so a flat dark
+  // veil over the sharp image is the honest approximation; the capsules
+  // still paint their own blurred glass above it. NOT on the greeter: there
+  // this alpha would cross ignore_alpha and frost a band across the login
+  // wallpaper (see .greeter-scrim in style.scss). can_target false, same
+  // load-bearing reason as the scrim.
+  const veil = new Gtk.Box({ hexpand: true, vexpand: true, css_classes: ["mac-lock-veil"] })
+  veil.set_can_target(false)
+  overlay.add_overlay(veil)
+
+  let targets: Gtk.Widget[]
+  if (lockCard.split) {
+    const elements: LayoutElements = {
+      clock: clockWidget,
+      avatar: lockCard.split.avatar,
+      identity: lockCard.split.identity,
+      pill: lockCard.split.pill,
+      extras: lockCard.split.extras,
+      power: powerBar,
+      entry: lockCard.entry,
+    }
+    const handle = applyLockLayout(elements, layout, {
+      scale: 1, authSurface: true, separateClockLayer: true,
+      clockWidthFrac: depthCfg.enabled ? 0.94 : undefined,
+    })
+    // Layer order IS the depth effect: wallpaper → clock → foreground
+    // cutout → identity/pill/power. Auth is never under the cutout.
+    overlay.add_overlay(handle.clockFixed)
+    if (cutoutPath) {
+      const fg = new Gtk.Picture({ hexpand: true, vexpand: true, content_fit: Gtk.ContentFit.COVER })
+      fg.set_filename(cutoutPath)
+      fg.set_can_target(false)
+      overlay.add_overlay(fg)
+    }
+    overlay.add_overlay(handle.fixed)
+    playLayoutEntrance(elements)
+    targets = [clockWidget, elements.avatar, elements.identity, elements.pill, powerBar]
+  } else {
+    // Card shape changed under splitAuthCard: classic column, still
+    // unlockable — layout customization is what is lost, never auth.
+    const column = new Gtk.Box({
+      orientation: Gtk.Orientation.VERTICAL, hexpand: true, vexpand: true,
+      margin_top: 64, margin_bottom: 28,
+    })
+    clockWidget.halign = Gtk.Align.CENTER
+    lockCard.column.halign = Gtk.Align.CENTER
+    powerBar.halign = Gtk.Align.CENTER
+    column.append(clockWidget)
+    column.append(new Gtk.Box({ vexpand: true }))
+    column.append(lockCard.column)
+    column.append(new Gtk.Box({ vexpand: true }))
+    column.append(powerBar)
+    overlay.add_overlay(column)
+    targets = [clockWidget, lockCard.column, powerBar]
+  }
 
   // The UI fades on unlock; the WALLPAPER and the scrim deliberately do not. The
   // lockscreen paints the same image the desktop does — the `surfaces` override in
@@ -99,7 +188,6 @@ function buildWindow(onUnlock: () => void): Gtk.ApplicationWindow {
   // not expose — so holding it makes the final cut a change of what is ON the
   // wallpaper rather than a change of everything. See ui/lib/entrance.ts for what
   // to revisit if per-surface wallpapers ever ship.
-  const targets = [clockWidget, lockCard, powerBar]
   exitTargets.push(...targets)
   // A monitor can leave while locked (hotplug), and its window is destroyed
   // with it. Its fade targets must leave too, or the unlock exit animates

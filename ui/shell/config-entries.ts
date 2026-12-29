@@ -17,9 +17,9 @@ import { getBundledWallpapers } from "../lib/wallpaper"
 import { registerConfig, type ConfigResult } from "./core/ConfigRegistry"
 import { AGENT_PROVIDERS } from "./core/AgentProviders"
 import Theme, { TEXT_SCALE_MIN, TEXT_SCALE_MAX } from "./core/ThemeManager"
-import { ACCENT_PALETTE, type WindowBackground } from "./core/VeltrixTheme"
+import { ACCENT_PALETTE, type Material, type WindowBackground } from "./core/VeltrixTheme"
 import NightLight from "./core/NightLightManager"
-import Wallpaper, { TRANSITION_LABELS, TRANSITIONS, ROTATION_LABELS, ROTATIONS, type TransitionType, type RotationType } from "./core/WallpaperManager"
+import Wallpaper, { TRANSITION_LABELS, TRANSITIONS, ROTATION_LABELS, ROTATIONS, FIT_LABELS, FITS, type TransitionType, type RotationType, type WallpaperFitMode } from "./core/WallpaperManager"
 import notifConfig from "./core/NotifConfig"
 import safetyConfig from "./core/SafetyConfig"
 import { halalAudioConfig } from "./core/HalalAudioConfig"
@@ -72,11 +72,10 @@ const currentKbLayoutId = (): string => keyboardId(inputConfig.kbLayout, inputCo
 const kbLayoutLabel = (id: string): string => keyboardById(id)?.label ?? id
 
 function brainProviderLabel(id: string): string {
-    // VELTRIX: Ollama (local) is the only provider. Anything else stored in
-    // a pre-fork config reads as its raw id, never as a hosted brand.
     if (!id) return t("settings.ai.brain.provider.off")
-    if (id === "ollama") return t("settings.ai.brain.provider.ollama")
-    return id
+    const key = `settings.ai.brain.provider.${id}` as const
+    const label = t(key as any)
+    return label === key ? id : label
 }
 
 const powerScreenOffLabel = (s: string): string => {
@@ -134,7 +133,8 @@ const onPowerCfg = (read: () => any) => (apply: (v: any) => void) => {
 }
 
 // The picker's own types (custom/appearance.ts) — what awww is asked to show.
-const WALLPAPER_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]
+// Static images plus moving wallpapers (MP4/WebM/GIF — core/AnimatedWallpaper).
+const WALLPAPER_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "video/mp4", "video/webm", "video/x-m4v", "video/quicktime"]
 
 function validWallpaper(raw: string): ConfigResult {
     let path = raw.trim()
@@ -145,7 +145,7 @@ function validWallpaper(raw: string): ConfigResult {
     if (!GLib.file_test(path, GLib.FileTest.IS_REGULAR)) return { ok: false, error: `no such file: ${path}` }
     const [type] = Gio.content_type_guess(path, null)
     const mime = Gio.content_type_get_mime_type(type) ?? type
-    if (!WALLPAPER_TYPES.includes(mime)) return { ok: false, error: `not a JPEG/PNG/GIF/WebP/AVIF image (${mime}): ${path}` }
+    if (!WALLPAPER_TYPES.includes(mime)) return { ok: false, error: `not a JPEG/PNG/GIF/WebP/AVIF image or MP4/WebM moving wallpaper (${mime}): ${path}` }
     return { ok: true, value: path }
 }
 
@@ -172,6 +172,16 @@ export function registerConfigEntries() {
         subscribe: onThemeCfg(() => Theme.isDark),
         ui: {
             i18n: "settings.appearance.dark-mode",
+        },
+    })
+    registerConfig("appearance.celebrationThemes", {
+        desc: "Celebration themes: a dated look (e.g. New Year, Dec 31-Jan 7) that applies only inside its window, only over the factory accent and shipped wallpaper, and expires back to your normal look. Your own accent or wallpaper always wins; turn this off to never see one.",
+        type: "boolean",
+        get: () => Theme.celebrationThemesEnabled,
+        set: v => Theme.setCelebrationThemesEnabled(v as boolean),
+        subscribe: onThemeCfg(() => Theme.celebrationThemesEnabled),
+        ui: {
+            i18n: "settings.appearance.celebration-themes",
         },
     })
     registerConfig("appearance.accent", {
@@ -203,6 +213,21 @@ export function registerConfigEntries() {
     // Veltrix's windows (toolkit/PHASE1.md D6, owner 2026-10-18): one choice, opaque by default.
     // The colour is the app's; the opacity and the blur under it are this level's
     // (WINDOW_BACKGROUNDS), drawn by the compositor — AppearanceSync writes them into Hyalo.
+    // The interface material (owner, 2026-12-28): Liquid Glass / Glass /
+    // Frosted / Solid / Auto, live everywhere. Reduce transparency wins.
+    registerConfig("appearance.material", {
+        desc: "The material of the interface — menu bar, dock, Control Center, Spotlight, notifications, widgets, Finder and Settings chrome, the Assistant. Liquid Glass: specular lensing edges over thinner glass. Glass: the shipped material (default). Frosted: thick and heavily blurred, readable over a white or light wallpaper. Solid: opaque. Auto: frosted over a bright wallpaper, glass over a dark one, recomputed when the wallpaper changes. Applies live, no restart. Ignored (solid) while accessibility.reduceTransparency is on.",
+        type: "enum",
+        enum: ["liquid", "glass", "frosted", "solid", "auto"],
+        get: () => Theme.material,
+        set: v => void Theme.setMaterial(v as Material),
+        subscribe: onThemeCfg(() => Theme.material),
+        ui: {
+            i18n: "settings.appearance.material",
+            control: "segmented",
+            optI18n: (v: string) => t(`settings.appearance.material.${v}` as any),
+        },
+    })
     registerConfig("appearance.windowBackground", {
         desc: "Veltrix's own windows (Settings, About, the installer and toolkit apps that follow the setting): opaque; tinted — the colour of what is behind comes through, heavily blurred, subtle; or translucent — less opaque and less blurred, what is behind shows. A window that lets anything through is always blurred. Separate from the interface's glass. Ignored (opaque) while accessibility.reduceTransparency is on. Other apps' translucent windows always get the translucent blur.",
         type: "enum",
@@ -326,18 +351,48 @@ export function registerConfigEntries() {
             optI18n: k => ROTATION_LABELS[k as RotationType] ?? k,
         },
     })
+    registerConfig("wallpaper.fit", {
+        desc: "How the wallpaper meets each monitor: fill (default; cover and crop around the focal point, aspect preserved), fit (whole image, letterboxed over a blurred copy), stretch (fill exactly, distorts — explicit only), centre (native size), or tile (native size repeated). Stored per wallpaper as well as globally; drag the Settings preview to move the fill focal point.",
+        type: "enum",
+        enum: FITS,
+        get: () => Wallpaper.fit,
+        set: v => Wallpaper.setFitMode(v as WallpaperFitMode),
+        subscribe: onWallpaperCfg(() => Wallpaper.fit),
+        ui: {
+            i18n: "settings.appearance.fit",
+            optI18n: k => FIT_LABELS[k as WallpaperFitMode] ?? k,
+        },
+    })
     // ── What Appearance's own controls change (toolkit/PHASE1.md D1 [A2]) ──────────
     // They had no key: the GTK Settings' custom builders call the services directly, so the
     // native Settings — which has no setting logic — could not reach them. No `ui`: each is
     // drawn by a named custom builder of the manifest, not by a generic row.
     registerConfig("wallpaper.current", {
-        desc: "The wallpaper image: an absolute path (or file:// URI) to a JPEG, PNG, GIF, WebP or AVIF file. The bundled wallpapers are offered in `catalogue`; any readable image of those types is accepted.",
+        desc: "The wallpaper: an absolute path (or file:// URI) to a JPEG, PNG, GIF, WebP or AVIF image, or an MP4/WebM/GIF moving wallpaper (muted, looping, pauses for fullscreen apps/lock/power-saver/load; reduce-motion shows its still frame). The bundled wallpapers are offered in `catalogue`.",
         type: "string",
         catalogue: () => getBundledWallpapers().filter(p => !p.includes("wallpaper-greeter")),
         validate: validWallpaper,
         get: () => Wallpaper.current,
         set: v => Wallpaper.setWallpaper(v as string, undefined, true),
         subscribe: onWallpaperCfg(() => Wallpaper.current),
+    })
+    registerConfig("wallpaper.movingFps", {
+        desc: "Frame-rate cap for a moving wallpaper (default 30). Sources above the cap are transcoded once into a muted cache copy; lower is kinder to the iGPU and battery.",
+        type: "enum",
+        enum: ["15", "24", "30", "60"],
+        get: () => String(Wallpaper.caps.fps),
+        set: v => Wallpaper.setCaps({ fps: Number(v) }),
+        subscribe: onWallpaperCfg(() => String(Wallpaper.caps.fps)),
+        ui: { i18n: "settings.appearance.moving-fps", optI18n: k => `${k} fps` },
+    })
+    registerConfig("wallpaper.movingResolution", {
+        desc: "Resolution cap for a moving wallpaper (default 1080p, sized for integrated graphics). 'source' plays the file at its own size; the frame-rate cap still applies.",
+        type: "enum",
+        enum: ["720p", "1080p", "1440p", "source"],
+        get: () => Wallpaper.caps.maxHeight === 0 ? "source" : `${Wallpaper.caps.maxHeight}p`,
+        set: v => Wallpaper.setCaps({ maxHeight: v === "source" ? 0 : parseInt(v as string, 10) }),
+        subscribe: onWallpaperCfg(() => Wallpaper.caps.maxHeight === 0 ? "source" : `${Wallpaper.caps.maxHeight}p`),
+        ui: { i18n: "settings.appearance.moving-resolution", optI18n: k => k === "source" ? "Source" : k },
     })
     for (const [key, which] of [["nightlight.scheduleFrom", "From"], ["nightlight.scheduleTo", "To"]] as const) {
         registerConfig(key, {
@@ -1139,8 +1194,19 @@ export function registerConfigEntries() {
             i18n: "settings.ai.assistant-glow",
         },
     })
+    registerConfig("ai.historyEnabled", {
+        desc: "Keep every Assistant conversation in local History (~/.local/state/veltrix/agent/conversations, 0600, never synced) so old chats can be reopened with their context. Off means chats are not written to disk at all. Toggle it in Settings → AI.",
+        type: "boolean",
+        writable: false,
+        get: () => agentConfig.historyEnabled,
+        set: v => agentConfig.setHistoryEnabled(v as boolean),
+        subscribe: onAiCfg(() => agentConfig.historyEnabled),
+        ui: {
+            i18n: "settings.ai.history",
+        },
+    })
     registerConfig("ai.brainProvider", {
-        desc: "Which provider the built-in Assistant talks to: '' (off) or 'ollama' (local Ollama, no key). Set it in Settings → AI.",
+        desc: "The main AI provider: 'kilo' (free, keyless, default), 'openai', 'anthropic', 'gemini', 'openrouter', 'groq', 'custom' (own key), 'ollama' (local, private) or '' (off, no network calls). Set it in Settings → AI.",
         type: "enum",
         enum: ["", ...AGENT_PROVIDERS.map(p => p.id)],
         writable: false,
@@ -1153,14 +1219,14 @@ export function registerConfigEntries() {
         },
     })
     registerConfig("ai.brainBackend", {
-        desc: "Wire protocol derived from the provider: '' (off) or 'openai' (OpenAI-compatible, local Ollama only). Read-only — pick a provider instead.",
+        desc: "Wire protocol derived from the provider: '' (off), 'openai', 'anthropic' or 'gemini'. Read-only — pick a provider instead.",
         type: "enum",
-        enum: ["", "openai"],
+        enum: ["", "openai", "anthropic", "gemini"],
         writable: false,
         get: () => agentConfig.brainBackend,
     })
     registerConfig("ai.brainModel", {
-        desc: "Model id the built-in Assistant talks to (a local Ollama model name, e.g. llama3.1). Set it in Settings → AI.",
+        desc: "Model id the built-in Assistant talks to. Empty = automatic (Kilo free-model rotation, or the first installed Ollama model). Set it in Settings → AI.",
         type: "string",
         writable: false,
         get: () => agentConfig.brainModel,

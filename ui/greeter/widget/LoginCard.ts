@@ -1,4 +1,5 @@
 import Gtk from "gi://Gtk?version=4.0"
+import GLib from "gi://GLib"
 import Gdk from "gi://Gdk?version=4.0"
 import app from "../../lib/veltrix-kit/platform/host"
 import { getSessions } from "../lib/sessions"
@@ -6,12 +7,16 @@ import { getUsers, type User } from "../../lib/users"
 import { greeterPrefs, savePrefs } from "../lib/greeter-prefs"
 import { makeAvatar } from "../../lib/avatar"
 import { greetdLogin, AuthError } from "../lib/greetd"
+import { isFaillockMessage } from "../lib/greetd-conversation"
+import { parseSessionFailure } from "../lib/session-failure"
 import { withGlassCapsule } from "../../lib/veltrix-kit/platform/glass-capsule"
 import { buildAuthCard } from "../../lib/auth-card"
 import { VeltrixDropDown } from "../../lib/veltrix-kit/scrolled"
 import { t, onLocaleChange } from "../lib/i18n"
+import { makePasswordPill } from "./PasswordPill"
+import { splitAuthCard } from "../../lib/lock-layout-apply"
 
-export default function LoginCard(): Gtk.Widget {
+export default function LoginCard() {
   const sessions = getSessions()
   const users = getUsers()
   const fallback: User = { username: "user", displayName: "User", avatarPath: null, homeDir: "" }
@@ -30,9 +35,25 @@ export default function LoginCard(): Gtk.Widget {
     user: activeUser,
     t,
     primary: { label: t("login"), spinner: true },
-    margins: { username: 12, entry: 28, button: 10 },
+    margins: { username: 12, entry: 20, button: 10 },
     onSubmit: () => { submit() },
   })
+
+  // Concept identity stack: avatar, name, muted "Welcome back", then the
+  // pill. Inserted between the shared card's username and its entry —
+  // presentation only, re-strung on locale change below.
+  const welcomeLabel = new Gtk.Label({
+    label: t("welcomeBack"),
+    halign: Gtk.Align.CENTER,
+    margin_top: 5,
+    css_classes: ["greeter-welcome"],
+  })
+  const usernameLabel = card.widget.get_first_child()?.get_next_sibling()
+  if (usernameLabel) card.widget.insert_child_after(welcomeLabel, usernameLabel)
+
+  // Concept composition: wide pill + arrow disc (visual reparent only —
+  // see PasswordPill.ts; submit/auth paths are untouched).
+  makePasswordPill(card)
 
   // ── The rest of the conversation ────────────────────────────────────────
   // PAM may say more than "Password:" — faillock's notice before the
@@ -51,14 +72,14 @@ export default function LoginCard(): Gtk.Widget {
     label: "",
     wrap: true,
     halign: Gtk.Align.CENTER,
-    width_request: 280,
+    width_request: 400,
     css_classes: ["greeter-error"],
   })
   const pamLabelCapsule = withGlassCapsule(pamLabel)
   pamLabelCapsule.halign = Gtk.Align.CENTER
   const visibleEntry = new Gtk.Entry({
     halign: Gtk.Align.CENTER,
-    width_request: 280,
+    width_request: 400,
     css_classes: ["greeter-password"],
   })
   const visibleEntryCapsule = withGlassCapsule(visibleEntry, "subtle", true)
@@ -84,10 +105,55 @@ export default function LoginCard(): Gtk.Widget {
   promptBox.append(cancelCapsule)
   card.append(promptBox)
 
+  // ── Last session failure ─────────────────────────────────────────────────
+  // A session that died seconds after a correct password leaves a
+  // world-readable note at /var/tmp/veltrix/last-session-failure (the
+  // launchers write it; the next good start deletes it — see
+  // lib/session-failure.ts). Show it above the selector so a bounce is a
+  // readable sentence, not a silent fresh greeter. Existing greeter
+  // classes only (commandment 11), same as the PAM label above.
+  const failureLabel = new Gtk.Label({
+    label: "",
+    wrap: true,
+    halign: Gtk.Align.CENTER,
+    width_request: 400,
+    css_classes: ["greeter-error"],
+  })
+  const failureCapsule = withGlassCapsule(failureLabel)
+  failureCapsule.halign = Gtk.Align.CENTER
+  failureCapsule.margin_top = 14
+  failureCapsule.visible = false
+  const refreshFailureNote = () => {
+    try {
+      const [ok, data] = GLib.file_get_contents("/var/tmp/veltrix/last-session-failure")
+      const failure = ok
+        ? parseSessionFailure(new TextDecoder().decode(data as Uint8Array), Math.floor(Date.now() / 1000))
+        : null
+      if (failure) {
+        failureLabel.label = t("sessionFailed")
+          .replace("{seconds}", String(failure.durationS))
+          .replace("{reason}", failure.reason)
+        failureCapsule.visible = true
+        return
+      }
+    } catch { /* no note, or unreadable: the ordinary login screen */ }
+    failureCapsule.visible = false
+  }
+  refreshFailureNote()
+  card.append(failureCapsule)
+
   // Session selector — `VeltrixDropDown` (kit): the native widget, so the popover
   // is still a real Wayland popup that auto-positions, but the list inside it is
   // the shell's — see LocaleBar.ts and style.scss.
-  const sessionModel = new Gtk.StringList({ strings: sessions.map(s => s.name) })
+  // Display names only — `sessionIdx` still indexes `sessions` and the exec
+  // string greetd receives is untouched. Plain Veltrix is the default (the
+  // findIndex above); the Hyalo session is labelled a preview so nobody
+  // picks the new compositor by accident from a bare name.
+  const sessionLabel = (s: { id: string; name: string }) =>
+    s.id === "veltrix" ? "Veltrix"
+    : /hyalo/i.test(s.id) || /hyalo/i.test(s.name) ? "Hyalo (preview)"
+    : s.name
+  const sessionModel = new Gtk.StringList({ strings: sessions.map(sessionLabel) })
   // Compact centered pill (natural width) — a set-once control, kept visually
   // subordinate to the password field (decided 2026-07-02; prior art: GDM/SDDM
   // hide it in a corner, others have none). That subordination is exactly why
@@ -95,7 +161,7 @@ export default function LoginCard(): Gtk.Widget {
   const sessionDrp = VeltrixDropDown({
     model: sessionModel,
     halign: Gtk.Align.CENTER,
-    margin_top: 14,
+    margin_top: 10,
     css_classes: ["greeter-session-dropdown"],
   })
   sessionDrp.selected = sessionIdx
@@ -176,8 +242,17 @@ export default function LoginCard(): Gtk.Widget {
    *  stays on screen through the prompt that follows it — and through a
    *  failure, where it is usually the reason ("account locked…") the
    *  generic capsule cannot say. */
+  // Set when PAM's talk this attempt is the faillock notice: the failure
+  // that follows is a lockout, not a wrong password, and the card must
+  // say so (a faillock stacked on a session bug otherwise reads as both).
+  let faillockSeen = false
   const showPamMessage = (_kind: "info" | "error", message: string) => {
-    pamLabel.label = message
+    if (isFaillockMessage(message)) {
+      faillockSeen = true
+      pamLabel.label = t("accountLocked")
+    } else {
+      pamLabel.label = message
+    }
     promptBox.visible = true
   }
 
@@ -194,15 +269,20 @@ export default function LoginCard(): Gtk.Widget {
   }
   visibleEntry.connect("activate", submit)
   cancelButton.connect("clicked", () => settlePrompt(null))
-  const escapeKeys = new Gtk.EventControllerKey()
-  escapeKeys.connect("key-pressed", (_c: any, keyval: number) => {
-    if (pendingPrompt && keyval === Gdk.KEY_Escape) {
-      settlePrompt(null)
-      return true
-    }
-    return false
-  })
-  card.widget.add_controller(escapeKeys)
+  // On the entries, not the card column: the layout composition splits
+  // the column into movable pieces and the column leaves the tree.
+  // (One controller per widget — a controller has exactly one owner.)
+  for (const entry of [card.passwordEntry, visibleEntry]) {
+    const escapeKeys = new Gtk.EventControllerKey()
+    escapeKeys.connect("key-pressed", (_c: any, keyval: number) => {
+      if (pendingPrompt && keyval === Gdk.KEY_Escape) {
+        settlePrompt(null)
+        return true
+      }
+      return false
+    })
+    entry.add_controller(escapeKeys)
+  }
 
   const doLogin = async () => {
     if (isAuthenticating) return
@@ -219,6 +299,7 @@ export default function LoginCard(): Gtk.Widget {
     setLoading(true)
     card.clearError()
     promptBox.visible = false
+    faillockSeen = false
 
     try {
       // greetdLogin (lib/greetd.ts) speaks greetd directly — the AstalGreet call it
@@ -236,7 +317,8 @@ export default function LoginCard(): Gtk.Widget {
         const msg = String(e?.message ?? e)
         console.error("[Greeter] login error:", msg)
         const isAuth = e instanceof AuthError && e.isAuthFailure
-        card.showError(isAuth ? t("wrongPassword") : t("loginError"))
+        card.showError(faillockSeen ? t("accountLocked")
+          : isAuth ? t("wrongPassword") : t("loginError"))
       } else {
         card.clearError()
         promptBox.visible = false
@@ -291,11 +373,13 @@ export default function LoginCard(): Gtk.Widget {
   }
 
   onLocaleChange(() => {
+    refreshFailureNote()
     card.passwordEntry.placeholder_text = t("password")
+    welcomeLabel.label = t("welcomeBack")
     cancelButton.label = t("cancel")
     if (pendingPrompt) card.setPrimaryLabel(t("continue"))
     else if (!isAuthenticating) card.setPrimaryLabel(t("login"))
   })
 
-  return card.widget
+  return { split: splitAuthCard(card.widget), column: card.widget, entry: card.passwordEntry }
 }

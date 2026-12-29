@@ -213,9 +213,13 @@ daemon.
 the `kill-window` verb (`wm/actions.rs`), SIGKILL to the PID `wm::window_pid` reads from the
 window's own client credentials — a window with no PID is refused, not silently "killed" — and its
 socket operation maps to `CloseWindow`, so it rides the same `allow-window-close` gate as a close.
-The System Menu is the only UI that offers it ("Force Quit…", gated on `caps.kill`, through the
-menu's confirm page, killing the focused window read at click time — the menu is built once,
-focus moves). It is deliberately NOT an `app.ts` IPC command: a SIGKILL verb for agents is a
+The System Menu is the only UI that offers it ("Force Quit…", gated on `caps.kill`): a dialog
+listing every running app (grouped by class+pid, rebuilt on open), hung ones badged
+"Not responding" by `core/HungApps.ts` — a watchdog pinging each app's D-Bus name with
+`org.freedesktop.DBus.Peer.Ping` every 4s (2 timeouts = hung, notify once per episode; apps
+with no bus name are unknown, never flagged). ⚠️ Window-control fallback rows must never be
+`can_target: false`: GTK picking stops there and never descends, so the buttons paint but
+take no clicks (2026-12-28, Settings/Finder close dead; only right-click Quit worked). It is deliberately NOT an `app.ts` IPC command: a SIGKILL verb for agents is a
 separate decision, not a free addition to the close cluster. On Hyalo the native CLI route
 (`veltrix-ipc killWindow`, `session/ipc/src/native.rs`) exists and is consent-gated by Hyalo.
 
@@ -855,6 +859,18 @@ Rules:
   must). Re-measured 2026-09-14: it is the C constructor that aborts; GJS's
   `new Gio.Settings({ schema_id })` throws a catchable error instead — `defineSettings` uses
   neither blind, it looks the schema up first. Users get the default once; a notification flag is not worth a crash loop.
+  ⚠️ **A schema default and its code default are ONE value in two files** (2026-12-28, issues
+  #7–#10): changing either side alone (accent `#00E5FF`→`#0A84FF` in the schema only; dock
+  64/112 in code vs 52/96 in the schema) makes `defineSettings` log a `Gjs-Console-CRITICAL`
+  at EVERY start — `console.error` IS critical level in GJS. Derive the code default from the
+  same source the schema mirrors (the accent palette), never a second literal; a dock default
+  must also be a Settings preset. Problems are now reported once per process
+  (`reportSchemaProblem` in `core/configFile.ts`) — four stores share
+  `org.veltrix.notifications`, so one missing schema used to log four identical CRITICALs.
+  The same lookup-first rule applies to every direct `Gio.Settings` on an `org.veltrix.*`
+  schema (`core/AppearanceSync.ts` constructed one blind and threw at shell start on a stale
+  compiled schema; the fix is install.sh, which installs + `glib-compile-schemas` — the
+  package relies on glib2's pacman hook).
 - **Reading an effective Hyprland option: READ IT THROUGH A TYPED READER, never off the raw
   JSON.** A `getoption -j` payload carries EXACTLY ONE typed field, named after the option's
   type — `int`, `bool`, `float`, `str` or `css` — and nothing alongside it, so naming the
@@ -1274,6 +1290,7 @@ it. Both halves are now written to disk at the same turn boundary, each by whoev
 |---|---|---|
 | `$XDG_STATE_HOME/veltrix/agent/session.json` | `bin/veltrix-agent` | the neutral `history` (model context) |
 | `$XDG_STATE_HOME/veltrix/agent/transcript.json` | `core/AgentService.ts` | the `transcript` (bubbles) |
+| `$XDG_STATE_HOME/veltrix/agent/conversations/<id>.json` (+ `current` pointer) | `core/AgentHistory.ts` | **History**: every chat (title/date/provider/model, transcript + tool summaries + model context), 0600 in a 0700 dir, atomic writes, never synced. The two files above are the OPEN conversation's mirrors. New Chat/`reset()` **files** the chat here instead of destroying it; reopening sends the daemon `{t:"restore",history}` (or seeds `session.json` pre-spawn); delete/clear unlink for real; a corrupt record quarantines to `<id>.json.corrupt-<ts>`. `ai.historyEnabled` (Settings → AI, default on) off = chats not written to disk at all. Probe: `scripts/dev/agent-history-probe.ts` |
 
 **Not `~/.config/veltrix/`, and this overrides the house "all user state is JSON under
 `~/.config/veltrix`" convention** — that directory is a git repo now (the write tools' undo history),

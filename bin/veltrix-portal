@@ -117,7 +117,7 @@ const GNOME_NS = "org.gnome.desktop.interface"
 // table in the kit (theme-tokens.ts GLASS_FLOORS), and each reader derives the numbers
 // from it, so this daemon never has to know them. `glass-material` is no longer served:
 // the choice is gone (2026-10-11) and the schema keeps the key only for a migration.
-const VELTRIX_KEYS = ["reduce-transparency", "window-background", "accent-hex"]
+const VELTRIX_KEYS = ["reduce-transparency", "material", "material-effective", "window-background", "accent-hex"]
 const BUS_NAME = "org.freedesktop.impl.portal.desktop.veltrix"
 const OBJECT_PATH = "/org/freedesktop/portal/desktop"
 
@@ -352,6 +352,8 @@ try {
 
 const VELTRIX_DEFAULTS = {
     "reduce-transparency": new GLib.Variant("b", false),
+    "material": new GLib.Variant("s", "glass"),
+    "material-effective": new GLib.Variant("s", "glass"),
     "window-background": new GLib.Variant("s", "opaque"),
     "accent-hex": new GLib.Variant("s", "#00E5FF"),
 }
@@ -447,7 +449,14 @@ function applyWallpaperFallback(path) {
     // shell.)
     try {
         Gio.Subprocess.new(
-            ["awww", "img", path, "--transition-type", String(cfg.transition)],
+            // Explicit scaling (ui/lib/wallpaper-scaling.ts): the saved
+            // mode for this path, else Fill=crop. Values come from a fixed
+            // map, never raw config text, so argv stays injection-proof.
+            ["awww", "img", path,
+             "--resize", ({ fill: "crop", fit: "fit", stretch: "stretch", centre: "no", tile: "no" })[
+                 (cfg.fitByPath && cfg.fitByPath[path] && cfg.fitByPath[path].fit) || cfg.fit] || "crop",
+             "--fill-color", "09090b",
+             "--transition-type", String(cfg.transition)],
             Gio.SubprocessFlags.NONE,
         )
     } catch (e) {

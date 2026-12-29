@@ -1,0 +1,373 @@
+@use 'base' as *;
+
+// =============================================================================
+// ASSISTANT — design2 (2026-12-28)
+// What was ugly: near-invisible. Dim-tier text on near-black glass, an extra
+// 0.62 opacity on the privacy line, bubbles indistinguishable from the panel,
+// an entry field with no field. Fix is hierarchy, not decoration: full label
+// strength for answers, secondary only for meta, user bubble in logo-blue
+// tint, assistant answer on a raised card with a hairline, a real entry pill.
+// CSS only — the surface lives in surfaces/island/AgentIsland.tsx (not this
+// lane); base .agent-* rules are in _bar.scss, this sheet loads after it.
+// Colours ride --veltrix-* tokens so light mode and user accent win.
+// =============================================================================
+#veltrix-bar, .veltrix-bar-window {
+    button.agent-close-light {
+        @include veltrix-reset;
+        min-width: 34px;
+        min-height: 28px;
+        border-radius: 6px;
+        color: var(--veltrix-text);
+        .agent-close-glyph { font-size: 14px; }
+        &:hover { background: var(--veltrix-danger); color: white; }
+    }
+
+    .agent-header {
+        .agent-title {
+            font-size: 15px;
+            font-weight: $fw-semibold;
+            letter-spacing: -0.02em;
+            color: var(--veltrix-text);
+        }
+        .agent-status {
+            font-size: 11px;
+            color: var(--veltrix-text-secondary);
+            font-variant-numeric: tabular-nums;
+        }
+    }
+
+    .agent-bubble {
+        padding: 10px 14px;
+        border-radius: 18px;
+        .agent-bubble-text {
+            font-size: 14px;
+            line-height: 1.45;
+            letter-spacing: -0.01em;
+            color: var(--veltrix-text);
+        }
+        .agent-error-text { font-size: 12px; color: var(--veltrix-text-secondary); }
+    }
+    /* User: logo-blue tint — yours, at a glance. Assistant: raised neutral
+       card + hairline, so the answer is the brightest thing in the turn. */
+    .agent-bubble-user {
+        background-color: rgba(var(--veltrix-accent-rgb), 0.24);
+        border: 0.5px solid rgba(var(--veltrix-accent-rgb), 0.35);
+    }
+    .agent-bubble-assistant {
+        background-color: var(--mac-fill-secondary, rgba(255, 255, 255, 0.08));
+        border: 0.5px solid var(--mac-separator, rgba(255, 255, 255, 0.10));
+    }
+
+    .agent-interim-text {
+        font-size: 13px;
+        line-height: 1.45;
+        color: var(--veltrix-text-secondary);
+    }
+    .agent-tool-chip {
+        padding: 4px 10px;
+        background-color: var(--mac-fill-tertiary, rgba(255, 255, 255, 0.05));
+        border: 0.5px solid var(--mac-separator, rgba(255, 255, 255, 0.10));
+        .agent-tool-label { font-size: 11px; color: var(--veltrix-text-secondary); }
+    }
+
+    /* A real field: fill + hairline + room to type. */
+    .agent-entry {
+        padding: 10px 16px;
+        border-radius: 999px;
+        background-color: var(--mac-fill-secondary, rgba(255, 255, 255, 0.08));
+        border: 0.5px solid var(--mac-separator, rgba(255, 255, 255, 0.10));
+        color: var(--veltrix-text);
+        font-size: 14px;
+        caret-color: var(--veltrix-accent);
+        &:focus-within {
+            border-color: rgba(var(--veltrix-accent-rgb), 0.55);
+            box-shadow: 0 0 0 3px rgba(var(--veltrix-accent-rgb), 0.22);
+        }
+    }
+
+    .agent-send {
+        background-image: linear-gradient(to bottom,
+            rgba(var(--veltrix-accent-rgb), 1),
+            rgba(var(--veltrix-accent-rgb), 0.86));
+        background-color: var(--veltrix-accent);
+        color: #ffffff;
+        &:hover { background-color: rgba(var(--veltrix-accent-rgb), 0.88); }
+    }
+    .agent-reset { color: var(--veltrix-text-secondary); }
+
+    .agent-empty-text {
+        font-size: 13px;
+        line-height: 1.45;
+        color: var(--veltrix-text-secondary);
+    }
+}
+
+/* Privacy line: readable secondary, NO extra opacity — the old 0.62 on top
+   of a dim token is what made it vanish. */
+.agent-privacy-text {
+    font-size: 11px;
+    color: var(--veltrix-text-secondary);
+    opacity: 1;
+}
+
+.agent-suggest-row {
+    button {
+        font-size: 12px;
+        font-weight: 500;
+        padding: 6px 12px;
+        border-radius: 999px;
+        background-color: var(--mac-fill-tertiary, rgba(255, 255, 255, 0.05));
+        border: 0.5px solid var(--mac-separator, rgba(255, 255, 255, 0.10));
+        color: var(--veltrix-text);
+        &:hover { background-color: var(--mac-fill-secondary, rgba(255, 255, 255, 0.08)); }
+    }
+}
+
+/* ── design3: panel polish ───────────────────────────────────────────────
+   Concept user bubble is a solid blue gradient (design2's 0.24 tint read
+   washed); answer card gets the navy rim + inset highlight; status becomes
+   a quiet pill; send button glows. Privacy/off states untouched. */
+#veltrix-bar, .veltrix-bar-window {
+    .agent-header .agent-status {
+        padding: 3px 10px; border-radius: 999px;
+        background: var(--mac-fill-tertiary, rgba(160, 195, 255, 0.06));
+        border: 0.5px solid var(--mac-separator, rgba(150, 185, 255, 0.14));
+    }
+    .agent-bubble { border-radius: 20px; padding: 11px 15px; }
+    .agent-bubble-user {
+        background-image: linear-gradient(160deg,
+            rgba(var(--veltrix-accent-rgb), 0.96), rgba(var(--veltrix-accent-rgb), 0.74));
+        border: 0.5px solid rgba(255, 255, 255, 0.22);
+        box-shadow: 0 10px 26px rgba(var(--veltrix-accent-rgb), 0.34),
+                    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+        .agent-bubble-text { color: #ffffff; }
+    }
+    .agent-bubble-assistant {
+        background: var(--mac-fill-secondary, rgba(160, 195, 255, 0.09));
+        border: 0.5px solid var(--mac-separator, rgba(150, 185, 255, 0.14));
+        box-shadow: 0 12px 30px rgba(2, 10, 32, 0.30),
+                    inset 0 1px 0 var(--mac-edge-highlight, rgba(190, 220, 255, 0.22));
+    }
+    .agent-entry {
+        background: var(--mac-control-field, rgba(160, 195, 255, 0.09));
+        box-shadow: inset 0 1px 3px rgba(2, 10, 32, 0.28);
+    }
+    .agent-send {
+        box-shadow: 0 6px 18px rgba(var(--veltrix-accent-rgb), 0.48),
+                    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    }
+}
+.agent-suggest-row button {
+    background: transparent;
+    border: 0.5px solid rgba(var(--veltrix-accent-rgb), 0.42);
+    &:hover { background: rgba(var(--veltrix-accent-rgb), 0.16); }
+}
+
+/* STOP: destructive-quiet pill in Send's place while a turn runs. */
+#veltrix-bar, .veltrix-bar-window {
+    .agent-stop {
+        padding: 8px 16px;
+        border-radius: 999px;
+        font-size: 13px;
+        font-weight: 600;
+        color: #ffffff;
+        background-image: none;
+        background-color: #d64545;
+        background-color: var(--veltrix-danger);
+        border: 0.5px solid rgba(255, 255, 255, 0.22);
+        &:hover { background-color: rgba(var(--veltrix-danger-rgb), 0.82); }
+        &:disabled { opacity: 0.55; }
+    }
+    .agent-stopped-text {
+        font-size: 11px;
+        color: var(--veltrix-text-secondary);
+    }
+}
+
+/* ── Local/Cloud switch (common/BrainSwitch.ts) ──────────────────────────
+   Same component in the Assistant header and Settings → AI, so the rules
+   are scoped to both windows. Segmented toggle: quiet track, accent only
+   on the active side (house rule). Badge is the loudest line after the
+   toggle — "what is running right now" must read at a glance. */
+#veltrix-bar, .veltrix-bar-window, window.veltrix-settings-window {
+    .brain-switch { padding: 2px 0; }
+    .brain-seg {
+        padding: 3px;
+        border-radius: 999px;
+        background: var(--mac-fill-tertiary, rgba(160, 195, 255, 0.06));
+        border: 0.5px solid var(--mac-separator, rgba(150, 185, 255, 0.14));
+    }
+    /* Size only — paint is the house segmented control's
+       (button.veltrix-seg-btn + .suggested-action, _components.scss). */
+    .brain-seg-btn {
+        padding: 7px 0;
+        border-radius: 999px;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    .brain-badge {
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        color: var(--veltrix-text);
+    }
+    .brain-privacy {
+        font-size: 11px;
+        line-height: 1.4;
+        color: var(--veltrix-text-secondary);
+    }
+    .brain-help {
+        font-family: monospace;
+        font-size: 12px;
+        line-height: 1.5;
+        padding: 8px 12px;
+        border-radius: 10px;
+        color: var(--veltrix-text);
+        background: var(--mac-fill-tertiary, rgba(160, 195, 255, 0.06));
+        border: 0.5px solid var(--mac-separator, rgba(150, 185, 255, 0.14));
+    }
+    .agent-system-note {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 4px 12px;
+        border-radius: 999px;
+        color: var(--veltrix-text-secondary);
+        background: var(--mac-fill-tertiary, rgba(160, 195, 255, 0.06));
+        border: 0.5px solid var(--mac-separator, rgba(150, 185, 255, 0.14));
+    }
+}
+
+/* Confirmation card: destructive actions + per-session computer-use grant.
+   Raised card + blue hairline — it is a decision, not a message. */
+#veltrix-bar, .veltrix-bar-window {
+    .agent-confirm {
+        padding: 12px 14px;
+        border-radius: 16px;
+        background-color: var(--mac-fill-secondary, rgba(255, 255, 255, 0.08));
+        border: 0.5px solid rgba(26, 112, 255, 0.55);
+        .agent-confirm-title {
+            font-size: 14px;
+            font-weight: $fw-semibold;
+            color: var(--veltrix-text);
+        }
+        .agent-confirm-detail {
+            font-size: 12px;
+            line-height: 1.45;
+            color: var(--veltrix-text-secondary);
+        }
+    }
+}
+
+/* ── History sidebar: macOS list beside the chat. Current chat wears the
+   accent tint (active state is the accent's one job); rows are quiet cards,
+   group headers are small-caps meta, actions stay subtle until hover. ── */
+#veltrix-bar, .veltrix-bar-window {
+    .agent-new-chat, .agent-history-new {
+        padding: 6px 14px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: $fw-semibold;
+        color: #ffffff;
+        background-color: var(--veltrix-accent);
+        border: 0.5px solid rgba(255, 255, 255, 0.22);
+        &:hover { background-color: rgba(var(--veltrix-accent-rgb), 0.88); }
+        &:disabled { opacity: 0.5; }
+    }
+    .agent-history-toggle { color: var(--veltrix-text-secondary); }
+    .agent-history-toggle-active {
+        color: var(--veltrix-text);
+        background-color: rgba(var(--veltrix-accent-rgb), 0.22);
+        border-radius: 8px;
+    }
+    .agent-history-sidebar {
+        padding-right: 12px;
+        border-right: 0.5px solid var(--mac-separator, rgba(255, 255, 255, 0.10));
+    }
+    .agent-history-search, .agent-history-rename-entry {
+        padding: 7px 12px;
+        border-radius: 999px;
+        background-color: var(--mac-fill-secondary, rgba(255, 255, 255, 0.08));
+        border: 0.5px solid var(--mac-separator, rgba(255, 255, 255, 0.10));
+        color: var(--veltrix-text);
+        font-size: 12px;
+        caret-color: var(--veltrix-accent);
+        &:focus-within { border-color: rgba(var(--veltrix-accent-rgb), 0.55); }
+    }
+    .agent-history-group {
+        font-size: 10px;
+        font-weight: $fw-semibold;
+        letter-spacing: 0.06em;
+        color: var(--veltrix-text-secondary);
+        margin-top: 8px;
+        margin-bottom: 2px;
+    }
+    .agent-history-row {
+        padding: 7px 9px;
+        border-radius: 12px;
+        border: 0.5px solid transparent;
+        &:hover { background-color: var(--mac-fill-tertiary, rgba(255, 255, 255, 0.05)); }
+    }
+    .agent-history-row-current {
+        background-color: rgba(var(--veltrix-accent-rgb), 0.20);
+        border-color: rgba(var(--veltrix-accent-rgb), 0.38);
+    }
+    .agent-history-open {
+        padding: 0;
+        background: transparent;
+        border: none;
+        box-shadow: none;
+    }
+    .agent-history-title {
+        font-size: 13px;
+        font-weight: $fw-semibold;
+        color: var(--veltrix-text);
+    }
+    .agent-history-meta {
+        font-size: 10px;
+        color: var(--veltrix-text-secondary);
+        font-variant-numeric: tabular-nums;
+    }
+    .agent-history-preview {
+        font-size: 11px;
+        color: var(--veltrix-text-secondary);
+    }
+    .agent-history-action {
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 10px;
+        color: var(--veltrix-text-secondary);
+        background: transparent;
+        border: 0.5px solid transparent;
+        &:hover {
+            color: var(--veltrix-text);
+            background-color: var(--mac-fill-secondary, rgba(255, 255, 255, 0.08));
+        }
+    }
+    .agent-history-delete { color: var(--veltrix-text-secondary); }
+    .agent-history-empty {
+        font-size: 12px;
+        line-height: 1.45;
+        color: var(--veltrix-text-secondary);
+        padding: 8px 2px;
+    }
+    .agent-history-clear {
+        padding: 6px 12px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: $fw-semibold;
+        color: var(--veltrix-danger, #d64545);
+        background: transparent;
+        border: 0.5px solid rgba(214, 69, 69, 0.45);
+        &:hover { background-color: rgba(214, 69, 69, 0.14); }
+        &:disabled { opacity: 0.5; }
+    }
+    .agent-history-clear-yes {
+        color: #ffffff;
+        background-color: var(--veltrix-danger, #d64545);
+    }
+    .agent-history-clear-confirm {
+        font-size: 11px;
+        line-height: 1.4;
+        color: var(--veltrix-text-secondary);
+    }
+}

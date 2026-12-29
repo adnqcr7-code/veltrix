@@ -3,7 +3,7 @@ import GLib from "gi://GLib"
 import Gio from "gi://Gio"
 import Gtk from "gi://Gtk?version=4.0"
 import { GLASS_TINT } from "./tokens"
-import { SOLID_GLASS } from "./theme-tokens"
+import { MATERIALS, SOLID_GLASS, type EffectiveMaterial } from "./theme-tokens"
 import { inkFollowsMode, setMaterialSource, type GlassParams, type GlassPiece, type GlassTone, type InkParams,
     type PaneTone, type VeilParams, type GlassShadow } from "./material"
 
@@ -252,6 +252,12 @@ const listeners = new Set<() => void>()
 export interface GlassMaterialHost {
     /** Settings → Reduce transparency: every pane solid. */
     reduceTransparency(): boolean
+    /** Settings → Appearance → Material, resolved (never `auto`; `solid` while
+     *  reduce transparency is on). Absent: `glass`, the shipped material. This
+     *  is where Liquid Glass becomes REAL lensing: Hyalo's shader bends the
+     *  backdrop (`glass_final.glsl`), and the material row only scales its
+     *  refraction/rim — no client-side imitation (commandment 12). */
+    material?(): EffectiveMaterial
     /** The panels' blur (a tooltip or a menu takes one pass more). */
     panelBlur(): Blur
     /** The system mode is light — for a surface whose glass follows it (`trackModeGlass`).
@@ -263,11 +269,16 @@ export interface GlassMaterialHost {
 
 let host: GlassMaterialHost | null = null
 const reduced = () => host?.reduceTransparency() ?? false
+/** The material in force; reduce transparency outvotes the host's answer too,
+ *  so a host that forgets to fold it in cannot paint liquid over solid. */
+const material = (): EffectiveMaterial => reduced() ? "solid" : host?.material?.() ?? "glass"
+const spec = () => MATERIALS[material()]
 
 function params(): GlassParams | null {
     if (tuning.off) return null
     const p = { ...DEFAULTS, ...tuning }
-    return { refraction: reduced() ? 0 : p.refraction, lensing: reduced() ? 0 : p.lensing, rim: p.rim }
+    const m = spec()
+    return { refraction: p.refraction * m.refraction, lensing: p.lensing * m.refraction, rim: p.rim * m.rim }
 }
 
 /** One face of a piece's tone, with what `glass-tuning.conf` says of it. */
@@ -275,10 +286,20 @@ function faceOf(piece: GlassPiece, face: "dark" | "light", side: number | null):
     if (tuning.toneOff) return NEUTRAL_TONE
     const table = TONES[piece][face]
     const base = side !== null && face === "dark" && SIZED.has(piece) ? { ...table, ceiling: darkCeilingFor(side) } : table
-    if (reduced()) {
+    if (material() === "solid") {
         // Solid: the skin's own colour over everything.
         const c = face === "dark" ? GLASS_TINT.dark : GLASS_TINT.light
         return { ...NEUTRAL_TONE, wash: { r: c.r, g: c.g, b: c.b, a: SOLID_GLASS } }
+    }
+    if (material() === "frosted") {
+        // Frosted: the reference tone, then a heavy wash of the skin's colour
+        // over it — the compositor half of the client-painted 0.72/0.78 floors.
+        // Over pure white the dark face lands ≈0.30 luminance, white text
+        // ≈7:1; the light face's white wash keeps navy text readable over
+        // pure black the same way. (Wash is the last tone stage.)
+        const c = face === "dark" ? GLASS_TINT.dark : GLASS_TINT.light
+        const a = face === "dark" ? 0.62 : 0.72
+        return { ...base, wash: { r: c.r, g: c.g, b: c.b, a } }
     }
     const t = tuning.tones
     if (!t) return base
@@ -313,7 +334,9 @@ function paneTone(piece: GlassPiece, light: boolean, side: number): PaneTone {
 }
 
 function inkParams(native: Gtk.Native | null = null): InkParams | null {
-    if (tuning.off || tuning.inkOff || reduced()) return null
+    // Frosted and solid carry their own contrast: the ink must not flip on a
+    // backdrop the wash has already answered for.
+    if (tuning.off || tuning.inkOff || material() === "solid" || material() === "frosted") return null
     const p = { ...DEFAULTS, ...tuning }
     // An ink that follows the mode (`trackModeInk`): thresholds no backdrop can miss — any
     // luminance (0..1) is above −1, so light mode turns it dark at the first measurement and
@@ -327,7 +350,7 @@ function inkParams(native: Gtk.Native | null = null): InkParams | null {
 }
 
 function veilParams(): VeilParams | null {
-    if (tuning.off || reduced()) return null
+    if (tuning.off || material() === "solid") return null
     const p = { ...DEFAULTS, ...tuning }
     return { strength: p.veilStrength, falloff: p.veilFalloff, exponent: p.veilExponent, inset: p.veilInset }
 }
@@ -398,7 +421,12 @@ export function registerGlassMaterial(h: GlassMaterialHost) {
         fusionHold: (_native: Gtk.Native) => tuning.fusionHold ?? DEFAULTS.fusionHold,
         formationHold: (_native: Gtk.Native) => tuning.formationHold ?? DEFAULTS.formationHold,
         blur: (native: Gtk.Native) => {
-            const panels = tuning.blur ?? h.panelBlur()
+            // Frosted deepens the client-painted blur (one more pass, wider);
+            // every other material keeps the host's baseline exactly.
+            const baseBlur = tuning.blur ?? h.panelBlur()
+            const panels = material() === "frosted" && !tuning.blur
+                ? { size: Math.max(baseBlur.size, MATERIALS.frosted.blur.size), passes: baseBlur.passes + 1 }
+                : baseBlur
             // A tooltip or a menu is a popover: a surface of its own, blurred more.
             if (!(native instanceof Gtk.Popover)) return panels
             return tuning.popoverBlur ?? { size: panels.size, passes: panels.passes + 1 }

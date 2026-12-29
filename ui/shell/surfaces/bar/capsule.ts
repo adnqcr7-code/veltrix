@@ -125,15 +125,28 @@ export function barGroup(): { widget: Gtk.Widget, box: Gtk.Box } {
  *  strip's centre on its own overlay row — check on the Dell that the two
  *  glasses read as one piece, not a double blur. */
 export function barStrip(): { widget: Gtk.Widget, box: Gtk.CenterBox } {
-    const box = new Gtk.CenterBox({ css_classes: ["bar-strip-centerbox"], height_request: BAR_H, valign: Gtk.Align.START })
+    const box = new Gtk.CenterBox({ css_classes: ["bar-strip-centerbox"], height_request: BAR_H, valign: Gtk.Align.START, halign: Gtk.Align.FILL, hexpand: true })
     const widget = SquircleContainer({
         child: box, gloss: true, useShellOpacity: true, chrome: true, opacityRole: "bar",
         radius: 0, hexpand: true, css_classes: ["bar-strip"],
     })
-    // The overlay's child: it must NOT fill the window (an unaligned overlay
-    // child takes the whole allocation — and the input region with it). The
-    // inner box's height_request gives it BAR_H; START pins it to the top.
+    // The overlay's child: it must NOT fill the window vertically (an unaligned
+    // overlay child takes the whole allocation — and the input region with
+    // it). The inner box's height_request gives it BAR_H; START pins it to
+    // the top. Horizontally it MUST fill, edge to edge, with no margin: the
+    // strip's glass is the menu bar's background, and the Dell photo
+    // (2026-12-28, "see the empty space of the bar") showed it starting a
+    // dock-width in from the left edge with the logo riding on its edge —
+    // the background had taken an inset that belongs only to the CONTENT
+    // (BAR_END_PAD on the flanks, the chip's own margin: logo at 14px).
+    // FILL + hexpand + zero margins stated explicitly, not left to defaults
+    // a future CSS rule or container change can quietly move.
     widget.valign = Gtk.Align.START
+    widget.halign = Gtk.Align.FILL
+    widget.hexpand = true
+    widget.margin_start = 0
+    widget.margin_end = 0
+    widget.margin_top = 0
     return { widget, box }
 }
 

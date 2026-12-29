@@ -250,10 +250,10 @@ window > contents {
 // frosting the whole wallpaper uniformly — a design decision, not a tweak.
 .greeter-scrim {
   background-image: linear-gradient(to bottom,
-    rgba(0, 0, 0, 0.13) 0%,
-    rgba(0, 0, 0, 0.08) 34%,
-    rgba(0, 0, 0, 0.08) 66%,
-    rgba(0, 0, 0, 0.13) 100%);
+    rgba(0, 0, 0, 0.14) 0%,
+    rgba(0, 0, 0, 0.10) 34%,
+    rgba(0, 0, 0, 0.10) 66%,
+    rgba(0, 0, 0, 0.14) 100%);
 }
 
 
@@ -273,8 +273,12 @@ window > contents {
 // the first time the FULL greeter went through lock-probe.js). When a fix lands
 // on a shared stylesheet, render the surface with MORE widgets, not the one you
 // were looking at.
+// (.greeter-username stays LAST in this group: blur-threshold-check.mjs
+// finds the hero shadow by the literal `.greeter-username {` marker.)
 .greeter-date,
 .greeter-clock,
+.greeter-welcome,
+.mac-power-label,
 .greeter-username {
   // ⚠️ These two alphas are HALF of the sum the scrim's comment governs — they are
   // painted over it, so they compound with it. At 0.28/0.26 the clock carried a
@@ -296,20 +300,26 @@ window > contents {
   // tracking should move. Uppercase + tracking is a small-caption device — it is
   // why the next rung up ($fs-title-2, 22px) was rejected: at that size this
   // line stops labelling the clock and starts competing with it.
-  font-size: $fs-title-3;
-  font-weight: $fw-semibold;
-  letter-spacing: 2px;
-  text-transform: uppercase;
-  color: var(--veltrix-text);
+  // Concept (login-concept.webp): "Monday, December 28" in sentence case,
+  // small and letter-spaced UNDER the big thin clock (Clock.ts swaps the
+  // shared date-over-time order) — a caption to the hero, not a headline.
+  font-size: $fs-subtitle;
+  font-weight: $fw-regular;
+  letter-spacing: 2.2px;
+  color: var(--veltrix-text-secondary);
 }
 
 .greeter-clock {
   // The DISPLAY register, not a rung of the ramp — see _tokens.scss for why the
   // hero clock is deliberately outside the UI type scale. Same pixels as before;
   // the number simply has a name and a reason now.
+  // Full display size: the lockup plate that forced 80px (720p fit)
+  // was removed by the owner 2026-12-28, so the clock is the hero.
   font-size: $fs-display;
+  // Concept hero clock is THIN — that is the whole register. $fw-display
+  // (200) exists for exactly this numeral; medium at 88px was a slab.
   font-weight: $fw-display;
-  letter-spacing: -4px;  // −0.045em: display numerals want tight tracking
+  letter-spacing: -2px;
   color: var(--veltrix-text);
 }
 
@@ -318,7 +328,14 @@ window > contents {
 // pixbuf); the pill radius here is what clips it into the circle.
 .greeter-avatar {
   border-radius: var(--veltrix-radius-pill);
-  border: 2px solid var(--veltrix-glass-border);
+  // Concept glow ring: a bright rim does the work, the blue halo stays at
+  // 0.16 alpha so scrim+halo composite under the greeter blur threshold
+  // (see .greeter-scrim) and the halo does not frost into a hard-edged ring.
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 1px var(--veltrix-glass-border),
+              0 0 34px rgba(64, 156, 255, 0.16),
+              0 0 10px rgba(64, 156, 255, 0.14),
+              0 16px 38px rgba(0, 0, 0, 0.34);
 }
 
 // Generic-glyph fallback (no photo, or a file the greeter user can't read):
@@ -345,8 +362,11 @@ window > contents {
   // exists to give the outline a visible body when there is no photo — and the dark
   // glass renders it as a disc noticeably darker than its surroundings. Rendered both
   // in a VM before choosing. Same alpha as the glass, opposite tone, on purpose.
-  background: rgba(255, 255, 255, 0.24);
-  color: var(--veltrix-text-secondary);
+  // Brand disc, not milky glass: the navy→blue of the mark itself, so the
+  // fallback avatar is an identity, not a washed-out placeholder. Opaque,
+  // so it clears the blur threshold alone like every other body here.
+  background: linear-gradient(to bottom, rgba(10, 30, 64, 1), rgba(3, 51, 187, 1));
+  color: var(--veltrix-text);
 }
 // (the invert itself is the shared `.nd-icon` rule at the top of this file)
 
@@ -356,10 +376,21 @@ window > contents {
   // card-title rung and this IS the card's title; it also puts the identity on
   // the same size as the date, which is right — they are the two labels of the
   // screen, in two different blocks that never appear side by side.
-  font-size: $fs-title-3;
-  font-weight: $fw-semibold;
+  // Concept name: one rung up, medium — present without shouting over the
+  // thin clock above it.
+  font-size: $fs-title-2;
+  font-weight: $fw-medium;
   color: var(--veltrix-text);
-  letter-spacing: 0.2px;
+  letter-spacing: 0.1px;
+}
+
+// Muted line under the name (LoginCard/LockCard insert it). On the
+// wallpaper like the name, so it joins the text-shadow group above.
+.greeter-welcome {
+  font-size: $fs-subtitle;
+  font-weight: $fw-regular;
+  letter-spacing: 0.4px;
+  color: var(--veltrix-text-secondary);
 }
 
 // ── Password entry ─────────────────────────────────────────────────────────
@@ -594,20 +625,24 @@ window > contents {
 // were the exception, not the rule.
 .greeter-error {
   color: var(--veltrix-text);
-  font-size: $fs-caption;
-  padding: 3px 12px;
-  min-height: 18px;
+  // One rung up from caption: this capsule now also carries faillock and
+  // session-failure sentences, which must read at a glance, not squint.
+  font-size: $fs-small;
+  font-weight: $fw-medium;
+  padding: 5px 14px;
+  min-height: 20px;
 }
 
 @keyframes greeter-shake {
   0%, 100% { margin-left: 0; }
-  20%       { margin-left: -8px; }
-  40%       { margin-left: 8px; }
-  60%       { margin-left: -6px; }
-  80%       { margin-left: 6px; }
+  15%       { margin-left: -10px; }
+  35%       { margin-left: 8px; }
+  55%       { margin-left: -5px; }
+  75%       { margin-left: 3px; }
+  90%       { margin-left: -1px; }
 }
 
-.greeter-shake { animation: greeter-shake 0.4s ease; }
+.greeter-shake { animation: greeter-shake 0.45s cubic-bezier(0.22, 1, 0.36, 1); }
 
 // ── Gtk.DropDown — session and keyboard layout selectors ─────────────────────
 // These are `VeltrixDropDown`s now (LoginCard.ts, LocaleBar.ts), so their POPUP
@@ -749,9 +784,12 @@ dropdown > button {
 
 // Session selector — visible, medium weight
 dropdown.greeter-session-dropdown > button {
+  // Discreet by design: plain Veltrix is the default session, this is a
+  // set-once escape hatch (Hyalo is labelled preview in LoginCard.ts).
   color: var(--veltrix-text-secondary);
-  font-size: $fs-caption;
-  padding: 4px 10px;
+  font-size: $fs-small;
+  font-weight: $fw-medium;
+  padding: 6px 16px;
   border-radius: var(--veltrix-radius-pill);
 
   &:hover  { background: rgba(255, 255, 255, 0.08); color: var(--veltrix-text); }
@@ -762,7 +800,7 @@ dropdown.greeter-session-dropdown > button {
 // min-height 18px + 3px vertical padding keep the bottom-pill buttons
 // (this, .greeter-power-btn) the exact same height.
 dropdown.locale-bar-dropdown > button {
-  color: var(--veltrix-text-dim);
+  color: var(--veltrix-text-secondary);
   font-size: $fs-caption;
   padding: 3px 8px;
   min-height: 18px;
@@ -935,3 +973,104 @@ dropdown > button arrow:dir(rtl) { margin-left: 0; margin-right: 5px; }
 // re-zeroes it here, under RTL too. Same specificity as the shared override,
 // later in this sheet, so this wins.
 dropdown > button > box > label:dir(rtl) { margin-left: 0; margin-right: 0; }
+
+// ─── macOS login / lock composition ─────────────────────────────────────────
+// Classes for widget/PasswordPill.ts in both bundles, to
+// design-reference/login-concept.webp. The pill body and rim are still the
+// painted glass capsule; what is here is the pill's scale and glow, the
+// arrow disc inside it, the entry's clearance for lock glyph + disc, the
+// the bare power columns, and the lock-only wallpaper veil. (The
+// white lockup plate that sat above the clock was removed by the
+// owner 2026-12-28 — no logo/wordmark on greeter or lock.)
+
+// The wide concept pill. The glow is a box-shadow on the OVERLAY (radius
+// pill, so the shadow follows the capsule's shape); alpha stays low for
+// the same blur-threshold reason as the avatar halo.
+.mac-password-pill {
+  border-radius: var(--veltrix-radius-pill);
+  box-shadow: 0 0 30px rgba(64, 156, 255, 0.13),
+              0 14px 34px rgba(0, 0, 0, 0.28);
+  transition: box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+// Wrong-password state (PasswordPill mirrors auth-card's shake class onto
+// the overlay): the whole pill shakes (`.greeter-shake` above) and wears a
+// red ring + glow until typing resumes. Colour lives in the MARK (ring),
+// never the copy — the message capsule stays neutral (.greeter-error).
+.mac-password-pill.mac-pill-error {
+  box-shadow: 0 0 0 2px rgba(255, 90, 80, 0.70),
+              0 0 28px rgba(255, 69, 58, 0.28),
+              0 14px 34px rgba(0, 0, 0, 0.28);
+}
+
+// Entry text clears the lock glyph's lane at the leading end and the 42px
+// arrow disc + inset at the trailing end; peek/caps icons GTK builds inside
+// the entry sit in the trailing lane, left of the disc.
+.greeter-password.mac-password-entry {
+  padding: 0 58px 0 48px;
+  min-height: 52px;
+  font-size: $fs-subtitle;
+  > text > placeholder { color: rgba(255, 255, 255, 0.72); }
+}
+
+.mac-pill-lock { color: rgba(255, 255, 255, 0.55); }
+
+// The arrow disc: a brighter circle on the painted capsule. The capsule
+// behind it supplies the glass; this fill is what makes the disc read as
+// the primary action. Focus keeps the shell ring (inherited from
+// .greeter-login-btn) so keyboard users still see where they are.
+.greeter-login-btn.mac-arrow-btn {
+  min-width: 42px;
+  min-height: 42px;
+  padding: 0;
+  // Brand-blue disc: the one saturated element on the screen is the primary
+  // action, in the mark's own blue — not a grey blob, not neon accent.
+  background-image: linear-gradient(to bottom, #027CFE, #0333BB);
+  box-shadow: 0 5px 16px rgba(3, 51, 187, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &:hover  { background-image: linear-gradient(to bottom, #2b8fff, #0440d6); }
+  &:active { background-image: linear-gradient(to bottom, #0268d8, #022a99); }
+  &:disabled { background-image: none; background: rgba(255, 255, 255, 0.14); box-shadow: none; }
+
+  .mac-arrow-glyph {
+    font-size: 17px;
+    font-weight: $fw-semibold;
+    color: var(--veltrix-text);
+  }
+  spinner { min-width: 16px; min-height: 16px; }
+}
+
+// Power row, BARE (PasswordPill.stackPowerBar lifts the bar out of its
+// painted capsule): icon-over-label columns on the wallpaper like the
+// concept, no tray. Labels join the text-shadow group at the top of this
+// sheet; hover is a soft wash behind the whole column, focus the shell ring.
+.greeter-power-bar.mac-power-bar {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+.greeter-power-btn.mac-power-btn {
+  padding: 10px 18px;
+  min-height: 0;
+  border-radius: 18px;
+  color: var(--veltrix-text-secondary);
+  .mac-power-icon { color: var(--veltrix-text-secondary); }
+  .mac-power-label {
+    font-size: $fs-small;
+    font-weight: $fw-medium;
+    color: var(--veltrix-text-secondary);
+  }
+  &:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--veltrix-text);
+    .mac-power-icon, .mac-power-label { color: var(--veltrix-text); }
+  }
+  &:active { background: rgba(255, 255, 255, 0.14); }
+}
+
+// Lock-only dim veil over the sharp wallpaper (Lock.ts). Never on the
+// greeter — see the blur-threshold invariant at .greeter-scrim.
+.mac-lock-veil {
+  background: rgba(0, 0, 0, 0.18);
+}

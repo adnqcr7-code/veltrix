@@ -156,6 +156,9 @@
   <schema id="org.veltrix.dock" path="/org/veltrix/dock/">
     <key name="icon-size" type="i">
       <range min="32" max="96"/>
+      <!-- Must equal DOCK_DEFAULTS.iconSize (ui/shell/surfaces/dock/state.ts)
+           and be one of the Settings presets [32,48,64,80,96]: defineSettings
+           logs a CRITICAL at every start on drift (issues #7-#10). -->
       <default>64</default>
       <summary>Icon size in pixels</summary>
     </key>
@@ -165,7 +168,8 @@
     </key>
     <key name="max-icon-size" type="i">
       <range min="64" max="128"/>
-      <default>128</default>
+      <!-- Must equal DOCK_DEFAULTS.maxIconSize (112 = 1.75x of 64). -->
+      <default>112</default>
       <summary>Largest magnified icon size in pixels</summary>
     </key>
     <key name="show-indicators" type="b">
@@ -307,15 +311,17 @@
       <summary>The Assistant may edit its three writable files. Requires allow-file-read</summary>
     </key>
     <key name="brain-provider" type="s">
-      <default>""</default>
-      <summary>Assistant provider id; empty = off</summary>
+      <default>"kilo"</default>
+      <summary>Main Assistant provider id: kilo (free cloud, default), openai, anthropic, gemini, openrouter, groq, custom, ollama (local), empty = off</summary>
     </key>
     <key name="brain-backend" type="s">
       <choices>
         <choice value=""/>
         <choice value="openai"/>
+        <choice value="anthropic"/>
+        <choice value="gemini"/>
       </choices>
-      <default>""</default>
+      <default>"openai"</default>
       <summary>Wire protocol, derived from the provider</summary>
     </key>
     <key name="brain-model" type="s">
@@ -323,19 +329,35 @@
       <summary>Model id of the active provider</summary>
     </key>
     <key name="brain-endpoint" type="s">
-      <default>"http://localhost:11434/v1"</default>
-      <summary>Base URL of the active provider</summary>
+      <default>"https://api.kilo.ai/api/gateway"</default>
+      <summary>Base URL of the active provider (pinned per provider; the user's own for custom)</summary>
     </key>
     <key name="brain-models" type="a{ss}">
       <default>{}</default>
       <summary>Last model used, per provider id</summary>
     </key>
-    <!-- No brain-endpoints key (Phase 0 fix): the per-provider endpoint dict
-         died with the custom-endpoint escape hatch. The single brain-endpoint
-         above is derived, pinned by setBrainProvider() to localhost Ollama. -->
+    <key name="brain-custom-endpoint" type="s">
+      <default>""</default>
+      <summary>Base URL the user entered for the custom OpenAI-compatible provider</summary>
+    </key>
+    <key name="brain-efforts" type="a{ss}">
+      <default>{}</default>
+      <summary>Reasoning effort (low/medium/high/max) per provider/model; absent = provider default</summary>
+    </key>
+    <!-- brain-endpoint is derived: pinned by setBrainProvider() to the
+         provider's own URL (brain-custom-endpoint for custom). API keys are
+         NOT here — they live in the login keyring only, per provider. -->
+    <key name="brain-last-cloud-provider" type="s">
+      <default>"kilo"</default>
+      <summary>Last cloud provider picked; the Local/Cloud toggle restores it instead of resetting to Kilo</summary>
+    </key>
     <key name="assistant-glow" type="b">
       <default>true</default>
       <summary>Glow the focused window's border while the Assistant works</summary>
+    </key>
+    <key name="history-enabled" type="b">
+      <default>true</default>
+      <summary>Keep Assistant conversations in local History so old chats can be reopened</summary>
     </key>
   </schema>
 
@@ -369,7 +391,30 @@
     <key name="reduce-transparency" type="b">
       <default>false</default>
       <summary>Reduce transparency</summary>
-      <description>Every glass surface becomes solid, whatever the glass material.</description>
+      <description>Every glass surface becomes solid, whatever the material.</description>
+    </key>
+    <key name="material" type="s">
+      <choices>
+        <choice value="liquid"/>
+        <choice value="glass"/>
+        <choice value="frosted"/>
+        <choice value="solid"/>
+        <choice value="auto"/>
+      </choices>
+      <default>'glass'</default>
+      <summary>Interface material</summary>
+      <description>Settings → Appearance → Material (owner, 2026-12-28): liquid (Liquid Glass — specular lensing edge), glass (the shipped material, default), frosted (thick, readable over bright wallpapers), solid (opaque), or auto (frosted over a bright wallpaper, glass over a dark one). Applies live to the bar, dock, panels, menus, notifications, widgets and Veltrix's windows. Reduce transparency wins over every choice. What a material MEANS is MATERIALS in ui/lib/veltrix-kit/platform/theme-tokens.ts.</description>
+    </key>
+    <key name="material-effective" type="s">
+      <choices>
+        <choice value="liquid"/>
+        <choice value="glass"/>
+        <choice value="frosted"/>
+        <choice value="solid"/>
+      </choices>
+      <default>'glass'</default>
+      <summary>Material in force (bookkeeping)</summary>
+      <description>Written by the shell: what material resolves to right now (auto by sampled wallpaper luminance, reduce transparency to solid). Served by bin/veltrix-portal beside material so applications, which cannot sample the wallpaper, paint the same material as the shell. Not a user setting.</description>
     </key>
     <key name="window-background" type="s">
       <choices>
@@ -382,7 +427,7 @@
       <description>Veltrix's own windows: opaque; tinted (the colour of what is behind comes through, heavily blurred: subtle); or translucent (less opaque, less blurred). Each one opacity and one blur (WINDOW_BACKGROUNDS in the kit), drawn by the compositor. Not the interface's glass. Replaces window-transparency (2026-10-18).</description>
     </key>
     <key name="accent-hex" type="s">
-      <default>"#00E5FF"</default>
+      <default>"#0A84FF"</default>
       <summary>Accent colour as #RRGGBB</summary>
       <description>The exact accent the shell paints (owner, 2026-11-15: the accent is a real setting again — any hex, picked in Studio or set with `veltrix-ipc setConfig appearance.accentHex`). Cyan #00E5FF is the default; a custom accent is opt-in per theme. The named preset nearest to this hex is what `appearance.accent` reports and what org.gnome.desktop.interface accent-color publishes (GNOME's enum has no cyan, so cyan publishes as blue). An invalid value is ignored and the preset's hex is painted instead.</description>
     </key>
@@ -427,6 +472,41 @@
     <key name="interface-icon-theme" type="s">
       <default>""</default>
       <summary>Icon theme for Veltrix's own interface icons; empty = the shipped drawings</summary>
+    </key>
+    <!--
+      Celebration themes (owner, 2026-12-28): a dated, reversible look for a
+      celebration that fits the month, shipped with the monthly update. The
+      definitions and the decision logic are core/CelebrationTheme.ts; these
+      keys are the switch and the bookkeeping. A celebration paints ONLY
+      inside its window, only over the factory accent and the shipped
+      default wallpaper (never over a theme the user set), and auto-expires
+      back to the previous look. Nothing here is read by the greeter or the
+      lock screen: login never wears a celebration.
+    -->
+    <key name="celebration-themes" type="b">
+      <default>true</default>
+      <summary>Celebration themes</summary>
+      <description>Let a dated celebration theme (for example New Year, 31 December to 7 January) tint the accent and glass and swap the default wallpaper for its window, then expire back to the previous look. Turning this off takes a celebration that is currently applied down immediately, restoring the previous wallpaper. A user-set accent or wallpaper is never overridden either way.</description>
+    </key>
+    <key name="accent-user-set" type="b">
+      <default>false</default>
+      <summary>The accent was explicitly picked by the user</summary>
+      <description>Set when the user picks an accent (Settings, Studio, or `veltrix-ipc setConfig appearance.accentHex`), including picking the factory cyan itself. It is what tells a celebration theme "this accent is the user's, do not paint over it" when the picked hex happens to equal the factory default. A stored accent-hex that differs from the factory default counts as user-set even without this marker.</description>
+    </key>
+    <key name="celebration-applied" type="s">
+      <default>""</default>
+      <summary>Id of the celebration whose wallpaper is currently applied</summary>
+      <description>Bookkeeping written by the shell when a celebration swaps the default wallpaper in, and cleared when the previous wallpaper is restored on expiry. Empty when no celebration wallpaper is up. Not a user setting.</description>
+    </key>
+    <key name="celebration-previous-wallpaper" type="s">
+      <default>""</default>
+      <summary>Wallpaper to restore when the applied celebration expires</summary>
+      <description>The exact wallpaper path that was current before celebration-applied swapped it (empty = none was set, restore the shipped default). Written and cleared with celebration-applied. Not a user setting.</description>
+    </key>
+    <key name="celebration-dismissed" type="s">
+      <default>""</default>
+      <summary>Id of a celebration whose wallpaper the user opted out of</summary>
+      <description>Set when the user changes the wallpaper while a celebration's wallpaper is applied: that celebration never re-applies its wallpaper. The accent/glass half is unaffected, and the next celebration starts clean. Not a user setting.</description>
     </key>
   </schema>
 
@@ -573,5 +653,23 @@
     <key name="lid-action-on-battery" type="s"><default>'suspend'</default><choices><choice value="suspend"/><choice value="lock"/><choice value="nothing"/></choices><summary>Power action</summary></key>
     <key name="lid-action-on-ac" type="s"><default>'suspend'</default><choices><choice value="suspend"/><choice value="lock"/><choice value="nothing"/></choices><summary>Power action</summary></key>
     <key name="auto-sleep-timeout" type="u"><default>1800</default><summary>Auto-sleep timeout</summary><description>Seconds of inactivity before auto-sleep suspends the computer, when auto-sleep is on. The Settings toggle, not this key, decides whether auto-sleep is on at all — turning it off never resets this timeout.</description></key>
+  </schema>
+  <schema id="org.veltrix.search" path="/org/veltrix/search/">
+    <key name="web-search-engine" type="s">
+      <default>'auto'</default>
+      <choices><choice value="auto"/><choice value="duckduckgo"/><choice value="google"/><choice value="bing"/><choice value="brave"/><choice value="startpage"/><choice value="custom"/></choices>
+      <summary>Spotlight web search engine</summary>
+      <description>auto follows the default browser's own default search engine (DuckDuckGo only when none can be detected); custom uses web-search-custom-url.</description>
+    </key>
+    <key name="web-search-custom-url" type="s">
+      <default>""</default>
+      <summary>Custom search URL template</summary>
+      <description>An http(s) URL containing {query} or %s, used when web-search-engine is custom.</description>
+    </key>
+    <key name="web-browser-override" type="s">
+      <default>""</default>
+      <summary>Browser override for web links and search</summary>
+      <description>Desktop id of the browser Veltrix opens web links in; empty follows the system default browser.</description>
+    </key>
   </schema>
 </schemalist>

@@ -1,0 +1,208 @@
+// Veltrix Plymouth theme — design3 boot pass (2026-12-28).
+// Storyboard: black -> glowing blue dot -> V slit of light -> full V mark
+// settles with soft glow -> thin progress bar. No text during boot.
+// Shutdown/reboot plays the reverse. LUKS/password prompt is the greeter
+// glass pill. The animation is purely cosmetic: it never blocks or delays
+// boot, and the bar shows only the progress Plymouth actually reports
+// (no fake creep — an empty track means Plymouth has reported nothing yet).
+
+// Timeline (seconds). Kept in lockstep with boot/preview.py; the headless
+// test parses both files and fails if these numbers drift apart.
+DOT_END = 0.30;    // dot holds, then splits
+SLIT_END = 0.70;   // slit of light fully revealed
+MARK_END = 1.20;   // mark settled
+BAR_IN = 1.00;     // progress track fades in
+REVERSE_LEN = 0.90; // shutdown/reboot reverse
+
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+
+screen_w = Window.GetWidth();
+screen_h = Window.GetHeight();
+cx = screen_w / 2;
+cy = screen_h / 2;
+
+// Mark sized to the screen, capped so it never dominates a big display.
+// mark.png carries its own glow padding (960x783 around a 640x463 mark).
+mark_w = Math.Min(screen_w * 0.52, 960);
+mark_h = mark_w * 783 / 960;
+mark_img = Image("mark.png").Scale(mark_w, mark_h);
+mark = Sprite(mark_img);
+mark.SetPosition(cx - mark_w / 2, cy - mark_h / 2 - screen_h * 0.04, 10);
+mark.SetOpacity(0);
+
+// Slit matches the mark box inside the glow padding.
+slit_w = mark_w * 640 / 960;
+slit_h = slit_w * 463 / 640;
+slit_img = Image("slit.png").Scale(slit_w, slit_h);
+slit = Sprite(slit_img);
+slit.SetPosition(cx - slit_w / 2, cy - slit_h / 2 - screen_h * 0.04, 11);
+slit.SetOpacity(0);
+
+dot_img = Image("dot.png").Scale(120, 120);
+dot = Sprite(dot_img);
+// Dot sits at the mark's centre dot, slightly above screen centre.
+dot.SetPosition(cx - 60, cy - 60 - screen_h * 0.04, 12);
+dot.SetOpacity(0);
+
+// Progress bar under the mark.
+bar_w = Math.Min(screen_w * 0.42, 420);
+bar_x = cx - bar_w / 2;
+bar_y = cy + mark_h * 0.38;
+track = Sprite(Image("bar-track.png").Scale(bar_w, 8));
+track.SetPosition(bar_x, bar_y, 10);
+track.SetOpacity(0);
+fill_img_full = Image("bar-fill.png").Scale(bar_w, 8);
+fill = Sprite(fill_img_full.Crop(0, 0, 1, 8));
+fill.SetPosition(bar_x, bar_y, 11);
+fill.SetOpacity(0);
+
+// Password pill (greeter glass capsule) + bullets, hidden until asked.
+pill_w = Math.Min(screen_w * 0.6, 340);
+pill = Sprite(Image("pill.png").Scale(pill_w, 48));
+pill.SetPosition(cx - pill_w / 2, bar_y + 36, 20);
+pill.SetOpacity(0);
+bullet_img = Image("bullet.png");
+bullets = [];
+for (i = 0; i < 32; i++) {
+    b = Sprite(bullet_img);
+    b.SetOpacity(0);
+    bullets[i] = b;
+}
+prompt_sprite = Sprite();
+prompt_sprite.SetOpacity(0);
+message_sprite = Sprite();
+message_sprite.SetOpacity(0);
+
+mode = Plymouth.GetMode();
+reverse = (mode == "shutdown" || mode == "reboot");
+progress = 0;
+shown_progress = -1;
+frame = 0;
+quitting = 0;
+password_shown = 0;
+
+fun clamp01(v) {
+    if (v < 0) return 0;
+    if (v > 1) return 1;
+    return v;
+}
+// Soft in / soft out, per the storyboard.
+fun ease(v) {
+    v = clamp01(v);
+    return v * v * (3 - 2 * v);
+}
+
+fun refresh() {
+    frame++;
+    t = frame / 50.0;  // Plymouth refreshes the script 50x per second
+
+    if (reverse) {
+        // Mark -> slit -> dot -> black, over REVERSE_LEN seconds.
+        p = clamp01(t / REVERSE_LEN);
+        mark.SetOpacity(1 - ease(p * 2));
+        slit.SetOpacity(ease(p * 2) * (1 - ease((p - 0.45) * 2.2)));
+        dot.SetOpacity(ease((p - 0.55) * 2.5) * (1 - ease((p - 0.85) * 6)));
+        track.SetOpacity(0);
+        fill.SetOpacity(0);
+        return;
+    }
+
+    // Boot: dot -> slit -> mark.
+    dot.SetOpacity(ease(t / 0.18) * (1 - ease((t - DOT_END) / 0.25)));
+    slit.SetOpacity(ease((t - DOT_END) / (SLIT_END - DOT_END))
+                    * (1 - ease((t - SLIT_END) / 0.35)));
+    mark.SetOpacity(ease((t - SLIT_END) / (MARK_END - SLIT_END)));
+
+    // Bar: track fades in; fill is exactly Plymouth's reported progress.
+    bar_alpha = ease((t - BAR_IN) / 0.3);
+    if (password_shown) bar_alpha = 0;  // pill takes the bar's place
+    track.SetOpacity(bar_alpha);
+    fill.SetOpacity(bar_alpha);
+    if (progress != shown_progress) {
+        shown_progress = progress;
+        w = Math.Max(1, bar_w * clamp01(progress));
+        fill.SetImage(fill_img_full.Crop(0, 0, w, 8));
+    }
+
+    // Quit fade: dim toward black for the greeter handoff. Plymouth may
+    // cut this short; the greeter's retain-splash fade covers the rest.
+    if (quitting) {
+        fade = 1 - ease((t - quitting) / 0.25);
+        mark.SetOpacity(fade);
+        track.SetOpacity(bar_alpha * fade);
+        fill.SetOpacity(bar_alpha * fade);
+    }
+}
+Plymouth.SetRefreshFunction(refresh);
+
+fun boot_progress(duration, p) {
+    progress = p;
+}
+Plymouth.SetBootProgressFunction(boot_progress);
+
+fun display_password(prompt, bullet_count) {
+    password_shown = 1;
+    // The mark is already settled by the time LUKS asks; make sure of it
+    // even on a fast disk where the prompt beats the animation.
+    mark.SetOpacity(1);
+    dot.SetOpacity(0);
+    slit.SetOpacity(0);
+    track.SetOpacity(0);
+    fill.SetOpacity(0);
+    pill.SetOpacity(1);
+    img = Image.Text(prompt, 0.91, 0.91, 0.93);
+    prompt_sprite.SetImage(img);
+    prompt_sprite.SetPosition(cx - img.GetWidth() / 2, bar_y + 8, 21);
+    prompt_sprite.SetOpacity(1);
+    n = Math.Min(bullet_count, 32);
+    start_x = cx - (n * 20 - 6) / 2;
+    for (i = 0; i < 32; i++) {
+        if (i < n) {
+            bullets[i].SetPosition(start_x + i * 20, bar_y + 36 + 17, 22);
+            bullets[i].SetOpacity(1);
+        } else {
+            bullets[i].SetOpacity(0);
+        }
+    }
+}
+Plymouth.SetDisplayPasswordFunction(display_password);
+
+fun display_question(prompt, entry) {
+    password_shown = 1;
+    mark.SetOpacity(1);
+    pill.SetOpacity(1);
+    img = Image.Text(prompt, 0.91, 0.91, 0.93);
+    prompt_sprite.SetImage(img);
+    prompt_sprite.SetPosition(cx - img.GetWidth() / 2, bar_y + 8, 21);
+    prompt_sprite.SetOpacity(1);
+    entry_img = Image.Text(entry, 0.91, 0.91, 0.93);
+    message_sprite.SetImage(entry_img);
+    message_sprite.SetPosition(cx - entry_img.GetWidth() / 2, bar_y + 50, 22);
+    message_sprite.SetOpacity(1);
+}
+Plymouth.SetDisplayQuestionFunction(display_question);
+
+fun display_normal() {
+    password_shown = 0;
+    pill.SetOpacity(0);
+    prompt_sprite.SetOpacity(0);
+    for (i = 0; i < 32; i++) bullets[i].SetOpacity(0);
+}
+Plymouth.SetDisplayNormalFunction(display_normal);
+
+// System messages (fsck and friends) — small, bottom centre, never the
+// console firehose: `quiet splash` on the cmdline already handles that.
+fun message(text) {
+    img = Image.Text(text, 0.55, 0.58, 0.66);
+    message_sprite.SetImage(img);
+    message_sprite.SetPosition(cx - img.GetWidth() / 2, screen_h - 64, 21);
+    message_sprite.SetOpacity(1);
+}
+Plymouth.SetMessageFunction(message);
+
+fun quit() {
+    quitting = frame / 50.0;
+    refresh();
+}
+Plymouth.SetQuitFunction(quit);

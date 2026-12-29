@@ -9,6 +9,8 @@
 # ⚠️ The prefix is XDG_CURRENT_DESKTOP lowercased: "veltrix-", not "Veltrix-" (spec;
 # GIO and xdg-mime both read this name, measured).
 #
-# Nautilus until Veltrix has a file manager of its own; it is a dependency of the package.
+# Veltrix's own Files (Finder) — it exists now; Nautilus stays installed as a
+# fallback app but is no longer the folder handler (its green theme folders
+# and right-side close were the 2.3.4 Dell bug photo).
 [Default Applications]
-inode/directory=org.gnome.Nautilus.desktop
+inode/directory=veltrix-finder.desktop

@@ -625,6 +625,7 @@ mod tests {
                 dark: true,
                 reduce_transparency: false,
                 window_background: "tinted".into(),
+                material: "glass".into(),
                 reduced_motion: false,
                 font: "Inter Variable 11".into(),
                 text_scale: 1.,

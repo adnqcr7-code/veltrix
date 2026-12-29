@@ -12,12 +12,14 @@ import trashService from "../../core/TrashService"
 import { DOCK_CONSTANTS } from "./DockPhysics"
 import compositor from "../../core/CompositorState"
 
-import { dragBus, pointerBus, dockSettings, changeMenuCount, menuState } from "./state"
+import { dragBus, pointerBus, dockSettings, updateDockSettings, changeMenuCount, menuState } from "./state"
+import { reduceMotion } from "../../core/ReduceMotion"
 import status from "../../core/Status"
 import Theme from "../../core/ThemeManager"
 import { iconAssetPath } from "../../core/Icons"
 import { t } from "../../core/i18n"
 import shellActions from "../../core/ShellActions"
+import { guardEmptyTrash } from "../../core/systemGuard"
 import { safeDisconnect } from "../../core/signals"
 import { attachTooltip, GlassBubbleMenu } from "../../../lib/veltrix-kit"
 import { renderMenuModel } from "../../common/VeltrixMenu"
@@ -25,12 +27,16 @@ import { INK } from "../../../lib/veltrix-kit/platform/tokens"
 import { cairoDraw } from "../../../lib/veltrix-kit/platform/cairo-draw"
 import { DockIcon } from "./DockIcon"
 import { pickRestoreTarget } from "./restore-order"
+import { dockIndicator } from "../../core/minimize-state"
 import { captureWindow } from "../../core/WindowCapture"
 import { chromeIsDarkFor } from "../../common/ShellGlass"
 import { bindWhileRealized } from "../../../lib/veltrix-kit/lifetime"
 
 /** A `*-symbolic` icon is a mask meant to take the text colour (see DockIcon). */
-const isSymbolicFile = (path: string | null | undefined) => !!path && /-symbolic\.(svg|png)$/.test(path)
+// The Veltrix mark is named *-symbolic but is two fixed brand colours —
+// never tint it (see the SVG's own note); legibility is the plate's job.
+const isSymbolicFile = (path: string | null | undefined) =>
+    !!path && /-symbolic\.(svg|png)$/.test(path) && !path.endsWith("veltrix-symbolic.svg")
 
 // `hypr` kept as this file's name for the compositor, to keep its diff small.
 const hypr = compositor
@@ -66,9 +72,11 @@ let dockHiddenSeq = 0
 const isDockHidden = (c: { workspace: { name: string } }) =>
     c.workspace.name === `special:${DOCK_HIDDEN_SPECIAL}`
 const hideAppWindow = (address: string) => {
-    if (compositor.caps.minimize) return compositor.minimizeWindow(address)
-    dockHiddenOrder.set(address, ++dockHiddenSeq)
-    return compositor.sendToSpecial(DOCK_HIDDEN_SPECIAL, address)
+    // Both compositors through minimizeWindow: Hyalo's real minimize, or
+    // HyprlandState's park — which remembers the origin desktop so the
+    // restore lands where the window left (minimize-state.ts).
+    if (!compositor.caps.minimize) dockHiddenOrder.set(address, ++dockHiddenSeq)
+    return compositor.minimizeWindow(address)
 }
 const restoreAppWindow = (address: string) => {
     // A restored window is no longer hidden, so its hide order goes with it —
@@ -76,17 +84,10 @@ const restoreAppWindow = (address: string) => {
     // hidden after it (the pick in primaryAction only looks at hidden ones,
     // but a map that only holds hidden windows cannot lie about that).
     dockHiddenOrder.delete(address)
-    const client = compositor.clients.find(c => c.address === address)
-    if (client && isDockHidden(client) && !compositor.caps.minimize) {
-        // Hyprland: `focusWindow` alone is not relied on to pull a window out of
-        // a special workspace — move it back onto the workspace the user is
-        // looking at first, then focus it. (Hyalo: `focusWindow` restores a
-        // minimized window by contract, so it takes the plain path below.)
-        // Only windows on OUR special workspace are moved back — a window the
-        // user put on another special workspace keeps the old focus-only path.
-        return compositor.sendToWorkspace(address, compositor.focusedWorkspaceId)
-            .then(() => compositor.focusWindow(address))
-    }
+    // Focusing is restoring on both compositors: Hyalo unminimizes,
+    // HyprlandState.focusWindow un-parks to the ORIGIN desktop the window
+    // was minimized from (core/minimize-state.ts) — not whichever desktop
+    // happens to be focused when the dock is clicked.
     return compositor.focusWindow(address)
 }
 
@@ -154,6 +155,67 @@ export function Separator(id: string, updateDock: () => void, register: (id: str
             state.virtualCenter = v
             state.staticCenter = v
         }
+
+    // Right-clicking the separator is the reference dock's own menu —
+    // Dock Settings… and the two toggles people reach for there
+    // (Magnification, Auto-hide), ticked in their labels like the item
+    // menu's Open at Login. Same glass bubble as every dock menu.
+    let sepMenu: GlassBubbleMenu | null = null
+    const sepClick = new Gtk.GestureClick({ button: 3 })
+    sepClick.connect("released", () => {
+        if (sepMenu?.popover.visible) { sepMenu.popdown(); return }
+        if (!sepMenu) {
+            sepMenu = new GlassBubbleMenu({
+                parent: box,
+                position: isSepVertical
+                    ? (dockSettings.position === 'right' ? Gtk.PositionType.LEFT : Gtk.PositionType.RIGHT)
+                    : Gtk.PositionType.TOP,
+            })
+            sepMenu.popover.connect("notify::visible", () => {
+                if (sepMenu?.popover.visible) {
+                    _activeDockMenu = sepMenu.popover
+                    changeMenuCount(1)
+                } else {
+                    _activeDockMenu = null
+                    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+                        changeMenuCount(-1)
+                        return GLib.SOURCE_REMOVE
+                    })
+                }
+            })
+            box.connect("destroy", () => {
+                sepMenu?.popdown()
+                sepMenu?.destroy()
+                sepMenu?.popover.unparent()
+                sepMenu = null
+            })
+        }
+        const model = new Gio.Menu()
+        const group = new Gio.SimpleActionGroup()
+        let idx = 0
+        const add = (label: string, fn: () => void) => {
+            const name = `sep_${idx++}`
+            const action = new Gio.SimpleAction({ name })
+            action.connect("activate", fn)
+            group.add_action(action)
+            model.append(label, `dock.${name}`)
+        }
+        add(`${dockSettings.magnification ? "✓ " : ""}${t("settings.dock.magnification")}`,
+            () => updateDockSettings({ magnification: !dockSettings.magnification }))
+        add(`${dockSettings.autoHide ? "✓ " : ""}${t("settings.dock.autohide")}`,
+            () => updateDockSettings({ autoHide: !dockSettings.autoHide }))
+        const section = new Gio.Menu()
+        model.append_section(null, section)
+        const name = `sep_${idx++}`
+        const action = new Gio.SimpleAction({ name })
+        action.connect("activate", () => { shellActions.openSettingsPage?.("dock") })
+        group.add_action(action)
+        section.append(t("dock.menu.dock-settings"), `dock.${name}`)
+        sepMenu.clearRows()
+        sepMenu.rows.append(renderMenuModel(model, group, () => sepMenu?.popdown()))
+        sepMenu.popup()
+    })
+    box.add_controller(sepClick)
 
     // V540: REDUNDANT DROP TARGET REMOVED. Consolidated in global handler.
     return box
@@ -390,11 +452,13 @@ export function DockItem(
         // GPU textures, not a Cairo repaint per frame — see DockIcon.ts for the measurements.
         const icon = new DockIcon({ valign: Gtk.Align.CENTER, halign: Gtk.Align.CENTER, css_classes: ["cd-icon"] })
         icon.restSize = () => DOCK_CONSTANTS.ICON_SIZE
+        icon.plate = (appId === "home-shortcut" || appId === "special:home") ? "home"
+            : (appId === "trash" || appId === "special:trash") ? "trash" : null
         icon.setPixbuf(pixbuf, isSymbolicFile(resolvedPath), resolvedPath)
         child = icon
         // A minimized window: its picture, captured once — the window draws nothing while it
         // is minimized, so its last frame is what it looks like. The app's icon until it comes.
-        if (windowAddr) {
+        if (windowAddr && compositor.caps.minimize) {
             captureWindow(windowAddr, sourceSize, sourceSize).then(tex => {
                 if (tex && icon.get_root()) icon.setThumbnail(tex)
             }).catch(() => {})
@@ -486,9 +550,15 @@ export function DockItem(
     // not leave a focused icon behind. Keys bubble from here to iconBox's controller.
     iconToDisplay.focusable = true
     iconToDisplay.focus_on_click = false
+    // design3: anchor the icon to the dot-side edge of its zone. Fill
+    // alignment centred it in the (pill - pad) zone, so rest icons hugged
+    // the top rim (9px air) with 27px below; END gives PILL_PADDING air
+    // on both sides and keeps magnified bottoms on one line (concept).
+    iconToDisplay.halign = isVertical ? edgeAlign : Gtk.Align.CENTER
+    iconToDisplay.valign = isVertical ? Gtk.Align.CENTER : Gtk.Align.END
     iconBox.append(iconToDisplay)
 
-    const DOT_SIZE = 5
+    const DOT_SIZE = 5   // design3: concept dot ~4px at this scale; 5 is the HDMI-readable floor, 6 read as a bead
     const GAP = DOCK_CONSTANTS.INDICATOR_GAP
 
     // DrawingArea + Cairo: always a perfect circle regardless of GTK allocation.
@@ -502,9 +572,16 @@ export function DockItem(
         if (w <= 0 || h <= 0) return
         const r = Math.min(w, h) / 2
         cr.arc(w / 2, h / 2, r, 0, 2 * Math.PI)
-        const c = chromeIsDarkFor(dot) ? 1 : 0   // dock running-dot — follows the chrome skin
-        cr.setSourceRGBA(c, c, c, INK.solid)
-        cr.fill()
+        // design3: concept dots are all quiet white — no blue bead. Focus
+        // is full ink, running-but-unfocused is the same ink at half
+        // strength. The class is set by the sync below.
+        const focused = dot.has_css_class("focused")
+        if (chromeIsDarkFor(dot)) cr.setSourceRGBA(1, 1, 1, focused ? 0.95 : 0.55)
+        else cr.setSourceRGBA(0x0A / 255, 0x1E / 255, 0x40 / 255, focused ? 0.85 : 0.45)
+        // Minimized (every window put away): a hollow ring, not a filled
+        // dot — running, but nothing on screen (2026-12-28).
+        if (dot.has_css_class("minimized")) { cr.setLineWidth(1.2); cr.stroke() }
+        else cr.fill()
     }))
 
     if (isVertical) {
@@ -532,6 +609,7 @@ export function DockItem(
     } else {
         // CenterBox guarantees its center_widget gets exactly its natural size (6×6),
         // rather than being stretched by a Gtk.Box parent layout pass.
+        dot.set_margin_bottom(1)   // design3: centred in the 15px bottom air, clear of the rim curve
         const dotZone = new Gtk.CenterBox({
             height_request: DOCK_CONSTANTS.PILL_PADDING,
             halign: Gtk.Align.FILL,
@@ -547,29 +625,45 @@ export function DockItem(
         ? (dockSettings.position === 'right' ? Gtk.PositionType.LEFT : Gtk.PositionType.RIGHT)
         : Gtk.PositionType.TOP
 
-    // The dock item's display title: localized special-item names, else the live
-    // window title (focused, else first client), else the app name. Single source
-    // of truth — read lazily by the tooltip the instant before it shows, so it's
-    // always fresh WITHOUT subscribing to title ticks (a subscription would force
-    // a dock redraw + blur pass; Client.title is live anyway).
+    // The dock item's label: the APP's name, as on the reference dock — the
+    // label identifies the icon under the pointer while it magnifies, and a
+    // live window title ("Inbox (3) — …") made it change length and meaning
+    // from hover to hover. The one exception is a minimized window's item,
+    // which stands for that window, so it wears the window's title. Read
+    // lazily by the tooltip the instant before it shows.
     const computeTitle = () => {
-        const focused = hypr.focusedClient
         let title = appItem.name || "App"
         if (appId === "home-shortcut" || appId === "special:home") title = t("dock.special.home.label")
         if (appId === "trash" || appId === "special:trash") title = t("dock.special.trash.name")
         if (windowAddr) return hypr.clients.find(c => c.address === windowAddr)?.title || title
-        if (focused && addresses.includes(focused.address)) {
-            title = focused.title
-        } else if (addresses.length > 0) {
-            const c = hypr.clients.find(c => c.address === addresses[0])
-            if (c) title = c.title
-        }
-        return title || appItem.name || "App"
+        return title
     }
 
-    const tip = attachTooltip(iconBox, computeTitle, {
+    const tip = attachTooltip(iconToDisplay, computeTitle, {   // design2: anchor = the magnifying icon, so the label rides its top edge instead of floating far above the pill
         position: tooltipPosition,
+        // The reference's label is up almost as the magnification settles
+        // (~300 ms), not after GTK's 500 ms tooltip dwell — at 500 the icon
+        // had finished growing before its name arrived.
+        delay: 180,
         suppress: () => !!(bubbleMenu && bubbleMenu.popover.visible), // never while the context menu is open
+    })
+
+    // The label FADES in (120 ms, core/motion DUR.hover) instead of popping
+    // at full opacity over a still-growing icon. Fade is the one motion
+    // reduce-motion keeps, so this runs either way; magnification itself
+    // is off under reduce motion (DockPhysics). Popdown stays instant —
+    // a label lingering after the pointer leaves reads as lag.
+    tip.popover.connect("map", () => {
+        const pop = tip.popover
+        pop.opacity = 0
+        let startUs = -1
+        pop.add_tick_callback((_, clock) => {
+            const now = clock.get_frame_time()
+            if (startUs < 0) startUs = now
+            const p = Math.min(1, (now - startUs) / 120_000)
+            pop.opacity = 1 - (1 - p) * (1 - p)   // ease-out
+            return p < 1
+        })
     })
 
     // MENU
@@ -602,6 +696,36 @@ export function DockItem(
                 })
             }
         })
+    }
+
+    // ── Open at Login (the reference menu's Options entry) ──────────────────
+    // An XDG autostart copy of the app's own .desktop in ~/.config/autostart
+    // — the same file Settings → Autostart lists, so the two surfaces agree
+    // by construction. Ours is named for the app id; toggling off deletes
+    // only that copy, never an entry the user wrote themselves under
+    // another name.
+    const autostartPath = () => {
+        const info = isSpecialItem ? null : appService.getAppInfo(appId)
+        const file = (info as any)?.get_filename?.() as string | undefined
+        if (!file) return null
+        return { src: file, dst: `${GLib.get_user_config_dir()}/autostart/${file.split("/").pop()}` }
+    }
+    const opensAtLogin = () => {
+        const p = autostartPath()
+        return !!p && GLib.file_test(p.dst, GLib.FileTest.EXISTS)
+    }
+    const toggleOpenAtLogin = () => {
+        const p = autostartPath()
+        if (!p) return
+        try {
+            if (GLib.file_test(p.dst, GLib.FileTest.EXISTS)) {
+                Gio.File.new_for_path(p.dst).delete(null)
+            } else {
+                GLib.mkdir_with_parents(GLib.path_get_dirname(p.dst), 0o755)
+                Gio.File.new_for_path(p.src).copy(
+                    Gio.File.new_for_path(p.dst), Gio.FileCopyFlags.OVERWRITE, null, null)
+            }
+        } catch (e) { console.error("[Dock] Open at Login toggle failed:", e) }
     }
 
     const updateMenuModel = () => {
@@ -641,7 +765,7 @@ export function DockItem(
             }))
         } else if (appId === "trash" || appId === "special:trash") {
             mainSection.append(t("dock.menu.open"), addAction(() => appItem.launch()))
-            mainSection.append(t("settings.dock.dockitem.empty-trash"), addAction(() => execAsync("gio trash --empty").catch(print)))
+            mainSection.append(t("settings.dock.dockitem.empty-trash"), addAction(() => { void guardEmptyTrash().catch(print) }))
         } else if (windowAddr) {
             mainSection.append(t("dock.menu.open"), addAction(() => restoreWindow()))
             mainSection.append(t("dock.menu.close-window"), addAction(() => compositor.closeWindow(windowAddr)))
@@ -659,11 +783,21 @@ export function DockItem(
         }
 
         if (!isSpecialItem) {
+            // The reference's Options entries, flattened (the menu renderer
+            // has no submenu): Keep in Dock, then Open at Login with its
+            // state ticked in the label — a check the row itself carries,
+            // since renderMenuModel draws no checkmark column.
             const pinSection = addSection(null)
             pinSection.append(
                 isPinned ? t("settings.dock.dockitem.unpin") : t("settings.dock.dockitem.keep"),
                 addAction(() => { const cid = cleanId || appId; if (isPinned) onUnpin(cid); else onPin(cid) })
             )
+            if (autostartPath()) {
+                pinSection.append(
+                    `${opensAtLogin() ? "✓ " : ""}${t("dock.menu.open-at-login")}`,
+                    addAction(toggleOpenAtLogin)
+                )
+            }
         }
 
         if (state.addresses && state.addresses.length > 0) {
@@ -684,6 +818,27 @@ export function DockItem(
                 })
             }
             const closeSection = addSection(null)
+            // Hide/Restore, the reference menu's pair above Quit: Minimize
+            // puts every shown window away (the click-to-minimize hide, all
+            // of them); with none shown, Restore brings the longest-hidden
+            // one back — the same pick a dock click makes.
+            const clients = state.addresses
+                .map(a => hypr.clients.find(c => c.address === a)).filter(c => !!c)
+            const shown = clients.filter(c => !c!.minimized && !isDockHidden(c!))
+            if (shown.length > 0) {
+                closeSection.append(t("dock.menu.minimize"), addAction(() => {
+                    shown.forEach(c => hideAppWindow(c!.address))
+                }))
+            } else if (clients.length > 0) {
+                closeSection.append(t("dock.menu.restore"), addAction(() => {
+                    const hidden = clients.filter(c => c!.minimized || isDockHidden(c!))
+                    const next = compositor.caps.minimize
+                        ? pickRestoreTarget(hidden.filter(c => c!.minimizedOrder > 0), c => c!.minimizedOrder)
+                        : pickRestoreTarget(hidden, c => dockHiddenOrder.get(c!.address) ?? 0)
+                    const target = next ?? clients[0]
+                    if (target) restoreAppWindow(target.address)
+                }))
+            }
             closeSection.append(
                 winCount > 1 ? `${t("settings.dock.dockitem.close-all")} (${winCount})` : t("settings.dock.dockitem.quit"),
                 addAction(() => {
@@ -693,6 +848,12 @@ export function DockItem(
                 })
             )
         }
+
+        // Dock Settings… closes every item's menu, as on the reference
+        // (there it lives on the separator's menu too — Separator below).
+        const settingsSection = addSection(null)
+        settingsSection.append(t("dock.menu.dock-settings"),
+            addAction(() => { shellActions.openSettingsPage?.("dock") }))
 
         // Render the model into the unified veltrix menu rows. renderMenuModel
         // activates actions on the passed group directly (stripping the "dock."
@@ -727,6 +888,12 @@ export function DockItem(
     let longPressTimer: number | null = null
     const LONG_PRESS_MS = 400
 
+    const beginDrag = () => {
+        if (gestureIsDragging || dragBus.draggingId) return  // another icon owns drag
+        if (longPressTimer !== null) { GLib.source_remove(longPressTimer); longPressTimer = null }
+        gestureIsDragging = true
+        dragBus.setDragging(cleanId || appId)
+    }
     const dragGesture = new Gtk.GestureDrag()
     dragGesture.connect("drag-begin", () => {
         if (longPressTimer !== null) { GLib.source_remove(longPressTimer); longPressTimer = null }
@@ -734,14 +901,18 @@ export function DockItem(
         if (windowAddr) return
         longPressTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LONG_PRESS_MS, () => {
             longPressTimer = null
-            if (dragBus.draggingId) return GLib.SOURCE_REMOVE  // another icon owns drag
-            gestureIsDragging = true
-            dragBus.setDragging(cleanId || appId)
+            beginDrag()
             return GLib.SOURCE_REMOVE
         })
     })
-    dragGesture.connect("drag-update", () => {
-        // No-op: reorder preview is driven by Dock.tsx motion events.
+    dragGesture.connect("drag-update", (_g: any, offsetX: number, offsetY: number) => {
+        // The reference's reorder is press-and-drag, no hold: once the
+        // pointer has clearly travelled (past click jitter), the icon is
+        // being carried. The long-press above stays for a press that
+        // pauses first. Reorder preview itself is driven by DockCore's
+        // window-level motion events.
+        if (windowAddr || gestureIsDragging) return
+        if (Math.hypot(offsetX, offsetY) > 10) beginDrag()
     })
     dragGesture.connect("drag-end", () => {
         if (longPressTimer !== null) { GLib.source_remove(longPressTimer); longPressTimer = null }
@@ -764,7 +935,7 @@ export function DockItem(
     const restoreWindow = () => {
         if (!windowAddr) return
         aimFrom?.(windowAddr, iconToDisplay)
-        compositor.focusWindow(windowAddr)
+        restoreAppWindow(windowAddr)
     }
 
     // CLICK (Focus/Launch)
@@ -821,40 +992,50 @@ export function DockItem(
         } else {
             // Fallback or Launch
             try {
-                if (!state.isBouncing) {
+                // The launch bounce, the reference's way: the icon hops
+                // until the app's window actually appears (a slow app keeps
+                // bouncing — that IS the "still starting" signal), landing
+                // for good when it does; a launch that never lands gives up
+                // after ~10 s rather than hopping forever. Each hop is one
+                // clean arc out of the dock (away from the screen edge, so
+                // a side dock bounces sideways), not a decaying wobble.
+                // Reduce motion: no bounce at all — the dot still appears.
+                if (!state.isBouncing && !reduceMotion() && appId !== "special:trash" && appId !== "trash") {
                     state.isBouncing = true
                     const startTime = Date.now()
-                    const duration = 1200
-                    const amplitude = DOCK_CONSTANTS.ICON_SIZE * 0.35
-                    const originalMargin = iconToDisplay.margin_bottom
+                    const amplitude = DOCK_CONSTANTS.ICON_SIZE * 0.45
+                    const HOP_MS = 620
+                    // Cross-axis margin on the screen-edge side: growing it
+                    // pushes the icon toward screen centre, out of the pill.
+                    const edgeProp = !isVertical ? "margin_bottom"
+                        : dockSettings.position === 'right' ? "margin_end" : "margin_start"
+                    const originalMargin = (iconToDisplay as any)[edgeProp] as number
+                    const stopBounce = () => {
+                        state.isBouncing = false
+                        ;(iconToDisplay as any)[edgeProp] = originalMargin
+                        child.queue_draw()
+                        sync() // Re-evaluate indicator now that bounce is done
+                        bounceTimerId = null
+                        return GLib.SOURCE_REMOVE
+                    }
 
                     sync() // Instantly turn on indicator when clicked
 
                     const animLoop = () => {
                         if (!state.isBouncing) { bounceTimerId = null; return GLib.SOURCE_REMOVE }
-
                         const elapsed = Date.now() - startTime
-                        if (elapsed > duration) {
-                            state.isBouncing = false
-                            iconToDisplay.margin_bottom = originalMargin
-                            child.queue_draw()
-                            sync() // Re-evaluate indicator now that bounce is done
-                            bounceTimerId = null
-                            return GLib.SOURCE_REMOVE
+                        // Landed: the app has a window now. Finish the hop
+                        // in flight (phase wraps to 0) instead of freezing
+                        // mid-air, then stop.
+                        const landed = addresses.length > 0
+                        if (elapsed > 10000 || (landed && elapsed % HOP_MS < 34 && elapsed > HOP_MS / 2)) {
+                            return stopBounce()
                         }
-
-                        // Calculate unified physics tick
-                        const t = elapsed / duration
-                        const decay = 4.0
-                        const freq = Math.PI * 3.5
-                        const offset = Math.abs(amplitude * Math.exp(-decay * t) * Math.sin(freq * t))
-
-                        // V610: Apply offset physically to the layout margin instead of drawing matrix
-                        iconToDisplay.margin_bottom = originalMargin + offset
-
-                        // Force both layers to draw (although primarily to refresh shadow/bounds)
+                        const phase = (elapsed % HOP_MS) / HOP_MS
+                        const offset = amplitude * Math.sin(Math.PI * phase)
+                        // Apply offset physically to the layout margin instead of drawing matrix
+                        ;(iconToDisplay as any)[edgeProp] = originalMargin + offset
                         child.queue_draw()
-
                         return GLib.SOURCE_CONTINUE
                     }
                     if (bounceTimerId !== null) GLib.source_remove(bounceTimerId)
@@ -885,10 +1066,16 @@ export function DockItem(
         }
     }
     const leftClick = new Gtk.GestureClick({ button: 1 })
+    // Pressed feedback: the reference icon darkens under the press (the
+    // .cd-pressed rule in _dock.scss), so a click registers on the icon
+    // itself before the app answers.
+    leftClick.connect("pressed", () => itemBox.add_css_class("cd-pressed"))
     leftClick.connect("released", () => {
+        itemBox.remove_css_class("cd-pressed")
         if (gestureIsDragging) return  // Button release after a drag — not a click
         primaryAction()
     })
+    leftClick.connect("cancel", () => itemBox.remove_css_class("cd-pressed"))
     iconBox.add_controller(leftClick)
 
     // The keyboard's click and right-click (Super+Ctrl+D walk). Enter/Space act like
@@ -927,10 +1114,16 @@ export function DockItem(
             dot.add_css_class("open")
             if (isFocused) dot.add_css_class("focused")
             else dot.remove_css_class("focused")
+            const appClients = addresses
+                .map(a => hypr.clients.find(c => c.address === a)).filter(c => !!c)
+            if (dockIndicator(appClients as any) === "minimized") dot.add_css_class("minimized")
+            else dot.remove_css_class("minimized")
+            dot.queue_draw()   // focused = logo blue (design2); class alone does not repaint Cairo
         } else {
             dot.set_visible(false)
             dot.remove_css_class("open")
             dot.remove_css_class("focused")
+            dot.remove_css_class("minimized")
         }
         // The tooltip title is no longer pushed here — attachTooltip reads
         // computeTitle() lazily right before it shows (always fresh, and zero

@@ -14,6 +14,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] — 2026-12-28
+
+- Appearance groups advanced controls into collapsible sections, including the video wallpaper picker.
+- Offline depth detection places the clock behind foreground edges without a model download.
+- The menu bar now spans the full display when the dock is on the left.
+- Gray title bar marks in Settings and Files. Minimize the active window from the bar and see pending notifications beside the clock.
+- Lock editor with five tabs, centered alignment, undo and display-scaled preview.
+- Assistant can add desktop widgets and custom text cards when settings writes are enabled.
+
+### Added
+
+- Window controls now show minimize, maximize or restore, and close in that order.
+- Start a timer from Prism with `focus 35` or `focus 1h 15m`. Choose a
+  duration in Control Center, follow your progress and add five minutes
+  without interrupting a session.
+- Prism converts speed, volume and energy units offline.
+- Notes shows the character count and adds undo, redo and a scrolling editor.
+
+### Fixed
+
+- Settings uses a compact full-color Veltrix icon in the title bar.
+- Edit Widgets moved from the bottom corner to the Veltrix menu and Help.
+  The gallery opens on Desktop above running apps. Done returns to the desktop.
+- Filled in missing Spanish labels for widgets, shortcuts and chat history.
+- Focus keeps its controls in place during countdowns. A delayed completion
+  notification after startup can no longer change a new session's DND state.
+- Notes saves pending edits on close and counts Unicode characters without
+  splitting emoji surrogate pairs at the storage limit.
+
+## [2.3.4] — 2026-12-28
+
+### Added
+
+- **Lock screen Customize editor** in Settings → Appearance → Lock
+  Screen: drag the clock, profile picture, name, password pill and power
+  buttons anywhere in a live preview of the real lock composition (snap
+  guides included), resize/recolour each piece (clock style/size/colour,
+  picture shape + ring, pill width/arrow colour/tint, focus-ring toggle
+  + colour, power colour), with macOS classic / Huge depth clock /
+  Minimal presets and Reset. Applies to lock screen and greeter, per
+  user; positions are clamped on-screen, the password field always takes
+  keyboard focus, Ctrl+Shift+R on the lock screen resets live, and a
+  corrupt config falls back to the default layout.
+- **Material picker** in Settings → Appearance → Material: **Liquid
+  Glass** (specular lensing edges), **Glass** (the shipped look, still
+  the default), **Frosted** (thick, heavily blurred — readable over a
+  white or light wallpaper), **Solid** (opaque), and **Auto** (frosted
+  over a bright wallpaper, glass over a dark one, recomputed when the
+  wallpaper changes). Applies live to the menu bar, dock, Control
+  Center, Spotlight, notifications, widgets, Finder/Settings chrome and
+  the Assistant — no restart. Reduce transparency still wins over every
+  choice and forces Solid.
+
+- **Keyboard shortcuts cheat sheet** in Settings → Input → Keyboard
+  (also F1 or Ctrl+/ in Settings): every shortcut read from the running
+  compositor's own config — Hyalo or Hyprland, your rebinds included and
+  marked — grouped and searchable, never a hand-kept list that drifts.
+- **Celebration themes.** A dated look for a celebration that applies
+  only inside its window and expires back to your normal look on its
+  own. First one: New Year, Dec 31–Jan 7 (obsidian glass, cyan accent,
+  New Year wallpaper). It only ever paints over the factory accent and
+  the shipped wallpaper — your own accent or wallpaper always wins, a
+  change you make mid-window ends it, and Settings → Appearance →
+  Celebration themes turns the whole thing off. The greeter never wears
+  one.
+
+### Fixed
+
+- **A login that dies no longer bounces silently.** The default session
+  launcher swallowed all output, so a session dying seconds after a
+  correct password looked exactly like a wrong password. Launchers now
+  log to the journal, preflight the session (uwsm/Hyprland present and
+  loadable, config present, home/runtime writable, stale GPU device
+  nodes dropped with a warning), and a session that dies within 15
+  seconds leaves a note the greeter shows on the login screen:
+  "Last session exited after Ns: <reason>". `veltrix-doctor` gains a
+  Last login section (that note, faillock state, uwsm env sanity,
+  foreign-owned config files, disk headroom).
+- **Faillock says so.** After failed attempts lock the account, the
+  greeter now says "Locked after failed attempts — wait ~10 minutes"
+  instead of implying the password was wrong.
+- **Notification images can't collide in the cache.** Identical bytes at
+  a different shape/alpha shared one cache file, so a notification
+  could show the wrong-dimension image; the cache key now includes
+  width, height and alpha.
+
 ### Fixed
 
 - **Update download survives a network blip.** The downloader made one

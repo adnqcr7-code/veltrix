@@ -514,6 +514,10 @@ export default {
     "settings.network.ap.connecting": "接続中…",
     "settings.network.ap.label.error": "エラー",
     "settings.network.ap.scan": "スキャン",
+    "settings.network.ap.scanning": "Scanning…",
+    "settings.network.ap.scan-failed": "Couldn't scan for networks",
+    "settings.network.wifi.toggle-failed": "Couldn't change Wi-Fi",
+    "settings.network.ap.disconnect-failed": "Couldn't disconnect",
     "settings.network.ap.empty": "ネットワークが見つかりません。「スキャン」をタップして検索してください。",
     "settings.network.ap.forget": "このネットワークを削除",
     "settings.network.ap.details": "ネットワークの詳細",
@@ -604,6 +608,7 @@ export default {
     "prism.no-results": "「{query}」の結果はありません",
 
     // Workspace Overview
+    "overview.minimized": "最小化",
     "overview.workspace": "デスクトップ",
     "overview.empty": "空",
 

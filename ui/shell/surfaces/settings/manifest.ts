@@ -19,6 +19,8 @@ export interface WhenDecl {
 export type FooterWhenDecl = WhenDecl
 
 export interface GroupDecl {
+    /** A compact headed section. The header remains searchable and keyboard accessible. */
+    foldIcon?: IconName
     i18n?: string
     note?: string
     footer?: string
@@ -77,23 +79,49 @@ export const manifest = [
                 i18n: "settings.appearance.group.base-style",
                 items: [
                     "appearance.darkMode",
+                    {
+                        key: "appearance.material",
+                        note: "Liquid Glass / Glass / Frosted / Solid / Auto (owner, 2026-12-28). Live on every surface; frosted is the readable one over a white wallpaper, auto picks by wallpaper brightness. Reduce transparency (Accessibility) wins over the choice and forces solid — the row greys out while it is on, and the desc says so.",
+                        sensitiveWhen: { key: "accessibility.reduceTransparency", in: ["false"] },
+                    },
+
+                    "appearance.celebrationThemes",
+                ],
+            },
+            {
+                i18n: "settings.appearance.group.lock-editor",
+                foldIcon: "nd-system-lock-screen",
+                items: [
+                    { decoration: "lockEditor", note: "Lock Screen Customize editor (custom/lock-editor.ts): draggable live preview of the real lock composition, per-element size/style/colour, presets + reset. Labels are the panel's own; config in ~/.config/veltrix/lock-layout.json + greeter mirror." },
+                ],
+            },
+            {
+                i18n: "settings.appearance.group.lock-depth",
+                foldIcon: "nd-preferences-system-time",
+                items: [
+                    { decoration: "lockDepth", note: "Lock Screen depth effect panel (custom/lock-depth.ts): live preview, toggle, clock style/colour/size, offline edge detection. Labels are the panel's own; config in ~/.config/veltrix/lock-depth.json." },
                 ],
             },
             {
                 i18n: "settings.appearance.group.wallpaper",
+                foldIcon: "nd-video-display",
                 items: [
+                    { custom: "wallpaperPicker", i18n: "settings.appearance.image" },
                     { decoration: "wallpaperPreview" },
                     {
                         decoration: "wallpaperGallery",
                         note: "Bundled wallpapers gallery. Only rendered if getBundledWallpapers() returns items; when empty, row is hidden (visible = false). Wallpaper.connect('changed') subscription is unconditional outside this check.",
                     },
+                    "wallpaper.fit",
                     "wallpaper.transition",
                     "wallpaper.rotation",
-                    { custom: "wallpaperPicker", i18n: "settings.appearance.image" },
+                    "wallpaper.movingFps",
+                    "wallpaper.movingResolution",
                 ],
             },
             {
                 i18n: "settings.appearance.group.windows",
+                foldIcon: "nd-view-grid",
                 items: [
                     {
                         key: "appearance.windowBackground",
@@ -108,6 +136,7 @@ export const manifest = [
             },
             {
                 i18n: "settings.appearance.group.night-light",
+                foldIcon: "nd-night-light",
                 items: [
                     {
                         key: "nightlight.enabled",
@@ -123,6 +152,7 @@ export const manifest = [
             },
             {
                 i18n: "settings.appearance.group.resources",
+                foldIcon: "nd-preferences-desktop-theme",
                 items: [
                     "appearance.gtkTheme",
                     "appearance.iconTheme",
@@ -132,6 +162,7 @@ export const manifest = [
             },
             {
                 i18n: "settings.appearance.group.fonts",
+                foldIcon: "nd-input-keyboard",
                 items: [
                     { custom: "interfaceFont", i18n: "settings.appearance.interface-font" },
                     { custom: "monoFont", i18n: "settings.appearance.mono-font" },
@@ -421,6 +452,7 @@ export const manifest = [
                     "input.keyboard.numlock",
                     "input.keyboard.repeatDelay",
                     "input.keyboard.repeatRate",
+                    { custom: "keyboardShortcuts", i18n: "settings.input.keyboard.shortcuts" },
                 ],
             },
         ],
@@ -498,6 +530,17 @@ export const manifest = [
         reason: "Object browser for system user accounts via AccountsService D-Bus and administration actions.",
     },
     {
+        id: "accounts",
+        kind: "browser",
+        // No settings.accounts.* i18n keys yet (catalogues outside this
+        // slice): Settings.tsx's MAC_LABELS carries the English "Accounts",
+        // and the page's strings are literal English — see pages/Accounts.tsx.
+        label: "settings.accounts.title",
+        icon: "nd-weather-cloudy",
+        builder: "accounts",
+        reason: "Object browser for cloud storage accounts (Google Drive, OneDrive, Dropbox, …) via the veltrix-cloud CLI: connect, mount, unmount, disconnect.",
+    },
+    {
         id: "ai",
         kind: "preference",
         label: "settings.ai.title",
@@ -506,8 +549,13 @@ export const manifest = [
             {
                 i18n: "settings.ai.brain.group",
                 footer: "settings.ai.brain.group.scope",
-                note: "Assistant — the built-in conversational agent's brain (local Ollama, no API key). Order of groups follows risk escalation (desktop, files, other apps). Footers name the audience/scope.",
+                note: "Assistant — the main AI provider (Kilo free default; own-key vendors, custom, local Ollama, off). Order of groups follows risk escalation (desktop, files, other apps). Footers name the audience/scope.",
                 items: [
+                    {
+                        custom: "brainMode",
+                        i18n: "settings.ai.brain.mode",
+                        note: "Local/Cloud toggle + always-visible badge (Cloud · Kilo · model / Local · Ollama · model) + privacy line + installed Ollama models or install/pull help. Same component as the Assistant header (common/BrainSwitch.ts), same store — synced both places, choice persists. Cloud restores the last cloud provider, not Kilo.",
+                    },
                     "ai.brainProvider",
                     {
                         custom: "brainModel",
@@ -518,7 +566,7 @@ export const manifest = [
                     {
                         custom: "brainEndpoint",
                         i18n: "settings.ai.brain.endpoint",
-                        note: "Fixed local Ollama endpoint (http://localhost:11434/v1). Shown, not editable — the Assistant never talks to a remote host.",
+                        note: "Connection row: pinned endpoint (custom editable), keyring key, effort, test connection, privacy line.",
                     },
                 ],
             },
@@ -528,6 +576,7 @@ export const manifest = [
                 note: "While it works — the signal, not a permission. Reaches outside the shell (Hyprland decoration:glow).",
                 items: [
                     "ai.assistantGlow",
+                    "ai.historyEnabled",
                 ],
             },
             {

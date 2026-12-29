@@ -1,13 +1,16 @@
 import Gtk from "gi://Gtk?version=4.0"
 import { clearChildren } from "../../../common/dispose"
 import Gio from "gi://Gio"
+import GLib from "gi://GLib"
 import { listGroup, createRow, staticLabel, pageBox, onPageShown, bindWhileRealized, type SettingsNav } from "../SettingsHelpers"
-import { t } from "../../../core/i18n"
+import { t, currentLocale } from "../../../core/i18n"
 import { uiIcon } from "../../../core/Icons"
 import * as Net from "../../../core/NetworkService"
 import type { VpnProfile } from "../../../core/NetworkService"
 import { FREE_VPN_PROVIDERS } from "../../../core/FreeVpnProviders"
-import { VeltrixButton, VeltrixEmptyRow, attachTooltip, showVeltrixAlert, showVeltrixFormDialog } from "../../../../lib/veltrix-kit"
+import { VeltrixButton, VeltrixDropDown, VeltrixEmptyRow, attachTooltip, showVeltrixAlert, showVeltrixFormDialog } from "../../../../lib/veltrix-kit"
+import { execAsync, spawn } from "../../../../lib/process"
+import { countryName } from "../../../../lib/locale-names"
 import { safeDisconnect } from "../../../core/signals"
 import { joinNetwork, joinOtherNetwork } from "../../../common/WifiSecretsDialog"
 import { buildIpSettings } from "./network-ip"
@@ -203,7 +206,7 @@ const ipOf = (service: any) => Net.getIp(service, t("settings.network.label.none
  *  connected, and then went back to "Connect" without a word. */
 const failedSsids = new Set<string>()
 
-function buildApRow(ap: any, isSaved: boolean, onRefresh: () => void, onDetails?: () => void): Gtk.ListBoxRow {
+function buildApRow(ap: any, isSaved: boolean, onRefresh: () => void, onDetails?: () => void, onStatus?: (msg: string) => void): Gtk.ListBoxRow {
     // An SSID is arbitrary bytes on the wire, so NM hands it over as GLib.Bytes —
     // Net.apSsid is the decoder. Everything else on an AP is read straight off it.
     const ssid    = Net.apSsid(ap)
@@ -247,7 +250,11 @@ function buildApRow(ap: any, isSaved: boolean, onRefresh: () => void, onDetails?
             forgetBtn.sensitive = false
             failedSsids.delete(ssid)
             // The row rebuilds itself on NM's connection-removed.
-            Net.forgetNetwork(ap).catch(e => { console.error("[Network] forget failed:", e); forgetBtn.sensitive = true })
+            Net.forgetNetwork(ap).catch(e => {
+                console.error("[Network] forget failed:", e)
+                onStatus?.(`${t("settings.network.ap.label.error")} · ${ssid}`)
+                forgetBtn.sensitive = true
+            })
         })
         rightBox.append(forgetBtn)
     }
@@ -270,14 +277,22 @@ function buildApRow(ap: any, isSaved: boolean, onRefresh: () => void, onDetails?
 
     btn.connect("clicked", () => {
         btn.sensitive = false
+        onStatus?.("")
         if (link === "connected") {
-            Net.disconnectWifi().catch(e => { console.error("[Network] disconnect failed:", e); btn.sensitive = true })
+            Net.disconnectWifi().catch(e => {
+                console.error("[Network] disconnect failed:", e)
+                onStatus?.(`${t("settings.network.ap.disconnect-failed")} · ${ssid}`)
+                btn.sensitive = true
+            })
             return
         }
         failedSsids.delete(ssid)
         const onFail = (e: any) => {
             if (!(e instanceof Net.ConnectError)) console.error("[Network] connect failed:", e)
-            if (e?.reason !== "cancelled") failedSsids.add(ssid)
+            if (e?.reason !== "cancelled") {
+                failedSsids.add(ssid)
+                onStatus?.(`${t("settings.network.ap.failed")} · ${ssid}`)
+            }
             onRefresh()
         }
         // No password here, ever: NetworkManager asks for one through the shell's
@@ -389,6 +404,90 @@ function buildEthernetDetailPage(): Gtk.Widget {
     return page
 }
 
+
+// ── Wi-Fi region (regulatory domain) ────────────────────────────────────────
+// cfg80211 boots on the world domain until a country is named, and the world
+// domain hides whole channel ranges — a home AP on a DFS 5 GHz channel (157)
+// never appears in a scan while neighbours do ("Wi-Fi disappeared after
+// reboot", 2026-12-21 / 2026-12-28). The installer writes the chosen country
+// and veltrix-setup derives one from timezone/locale, but the person must be
+// able to see and change it: this row. Apply, not on-select — it shells out
+// to `pkexec veltrix-regdomain set <CC>` (the region.ts language rule: a
+// control that raises a password prompt the moment the selection moves is a
+// trap). The helper persists (modprobe drop-in + iwd) and applies live
+// (`iw reg set` + rescan), so the hidden network appears without a reboot.
+// The country list is tzdata's iso3166.tab — the installer's own table —
+// named in the UI language via countryName; no hand-written country list.
+function buildWifiRegionRow(): Gtk.ListBoxRow {
+    const codes: string[] = [""]
+    const labels: string[] = [t("settings.network.wifi-region.none")]
+    try {
+        const [ok, data] = GLib.file_get_contents("/usr/share/zoneinfo/iso3166.tab")
+        if (ok) {
+            const rows = new TextDecoder().decode(data as Uint8Array).split("\n")
+                .filter(l => l && !l.startsWith("#"))
+                .map(l => l.split("\t"))
+                .filter(([code, name]) => code && name)
+                .map(([code, name]) => ({ code: code.trim(), label: countryName(code.trim(), currentLocale(), name.trim()) }))
+                .sort((a, b) => a.label.localeCompare(b.label))
+            for (const r of rows) { codes.push(r.code); labels.push(`${r.label} · ${r.code}`) }
+        }
+    } catch (e) { console.error("[Network] iso3166.tab:", e) }
+
+    const model = new Gtk.StringList({ strings: labels })
+    const drp = VeltrixDropDown({ model, valign: Gtk.Align.CENTER, accessibleDescription: t("settings.network.wifi-region") })
+    // Searchable, substring — the rows.ts recipe, factory re-applied last or
+    // GTK's default factory replaces ours in the popup.
+    const listFactory = drp.list_factory
+    drp.expression = Gtk.PropertyExpression.new(Gtk.StringObject.$gtype, null, "string")
+    drp.enable_search = true
+    if ("search_match_mode" in drp) drp.search_match_mode = Gtk.StringFilterMatchMode.SUBSTRING
+    drp.list_factory = listFactory
+
+    const status = new Gtk.Label({ valign: Gtk.Align.CENTER, visible: false, css_classes: ["dimmed"] })
+    const applyBtn = VeltrixButton({ label: t("settings.network.wifi-region.apply"), variant: "primary", pill: true, valign: Gtk.Align.CENTER })
+    const box = new Gtk.Box({ spacing: 8, valign: Gtk.Align.CENTER })
+    box.append(status)
+    box.append(drp)
+    box.append(applyBtn)
+
+    // What is configured NOW (persistent), asked of the helper — the one
+    // reader of the modprobe drop-in. Failure (helper missing on an old
+    // install) leaves "Not set" showing, which is the honest state to fix.
+    const syncConfigured = () => execAsync(["veltrix-regdomain", "configured"])
+        .then(out => {
+            const idx = codes.indexOf(out.trim())
+            if (idx >= 0) GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { drp.selected = idx; return GLib.SOURCE_REMOVE })
+        })
+        .catch(() => {})
+    syncConfigured()
+
+    applyBtn.connect("clicked", () => {
+        const cc = codes[drp.selected]
+        if (!cc) return
+        applyBtn.sensitive = false
+        drp.sensitive = false
+        status.visible = false
+        const proc = spawn(["pkexec", "veltrix-regdomain", "set", cc], Gio.SubprocessFlags.STDERR_PIPE)
+        proc.communicate_utf8_async(null, null, (_: any, res: any) => {
+            let ok = false, err = ""
+            try { [, , err] = proc.communicate_utf8_finish(res); ok = proc.get_successful() }
+            catch (e) { console.error("[Network] veltrix-regdomain set:", e) }
+            // 126 = the password prompt was dismissed: nothing changed.
+            const cancelled = !ok && proc.get_if_exited() && proc.get_exit_status() === 126
+            if (!ok && !cancelled) console.error("[Network] veltrix-regdomain set:", (err ?? "").trim())
+            status.label = ok ? t("settings.network.wifi-region.applied").replace("%s", cc)
+                : cancelled ? "" : t("settings.network.wifi-region.failed")
+            status.visible = ok || !cancelled
+            applyBtn.sensitive = true
+            drp.sensitive = true
+            if (ok) { syncConfigured(); Net.rescan().catch(() => { /* list refreshes on NM's own cadence */ }) }
+        })
+    })
+
+    return createRow(t("settings.network.wifi-region"), t("settings.network.wifi-region.desc"), box)
+}
+
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function NetworkPage(nav?: SettingsNav) {
@@ -398,8 +497,33 @@ export default function NetworkPage(nav?: SettingsNav) {
     // caches the page for the window's lifetime. Build always; the banner
     // below is switched by applyDevices on watchDevices, like the adapters.
     const page = pageBox("network-page")
-    const noService = new Gtk.Label({ label: t("settings.network.error.no-service") })
+    // Styled + wrapping like every other page banner: a bare Gtk.Label is
+    // unstyled under GTK_THEME=Empty and its natural width is the whole
+    // string, which is how a banner pushes a page wider than its pane.
+    const noService = new Gtk.Label({
+        label: t("settings.network.error.no-service"),
+        css_classes: ["settings-placeholder"],
+        wrap: true, xalign: 0, halign: Gtk.Align.FILL, hexpand: true,
+    })
     page.append(noService)
+
+    // One honest status line for the Wi-Fi actions (scan / radio / connect /
+    // disconnect failures). It lives under the AP group header, hidden
+    // until there is something to say — failures used to go only to the
+    // console, so the page looked broken instead of saying why.
+    const wifiStatus = new Gtk.Label({
+        label: "", css_classes: ["veltrix-row-subtitle"], visible: false,
+        wrap: true, xalign: 0, halign: Gtk.Align.FILL, hexpand: true,
+        margin_start: 20, margin_end: 20, margin_top: 8,
+    })
+    const showWifiStatus = (msg: string) => {
+        wifiStatus.label = msg
+        wifiStatus.visible = !!msg
+    }
+    const wifiError = (key: Parameters<typeof t>[0], e: any) => {
+        const detail = String(e?.message ?? e ?? "").split("\n")[0]?.slice(0, 160) ?? ""
+        showWifiStatus(`${t(key)}${detail ? `: ${detail}` : ""}`)
+    }
 
     // Settings builds every page once and caches it for the window's lifetime, so
     // hardware presence cannot be a build-time check — and it WAS one here until
@@ -447,7 +571,10 @@ export default function NetworkPage(nav?: SettingsNav) {
         if (ethSwitch.active !== on) { ethSyncing = true; ethSwitch.active = on; ethSyncing = false }
         wiredStatus.label = Net.wiredStateText()
     }
-    page.append(ethBox)
+    // ethBox is appended AFTER the Wi-Fi + AP groups below: this page is
+    // "Wi-Fi" in the sidebar, so the radio and the network list come
+    // first — Ethernet used to push the networks below the fold, which
+    // read as "opening Wi-Fi shows broken stuff".
 
     // ── Wi-Fi ─────────────────────────────────────────────────────────────────
     const { box: wifiBox, listBox: wifiList } = listGroup(t("settings.network.group.wi-fi"))
@@ -461,9 +588,16 @@ export default function NetworkPage(nav?: SettingsNav) {
     // `active` too — without it, an external toggle would spawn an nmcli that
     // re-commands the state we are merely reflecting.
     let syncing = false
-    wifiSwitch.connect("state-set", (_sw, state) => { if (!syncing) Net.setWifiEnabled(state); return false })
+    wifiSwitch.connect("state-set", (_sw, state) => {
+        if (!syncing) {
+            showWifiStatus("")
+            Net.setWifiEnabled(state).catch(e => wifiError("settings.network.wifi.toggle-failed", e))
+        }
+        return false
+    })
 
     wifiList.append(createRow(t("settings.network.enable-wifi"), t("settings.network.enable-wifi.desc"), wifiSwitch))
+    wifiList.append(buildWifiRegionRow())
 
     const ssidLabel  = staticLabel("---")
     const wifiIpLabel = staticLabel("---")
@@ -477,18 +611,27 @@ export default function NetworkPage(nav?: SettingsNav) {
         if (wifiSwitch.active !== enabled) { syncing = true; wifiSwitch.active = enabled; syncing = false }
 
         ifaceLabel.label  = w?.device.get_iface() || "---"
-        ssidLabel.label   = w?.ssid || t("settings.network.status.disconnected-hw")
+        // Connected network WITH its signal: "HomeNet · 82%".
+        const activeAp = w?.active_access_point
+        ssidLabel.label   = w?.ssid
+            ? (activeAp ? `${w.ssid} · ${activeAp.strength}%` : w.ssid)
+            : t("settings.network.status.disconnected-hw")
         wifiIpLabel.label = ipOf(w)
         // Link speed is the NM device's bitrate (kb/s); nothing higher up carries it.
         const kbps        = w?.device.bitrate ?? 0
         speedLabel.label  = kbps > 0 ? `${Math.round(kbps / 1000)} Mbps` : "---"
     }
 
-    wifiList.append(createRow(t("settings.network.interface"),    t("settings.network.wireless-interface.desc"), ifaceLabel))
     wifiList.append(createRow(t("settings.network.access-point"), t("settings.network.connected-network.desc"),  ssidLabel))
     wifiList.append(createRow(t("settings.network.ip"),           t("settings.network.access-point.desc"),       wifiIpLabel))
-    wifiList.append(createRow(t("settings.network.speed"),        t("settings.network.speed.desc"),              speedLabel))
     page.append(wifiBox)
+
+    // Adapter facts (interface, link speed) live AFTER the network list:
+    // they are reference, not the reason anyone opens Wi-Fi, and two more
+    // rows here pushed every network below the fold.
+    const { box: wifiDetailBox, listBox: wifiDetailList } = listGroup(t("settings.network.detail.group.info"))
+    wifiDetailList.append(createRow(t("settings.network.interface"), t("settings.network.wireless-interface.desc"), ifaceLabel))
+    wifiDetailList.append(createRow(t("settings.network.speed"),     t("settings.network.speed.desc"),              speedLabel))
 
     // ── AP list ───────────────────────────────────────────────────────────────
     const { box: apBox, listBox: apList } = listGroup(t("settings.network.group.access-points"))
@@ -519,7 +662,10 @@ export default function NetworkPage(nav?: SettingsNav) {
     })
     otherBtn.margin_end = 8
     otherBtn.connect("clicked", () => {
-        joinOtherNetwork().catch(e => { if (e?.reason !== "cancelled") console.error("[Network] hidden network:", e) })
+        showWifiStatus("")
+        joinOtherNetwork().catch(e => {
+            if (e?.reason !== "cancelled") wifiError("settings.network.ap.failed", e)
+        })
     })
 
     headerBox.append(groupTitleLabel)
@@ -530,6 +676,7 @@ export default function NetworkPage(nav?: SettingsNav) {
     const firstChild = apBox.get_first_child()
     if (firstChild) apBox.remove(firstChild)
     apBox.prepend(headerBox)
+    apBox.insert_child_after(wifiStatus, headerBox)
 
     // Synchronous end to end (saved profiles are read from libnm, not an nmcli
     // spawn), so overlapping refreshes cannot interleave and duplicate rows.
@@ -572,6 +719,7 @@ export default function NetworkPage(nav?: SettingsNav) {
                 savedSsids.has(ssid),
                 refreshAps,
                 onDetails,
+                showWifiStatus,
             ))
         }
 
@@ -585,12 +733,17 @@ export default function NetworkPage(nav?: SettingsNav) {
 
     scanBtn.connect("clicked", () => {
         scanBtn.sensitive = false
-        Net.rescan().then(() => {
-            setTimeout(() => {
+        scanBtn.label = t("settings.network.ap.scanning")
+        showWifiStatus("")
+        // A refused scan (radio off, NM busy/down) says so instead of
+        // leaving the old list looking like the whole truth.
+        Net.rescan()
+            .catch(e => wifiError("settings.network.ap.scan-failed", e))
+            .then(() => setTimeout(() => {
                 refreshAps()
+                scanBtn.label = t("settings.network.ap.scan")
                 scanBtn.sensitive = true
-            }, 2000)
-        })
+            }, 2000))
     })
     page.append(apBox)
 
@@ -602,6 +755,9 @@ export default function NetworkPage(nav?: SettingsNav) {
         staticLabel(t("settings.network.error.no-wifi-hw"))
     ))
     page.append(noWifiBox)
+    page.append(wifiDetailBox)
+    // Ethernet after Wi-Fi + networks (see the note at ethBox's build).
+    page.append(ethBox)
 
     // ── Adapter presence ──────────────────────────────────────────────────────
     // The banner ↔ content switch. Called on every realize and on every
@@ -615,6 +771,7 @@ export default function NetworkPage(nav?: SettingsNav) {
         noService.visible = !hasService
         ethBox.visible    = hasWired
         wifiBox.visible   = hasWifi
+        wifiDetailBox.visible = hasWifi
         noWifiBox.visible = hasService && !hasWifi
 
         if (hasWired) updateWired()

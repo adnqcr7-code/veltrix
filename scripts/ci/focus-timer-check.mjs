@@ -90,4 +90,17 @@ const T0 = 1_700_000_000_000
     c.eq([...FOCUS_PRESETS_MIN], [25, 50, 90], "presets are 25/50/90")
 }
 
+
+{
+    const timer = new FocusTimer()
+    c.eq(timer.extend(T0), false, "cannot extend idle")
+    timer.start(170 * MIN, T0, false)
+    c.check(timer.extend(T0), "extend running")
+    timer.pause(T0 + MIN)
+    c.check(timer.extend(T0 + MIN), "extend paused")
+    c.eq(timer.remainingMs(T0 + 5 * MIN), 179 * MIN, "paused extension survives")
+    c.eq(timer.extend(T0 + MIN), false, "three hour cap")
+    c.eq(timer.cancel(), false, "original DND preserved")
+}
+
 c.done()

@@ -31,6 +31,7 @@ export interface PrismAction {
     /** The quiet second line: the expression, the conversion, the keywords. */
     subtitle: string
     /** kind "copy": the exact text Enter puts on the clipboard. */
+    focusMinutes?: number
     copyText?: string
     /** kind "web": the URL Enter opens in the default browser. */
     url?: string
@@ -209,7 +210,7 @@ export function evaluateArithmetic(query: string): number | null {
 // ratios to a base unit. Data: KB/MB/… are SI (×1000), KiB/MiB/… binary
 // (×1024) — the distinction people actually trip over.
 
-type Category = "length" | "mass" | "temperature" | "data" | "time"
+type Category = "length" | "mass" | "temperature" | "data" | "time" | "speed" | "volume" | "energy"
 
 interface Unit { category: Category; /** to base (ratio units) */ factor: number; label: string }
 
@@ -217,6 +218,16 @@ const UNITS: Record<string, Unit> = {}
 function def(category: Category, factor: number, label: string, ...names: string[]) {
     for (const n of names) UNITS[n] = { category, factor, label }
 }
+def("speed", 1, "km/h", "km/h", "kph", "kmh")
+def("speed", 1.609344, "mph", "mph")
+def("speed", 3.6, "m/s", "m/s", "mps")
+def("volume", 1, "L", "l", "liter", "liters", "litre", "litres")
+def("volume", 0.001, "mL", "ml", "milliliters", "millilitres")
+def("volume", 3.785411784, "US gal", "usgal", "us-gallon", "us-gallons")
+def("energy", 1, "J", "j", "joule", "joules")
+def("energy", 1000, "kJ", "kj")
+def("energy", 3600, "Wh", "wh")
+def("energy", 3600000, "kWh", "kwh")
 // length, base metre
 def("length", 0.001, "mm", "mm", "millimeter", "millimeters", "millimetre", "millimetres")
 def("length", 0.01, "cm", "cm", "centimeter", "centimeters", "centimetre", "centimetres")
@@ -267,8 +278,8 @@ export interface Conversion { value: number; fromLabel: string; toLabel: string;
 
 /** Parse "5 km to mi" and friends. Null when it is not a conversion. */
 export function convertUnits(query: string): Conversion | null {
-    const m = /^(-?\d+(?:\.\d+)?)\s*°?\s*([a-zA-Z-]+)\s+(?:to|in)\s+°?\s*([a-zA-Z-]+)$/.exec(query.trim())
-        ?? /^(-?\d+(?:\.\d+)?)\s*°?\s*([a-zA-Z-]+)\s*=\s*°?\s*([a-zA-Z-]+)$/.exec(query.trim())
+    const m = /^(-?\d+(?:\.\d+)?)\s*°?\s*([a-zA-Z\/-]+)\s+(?:to|in)\s+°?\s*([a-zA-Z\/-]+)$/.exec(query.trim())
+        ?? /^(-?\d+(?:\.\d+)?)\s*°?\s*([a-zA-Z\/-]+)\s*=\s*°?\s*([a-zA-Z\/-]+)$/.exec(query.trim())
     if (!m) return null
     const input = Number(m[1])
     const fromName = m[2].toLowerCase()
@@ -402,17 +413,23 @@ export function searchSystemActions(query: string): PrismAction[] {
 
 // ── Web search ───────────────────────────────────────────────────────────────
 
-/** The fallback row. DuckDuckGo, matching the desktop's no-tracking stance;
- *  the query is percent-encoded here so Prism never builds a URL by hand. */
-export function webSearchAction(query: string): PrismAction | null {
+/** The fallback row. The engine/browser/URL are RESOLVED by the caller
+ *  (core/WebSearch: Settings picker → the default browser's own engine →
+ *  DuckDuckGo only when nothing is detectable) — this pure module must
+ *  never hardcode an engine again. `subtitle` carries the resolved
+ *  "Search <engine> in <browser>" label Prism shows. */
+export function webSearchAction(
+    query: string,
+    resolved: { url: string; label: string },
+): PrismAction | null {
     const q = query.trim()
     if (!q) return null
     return {
         id: "web-search",
         kind: "web",
         title: q,
-        subtitle: "DuckDuckGo",
-        url: `https://duckduckgo.com/?q=${encodeURIComponent(q)}`,
+        subtitle: resolved.label,
+        url: resolved.url,
     }
 }
 
@@ -425,6 +442,14 @@ export function webSearchAction(query: string): PrismAction | null {
 export function prismActions(query: string): PrismAction[] {
     const q = query.trim()
     if (!q) return []
+    // A malformed duration must never fall through to the plain DND toggle.
+    if (/^focus\s/i.test(q)) {
+        const match = /^focus\s+(?:(\d)h(?:\s*(\d{1,2})m)?|(\d{1,3})(?:\s*(?:m|min))?)$/i.exec(q)
+        if (!match || Number(match[2] ?? 0) >= 60) return []
+        const minutes = Number(match[1] ?? 0) * 60 + Number(match[2] ?? match[3] ?? 0)
+        if (minutes < 1 || minutes > 180) return []
+        return [{ id: "focus-timer", kind: "system", title: "Focus", subtitle: "", focusMinutes: minutes }]
+    }
     const out: PrismAction[] = []
 
     const conv = convertUnits(q)

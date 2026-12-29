@@ -2,9 +2,10 @@
 //! What the app paints with: the Settings portal, and only it (PHASE1.md D4 [A8], #534).
 //! `Config1` is for editing; a colour never comes from it, nor from a file.
 //!
-//! Four values pick one of the exported token sets — `org.freedesktop.appearance`
+//! Five values pick one of the exported token sets — `org.freedesktop.appearance`
 //! `accent-color`/`color-scheme` and `org.veltrix.appearance`
-//! `reduce-transparency`/`window-background` — plus `reduced-motion`, honoured on its own
+//! `reduce-transparency`/`window-background`/`material-effective` — plus
+//! `reduced-motion`, honoured on its own
 //! (D5), and the interface font with the text scale (`org.gnome.desktop.interface`
 //! `font-name`/`text-scaling-factor`): run-time inputs of layout, never exported [A8].
 //! Subscribed to `SettingChanged` before `ReadAll`; on any change the whole namespace is
@@ -29,6 +30,10 @@ pub struct Appearance {
     pub reduce_transparency: bool,
     /// `opaque`, `tinted` or `translucent` (D6).
     pub window_background: String,
+    /// The EFFECTIVE interface material: `liquid`, `glass`, `frosted` or
+    /// `solid` (never `auto` — the shell resolves it by wallpaper brightness
+    /// and serves the answer as `material-effective`).
+    pub material: String,
     pub reduced_motion: bool,
     /// A Pango description, `Family [Style] Size` in points.
     pub font: String,
@@ -83,6 +88,13 @@ impl Appearance {
             dark,
             reduce_transparency,
             window_background: text(NAMESPACES[1], "window-background")?,
+            // Optional, unlike the rest: a portal from before the material
+            // choice serves no such key, and the honest paint then is the
+            // shipped material, glass — not an error window.
+            material: text(NAMESPACES[1], "material-effective")
+                .ok()
+                .filter(|m| ["liquid", "glass", "frosted", "solid"].contains(&m.as_str()))
+                .unwrap_or_else(|| "glass".into()),
             reduced_motion,
             font: text(NAMESPACES[2], "font-name")?,
             text_scale,
@@ -183,6 +195,7 @@ mod tests {
                 entries(vec![
                     ("reduce-transparency", Variant::from(false)),
                     ("window-background", Variant::from("tinted")),
+                    ("material-effective", Variant::from("frosted")),
                 ]),
             ),
             (
@@ -201,6 +214,11 @@ mod tests {
         assert_eq!(a.accent, [0.0, 0.533, 1.0]);
         assert!(a.dark && !a.reduce_transparency && !a.reduced_motion);
         assert_eq!(a.window_background, "tinted");
+        assert_eq!(a.material, "frosted");
+        // A portal from before the material choice: glass, not an error.
+        let mut old = portal(1);
+        old.get_mut(NAMESPACES[1]).unwrap().remove("material-effective");
+        assert_eq!(Appearance::from_portal(&old).unwrap().material, "glass");
         assert_eq!((a.font.as_str(), a.text_scale), ("Inter Variable 11", 1.25));
         assert!(!Appearance::from_portal(&portal(2)).unwrap().dark);
     }

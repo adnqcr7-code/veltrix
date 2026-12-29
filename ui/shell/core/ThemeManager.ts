@@ -4,6 +4,7 @@ import Gio from "gi://Gio"
 import GLib from "gi://GLib"
 import Pango from "gi://Pango"
 import Gdk from "gi://Gdk?version=4.0"
+import GdkPixbuf from "gi://GdkPixbuf"
 import Gtk from "gi://Gtk?version=4.0"
 import { execAsync } from "../../lib/process"
 import { applyCrispFontRendering } from "../../lib/veltrix-kit/platform/font-rendering"
@@ -12,6 +13,10 @@ import {
     type AccentKey,
     DEFAULT_CONFIG,
     withGlass,
+    asMaterial,
+    materialSpec,
+    type Material,
+    type EffectiveMaterial,
     asWindowBackground,
     type WindowBackground,
     ACCENT_PALETTE,
@@ -30,6 +35,16 @@ import {
 } from "../../lib/veltrix-kit/platform/accent"
 import { SHELL_ROOT } from "./Paths"
 import { defineSettings } from "./configFile"
+import {
+    celebrationCss,
+    celebrationForDate,
+    resolveCelebration,
+    type CelebrationResolution,
+    type CelebrationTheme,
+} from "./CelebrationTheme"
+import Wallpaper from "./WallpaperManager"
+import { luminance } from "../../lib/veltrix-kit/platform/glass-legibility"
+import { DEFAULT_WALLPAPER, getBundledWallpapers } from "../../lib/wallpaper"
 import { GTK_BUILTIN_THEME } from "../../lib/veltrix-kit/platform/gtk-theme"
 import { withKitSheet } from "../../lib/veltrix-kit/platform/kit-css"
 
@@ -52,22 +67,55 @@ import { withKitSheet } from "../../lib/veltrix-kit/platform/kit-css"
 // (appearance.json was imported once by migrations/2026-09-14c-appearance-to-gsettings.sh.)
 interface VeltrixAppearance {
     reduceTransparency: boolean
+    /** Settings → Appearance → Material (owner, 2026-12-28). */
+    material: Material
+    /** Bookkeeping, written by the SHELL only: what `material` resolves to
+     *  (`auto` by wallpaper brightness, reduce transparency → solid), served
+     *  by the portal so applications paint the same material. Not in
+     *  VELTRIX_KEYS and never a token input read back into fcConfig. */
+    materialEffective: EffectiveMaterial
     windowBackground: WindowBackground
     /** The exact accent hex the shell paints (owner, 2026-11-15). The TS
-     *  default and the schema default MUST agree (#00E5FF) — defineSettings
-     *  compares them at start and logs a JS error on drift. */
+     *  default and the schema default MUST agree — defineSettings compares
+     *  them at start and logs a CRITICAL on drift (issues #7–#10: the schema
+     *  moved to macOS blue #0A84FF while this fallback still said cyan). */
     accentHex: string
+    /** Celebration themes (owner, 2026-12-28; core/CelebrationTheme.ts):
+     *  the manual off switch, the accent user-set marker, and the wallpaper
+     *  swap bookkeeping. NOT in VELTRIX_KEYS and never in fcConfig — they
+     *  are not token inputs, and schedulePersistence must not rewrite them. */
+    celebrationThemes: boolean
+    accentUserSet: boolean
+    celebrationApplied: string
+    celebrationPreviousWallpaper: string
+    celebrationDismissed: string
 }
 
 const veltrixAppearance = defineSettings<VeltrixAppearance>("appearance", {
     reduceTransparency: DEFAULT_CONFIG.reduceTransparency,
+    material: DEFAULT_CONFIG.material,
+    materialEffective: DEFAULT_CONFIG.materialEffective,
     windowBackground: DEFAULT_CONFIG.windowBackground,
-    accentHex: DEFAULT_CONFIG.accentHex ?? "#00E5FF",
+    // Derived from the factory preset, never a second literal: the schema
+    // default (#0A84FF, macOS blue) and this must agree or defineSettings
+    // logs a CRITICAL at every start.
+    accentHex: DEFAULT_CONFIG.accentHex ?? ACCENT_PALETTE[DEFAULT_CONFIG.accent].color,
+    celebrationThemes: true,
+    accentUserSet: false,
+    celebrationApplied: "",
+    celebrationPreviousWallpaper: "",
+    celebrationDismissed: "",
 })
+
+/** The celebration fields of the appearance store (see VeltrixAppearance). */
+const CELEBRATION_KEYS = [
+    "celebrationThemes", "accentUserSet", "celebrationApplied",
+    "celebrationPreviousWallpaper", "celebrationDismissed",
+] as const
 
 /** The fields of `VeltrixThemeConfig` that live in `org.veltrix.appearance`. The four
  *  opacities are DERIVED from them (`withGlass`) and stored nowhere. */
-const VELTRIX_KEYS = ["reduceTransparency", "windowBackground", "accentHex"] as const
+const VELTRIX_KEYS = ["reduceTransparency", "material", "windowBackground", "accentHex"] as const
 
 // ── DARK/LIGHT in-process ────────────────────────────────────────────────────
 // Plain `Gtk.Settings`. This used to probe libadwaita first (loading its typelib
@@ -191,9 +239,9 @@ class ThemeManager extends GObject.Object {
             // Repair it to the name for the CURRENT hex. The write-back
             // re-fires this handler, but then accent === expected and it stops.
             // fcConfig.accentHex — what the shell itself paints — is untouched.
-            const expected = nearestGnomeAccent(this.accentHex)
+            const expected = nearestGnomeAccent(this.storedAccentHex)
             if (accent !== expected) {
-                console.log(`[ThemeManager] External accent change detected: ${accent} — normalising to ${expected} (nearest GNOME name for ${this.accentHex})`)
+                console.log(`[ThemeManager] External accent change detected: ${accent} — normalising to ${expected} (nearest GNOME name for ${this.storedAccentHex})`)
                 this.interfaceSettings.set_string("accent-color", expected)
             }
         })
@@ -219,9 +267,25 @@ class ThemeManager extends GObject.Object {
         // Veltrix's own keys, changed by another process. Our own writes come back
         // here equal to what we hold, and stop at the comparison.
         veltrixAppearance.subscribeAll(key => {
+            // Celebration keys are not token inputs: a change to the switch
+            // or the bookkeeping re-resolves the celebration (which may take
+            // a wallpaper down) and repaints, nothing else.
+            if (key === "materialEffective") return // our own bookkeeping, below
+            if ((CELEBRATION_KEYS as readonly string[]).includes(key)) {
+                this.applyTokens()
+                void this.syncCelebration()
+                this.emit("changed")
+                return
+            }
             const value = veltrixAppearance.get(key)
-            if (this.fcConfig[key] === value) return
+            if (this.fcConfig[key as typeof VELTRIX_KEYS[number]] === value) return
             ;(this.fcConfig as unknown as Record<string, unknown>)[key] = value
+            // An accent written by another process (Studio's Apply,
+            // `gsettings set`) is a user pick exactly like setAccentColor:
+            // mark it, so a celebration never paints over it.
+            if (key === "accentHex" && !veltrixAppearance.get("accentUserSet")) {
+                veltrixAppearance.set("accentUserSet", true)
+            }
             // The preset NAME follows the hex: an accent-hex written by another
             // process (Studio's Apply, `gsettings set`) must also move
             // `fcConfig.accent`, or `Theme.accentColor` reports the old preset
@@ -242,8 +306,43 @@ class ThemeManager extends GObject.Object {
         
         // Hot-reload CSS in dev mode
         this.setupStyleMonitor()
-        
+
         this.applyAll()
+
+        // Celebration themes (core/CelebrationTheme.ts): apply/take down
+        // whatever the date says, then re-check just after each local
+        // midnight so a window opens and expires on the day, not at the
+        // next login. Shell-only: the Settings process paints through the
+        // portal and must never swap the desktop wallpaper.
+        if (!isSettingsProcess) {
+            void this.syncCelebration()
+            this.armCelebrationTimer()
+            // Material → Auto follows the wallpaper. Sampled even when the
+            // choice is not auto today, so switching to Auto resolves at once
+            // instead of after the next wallpaper change.
+            this.sampleWallpaperLuminance()
+            Wallpaper.connect("changed", () => this.sampleWallpaperLuminance())
+        }
+    }
+
+    private celebrationTimer = 0
+
+    /** Re-resolve the celebration just after the next local midnight,
+     *  then re-arm. Held on the instance like styleMonitor: a source id
+     *  nothing references is fine, but the callback must stay reachable. */
+    private armCelebrationTimer() {
+        if (this.celebrationTimer > 0) GLib.source_remove(this.celebrationTimer)
+        const now = new Date()
+        const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+        const seconds = Math.max(60, Math.ceil((midnight.getTime() - now.getTime()) / 1000) + 5)
+        this.celebrationTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, seconds, () => {
+            this.celebrationTimer = 0
+            this.applyTokens()
+            void this.syncCelebration()
+            this.emit("changed")
+            this.armCelebrationTimer()
+            return GLib.SOURCE_REMOVE
+        })
     }
 
     /**
@@ -451,9 +550,31 @@ class ThemeManager extends GObject.Object {
     get cursorSize(): number { return this.interfaceSettings.get_int("cursor-size") || 24 }
     get isDark() { return this.state.isDark }
     get accentColor(): AccentKey { return this.fcConfig.accent }
-    /** The exact accent hex the shell paints (the theme's accent, or the
-     *  default cyan). The preset NAME is `accentColor`; this is the colour. */
-    get accentHex(): string { return effectiveAccentHex(this.fcConfig) }
+    /** The accent hex as STORED — the user's pick, or the factory cyan.
+     *  This is what persistence, the greeter's mirror (snapshot) and the
+     *  GNOME accent-color repair must use: a celebration never reaches
+     *  login, and never rewrites the user's setting. */
+    private get storedAccentHex(): string { return effectiveAccentHex(this.fcConfig) }
+    /** The exact accent hex the shell PAINTS: the stored accent, unless a
+     *  celebration theme is inside its window and the stored accent is the
+     *  unpicked factory default — then the celebration's accent, paint-only
+     *  (core/CelebrationTheme.ts). Cairo painters read this getter and the
+     *  token CSS is generated from the same override, so they agree. The
+     *  preset NAME is `accentColor`; this is the colour. */
+    get accentHex(): string {
+        return this.resolveCelebrationForPaint().accentOverrideHex ?? this.storedAccentHex
+    }
+    /** The celebration painting right now, or null outside its window /
+     *  switched off. For Settings copy and the log; painting goes through
+     *  accentHex + applyTokens. */
+    get activeCelebration(): CelebrationTheme | null {
+        return this.resolveCelebrationForPaint().theme
+    }
+    /** The manual off switch (`celebration-themes`). Turning it off takes
+     *  an applied celebration down at once (previous wallpaper restored),
+     *  via the store subscription in the constructor. */
+    get celebrationThemesEnabled(): boolean { return veltrixAppearance.get("celebrationThemes") }
+    setCelebrationThemesEnabled(on: boolean) { veltrixAppearance.set("celebrationThemes", on) }
     get barOpacity()     { return this.fcConfig.barOpacity }
     get overlayOpacity() { return this.fcConfig.overlayOpacity }
     get dockOpacity()    { return this.fcConfig.dockOpacity }
@@ -710,6 +831,10 @@ class ThemeManager extends GObject.Object {
         )
         this.fcConfig.accentHex = hex
         this.fcConfig.accent = preset
+        // A pick is a pick, even of the factory cyan: mark it so a
+        // celebration theme never paints over it (core/CelebrationTheme.ts).
+        // Written before applyTokens so the repaint already respects it.
+        if (!veltrixAppearance.get("accentUserSet")) veltrixAppearance.set("accentUserSet", true)
         this.applyTokens()
         // Hyprland's groupbar follows the key — core/AppearanceSync.ts.
         this.interfaceSettings.set_string("accent-color", nearestGnomeAccent(hex))
@@ -727,6 +852,24 @@ class ThemeManager extends GObject.Object {
 
     /** Settings → Appearance → Windows: Veltrix's windows opaque, tinted or translucent. Not
      *  the interface's glass (`GLASS_FLOORS`): `WINDOW_BACKGROUNDS`. */
+    /** Settings → Appearance → Material: liquid / glass / frosted / solid /
+     *  auto. Applies live — applyGlass re-derives the opacities, applyTokens
+     *  re-emits the `--mac-material-*` slabs, and "changed" repaints every
+     *  Cairo capsule; no restart, no surface left on the old material. */
+    get material(): Material { return asMaterial(this.fcConfig.material) }
+    /** What the choice resolves to right now (reduce transparency → solid,
+     *  auto → by wallpaper brightness). Painters and the compositor glass
+     *  read this, never the raw choice. */
+    get materialEffective(): EffectiveMaterial { return this.fcConfig.materialEffective }
+    /** The resolved material's spec row (specular, edge, blur). */
+    get materialSpec() { return materialSpec(this.fcConfig) }
+    async setMaterial(v: Material) {
+        this.fcConfig.material = asMaterial(v)
+        if (this.fcConfig.material === "auto" && this.fcConfig.wallpaperLuminance === null)
+            this.sampleWallpaperLuminance()
+        this.applyGlass()
+    }
+
     get windowBackground(): WindowBackground { return asWindowBackground(this.fcConfig.windowBackground) }
     /** The glass's haze (derived; `GLASS_FROST`). */
     get glassFrost(): number { return this.fcConfig.glassFrost }
@@ -737,9 +880,59 @@ class ThemeManager extends GObject.Object {
 
     private applyGlass() {
         withGlass(this.fcConfig)
+        // Publish the resolution for the portal (applications cannot sample
+        // the wallpaper, so `auto` would otherwise mean something else in
+        // every process). Shell only: the Settings process paints through
+        // the portal and must not write the answer it is reading.
+        if (!isSettingsProcess
+            && veltrixAppearance.get("materialEffective") !== this.fcConfig.materialEffective)
+            veltrixAppearance.set("materialEffective", this.fcConfig.materialEffective)
         this.applyTokens()
         this.schedulePersistence()
         this.emit("changed")
+    }
+
+    private wallpaperSamplePath = ""
+    /**
+     * Sample the wallpaper's mean luminance for Material → Auto, off the main
+     * loop (a 4K decode is a ~100 ms stall; the stream loader scales in a
+     * worker, as WallpaperManager.warmPreview does). Recomputed on every
+     * wallpaper change; a sample that lands after the wallpaper moved again
+     * is dropped by path comparison.
+     */
+    private sampleWallpaperLuminance() {
+        const path = Wallpaper.current
+        if (!path || path === this.wallpaperSamplePath) return
+        this.wallpaperSamplePath = path
+        Gio.File.new_for_path(path).read_async(GLib.PRIORITY_DEFAULT, null, (file: any, res: any) => {
+            let stream: any
+            try { stream = file.read_finish(res) } catch { return }
+            GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(stream, 48, 48, false, null,
+                (_src: any, res2: any) => {
+                    try {
+                        const pix = GdkPixbuf.Pixbuf.new_from_stream_finish(res2)
+                        if (Wallpaper.current !== path) return // moved on; the newer sample wins
+                        const px = pix.get_pixels() as unknown as Uint8Array
+                        const ch = pix.get_n_channels(), stride = pix.get_rowstride()
+                        const w = pix.get_width(), h = pix.get_height()
+                        let sum = 0, n = 0
+                        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+                            const i = y * stride + x * ch
+                            sum += luminance({ r: px[i] / 255, g: px[i + 1] / 255, b: px[i + 2] / 255 })
+                            n++
+                        }
+                        if (!n) return
+                        const mean = sum / n
+                        console.log(`[ThemeManager] wallpaper luminance ${mean.toFixed(3)} (${path})`)
+                        if (this.fcConfig.wallpaperLuminance !== mean) {
+                            this.fcConfig.wallpaperLuminance = mean
+                            if (this.fcConfig.material === "auto") this.applyGlass()
+                        }
+                    } catch (e) {
+                        console.warn("[ThemeManager] wallpaper luminance sample failed:", e)
+                    }
+                })
+        })
     }
 
     // ── Internal Logic ───────────────────────────────────────────────
@@ -773,16 +966,127 @@ class ThemeManager extends GObject.Object {
         } catch (e) { console.error(e) }
     }
 
+    /**
+     * The celebration decision for PAINTING (accent + CSS): pure, cheap, no
+     * directory scan. The wallpaper action in the result is ignored here —
+     * carrying it out is syncCelebration's job, shell-only.
+     */
+    private resolveCelebrationForPaint(): CelebrationResolution {
+        return resolveCelebration({
+            now: new Date(),
+            enabled: veltrixAppearance.get("celebrationThemes"),
+            storedAccentHex: this.storedAccentHex,
+            accentUserSet: veltrixAppearance.get("accentUserSet"),
+            currentWallpaperPath: Wallpaper.current,
+            wallpaperRotationOn: Wallpaper.rotation !== "off",
+            appliedId: veltrixAppearance.get("celebrationApplied"),
+            previousWallpaperPath: veltrixAppearance.get("celebrationPreviousWallpaper"),
+            dismissedId: veltrixAppearance.get("celebrationDismissed"),
+            celebrationWallpaperPath: null,
+        })
+    }
+
+    private celebrationSyncing = false
+
+    /**
+     * Carry out the celebration's wallpaper half: swap the bundled
+     * celebration wallpaper in over the shipped default inside the window,
+     * restore the exact previous wallpaper when the window closes or the
+     * switch goes off, and yield for good if the user changed the wallpaper
+     * while a celebration's was up. The decision is resolveCelebration
+     * (pure, probed); this only executes it, once per state change — the
+     * bookkeeping keys make a repeat call resolve to "none". Shell-only,
+     * and never on the login path: the greeter keeps its own wallpaper and
+     * the stored accent (snapshot).
+     */
+    private async syncCelebration() {
+        if (isSettingsProcess || this.celebrationSyncing) return
+        this.celebrationSyncing = true
+        try {
+            const now = new Date()
+            const candidate = veltrixAppearance.get("celebrationThemes")
+                ? celebrationForDate(now) : null
+            const celebrationPath = candidate?.wallpaper
+                ? getBundledWallpapers().find(p => p.split("/").pop() === candidate.wallpaper) ?? null
+                : null
+            const { theme, wallpaper } = resolveCelebration({
+                now,
+                enabled: veltrixAppearance.get("celebrationThemes"),
+                storedAccentHex: this.storedAccentHex,
+                accentUserSet: veltrixAppearance.get("accentUserSet"),
+                currentWallpaperPath: Wallpaper.current,
+                wallpaperRotationOn: Wallpaper.rotation !== "off",
+                appliedId: veltrixAppearance.get("celebrationApplied"),
+                previousWallpaperPath: veltrixAppearance.get("celebrationPreviousWallpaper"),
+                dismissedId: veltrixAppearance.get("celebrationDismissed"),
+                celebrationWallpaperPath: celebrationPath,
+            })
+            if (wallpaper.kind === "apply") {
+                // Bookkeeping BEFORE the swap: if the shell dies mid-swap,
+                // the next start still knows what to restore on expiry.
+                veltrixAppearance.update({
+                    celebrationApplied: wallpaper.theme.id,
+                    celebrationPreviousWallpaper: wallpaper.previousPath,
+                })
+                try {
+                    await Wallpaper.setWallpaper(wallpaper.path, "fade", true)
+                    console.log(`[ThemeManager] Celebration theme "${wallpaper.theme.name}" (${wallpaper.theme.start} to ${wallpaper.theme.end}): wallpaper applied over the default, previous "${wallpaper.previousPath || "(none)"}" restores on expiry`)
+                } catch (e) {
+                    console.error(`[ThemeManager] Celebration wallpaper failed, clearing bookkeeping:`, e)
+                    veltrixAppearance.update({ celebrationApplied: "", celebrationPreviousWallpaper: "" })
+                }
+            } else if (wallpaper.kind === "restore") {
+                const target = wallpaper.previousPath
+                    || getBundledWallpapers().find(p => p.split("/").pop() === "wallpaper.jpg")
+                    || DEFAULT_WALLPAPER
+                try {
+                    await Wallpaper.setWallpaper(target, "fade", true)
+                    console.log(`[ThemeManager] Celebration expired: previous wallpaper restored (${target})`)
+                } catch (e) {
+                    // A missing restore target is a broken install, not a
+                    // state to retry hourly: log it and clear, leaving the
+                    // celebration wallpaper up for the user to change.
+                    console.error(`[ThemeManager] Celebration restore failed (${target}), leaving current wallpaper:`, e)
+                }
+                veltrixAppearance.update({ celebrationApplied: "", celebrationPreviousWallpaper: "" })
+            } else if (wallpaper.kind === "yield") {
+                console.log(`[ThemeManager] Wallpaper changed during celebration "${wallpaper.dismissedId}" — the user's wallpaper wins, that celebration will not re-apply`)
+                veltrixAppearance.update({
+                    celebrationApplied: "",
+                    celebrationPreviousWallpaper: "",
+                    celebrationDismissed: wallpaper.dismissedId,
+                })
+            }
+            if (theme) this.applyTokens()
+        } finally {
+            this.celebrationSyncing = false
+        }
+    }
+
     /** Regenerate + apply the Veltrix token CSS (accent / opacities), deduped. */
     private applyTokens() {
         if (isSettingsProcess) return // Settings paints through the appearance portal.
         this.ensureProvidersLinked()
+        // A celebration inside its window paints its accent through a COPY
+        // of the config — fcConfig (the user's stored look) is never
+        // touched, so expiry is just this override no longer resolving.
+        const celebration = this.resolveCelebrationForPaint()
+        const config = celebration.accentOverrideHex
+            ? { ...this.fcConfig, accentHex: celebration.accentOverrideHex }
+            : this.fcConfig
         // The global block is the MODE's (Settings, About); the shell's windows wear
         // their own skin over it (`generateChromeTokenScope`), and a surface that follows the
         // mode wears it over that (`generateSkinFlipScope`).
-        const tokens = generateTokensCss(this.fcConfig, this.state.isDark)
-            + "\n" + generateChromeTokenScope(this.fcConfig, this.chromeIsDark, this.state.isDark)
-            + "\n" + generateSkinFlipScope(this.fcConfig)
+        const tokens = generateTokensCss(config, this.state.isDark)
+            + "\n" + generateChromeTokenScope(config, this.chromeIsDark, this.state.isDark)
+            + "\n" + generateSkinFlipScope(config)
+            + (celebration.theme
+                ? "\n" + celebrationCss(
+                    celebration.theme,
+                    CHROME_SCOPE_WINDOWS.map(w => `window#${w}`),
+                    config.windowOpacity,
+                )
+                : "")
         if (this._lastTokensCss !== tokens) {
             this.themeProvider.load_from_string(tokens)
             this._lastTokensCss = tokens
@@ -811,12 +1115,14 @@ class ThemeManager extends GObject.Object {
 
     /** What this process holds, for core/AppearanceSync.ts (settings.ini, the greeter's
      *  mirror). A copy: nothing outside writes Theme's state. */
-    snapshot(): ThemeState & Pick<VeltrixThemeConfig, "accent" | "accentHex" | "reduceTransparency" | "windowBackground"> {
+    snapshot(): ThemeState & Pick<VeltrixThemeConfig, "accent" | "accentHex" | "reduceTransparency" | "material" | "materialEffective" | "windowBackground"> {
         return {
             ...this.state,
             accent: this.fcConfig.accent,
-            accentHex: this.accentHex,
+            accentHex: this.storedAccentHex, // stored, not painted: the greeter never wears a celebration
             reduceTransparency: this.fcConfig.reduceTransparency,
+            material: this.material,
+            materialEffective: this.materialEffective,
             windowBackground: this.windowBackground,
         }
     }
@@ -865,7 +1171,7 @@ class ThemeManager extends GObject.Object {
             // did nothing, and a stored "purple" kept painting Nautilus
             // purple (2026-11-13).
             const accent = s.get_string("accent-color")
-            const expected = nearestGnomeAccent(this.accentHex)
+            const expected = nearestGnomeAccent(this.storedAccentHex)
             if (accent && accent !== expected) s.set_string("accent-color", expected)
         } catch (e) {
             console.warn("[ThemeManager] could not read org.gnome.desktop.interface:", e)

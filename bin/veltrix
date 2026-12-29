@@ -5,8 +5,20 @@
 # Launched by the display manager via /usr/share/wayland-sessions/veltrix.desktop
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Suppress stdout and stderr to prevent ASCII banner / early debug logs from leaking onto TTY
-exec 1>/dev/null 2>&1
+# ── Where this session's output goes ─────────────────────────────────────────
+# This used to discard both streams so the ASCII banner / early debug logs
+# could not leak onto the TTY. The cure cost more than the leak: when the
+# session died seconds after a correct password (greeter loop, 2026-12-28),
+# uwsm's and the loader's reasons went nowhere and the bounce was silent.
+# journald takes the output instead, the same pattern the greeter session
+# already uses (bin/veltrix-greeter-session): TTY stays clean and
+# `journalctl -t veltrix-session -b` holds the launcher, uwsm, and anything
+# they spawn on these descriptors. If systemd-cat is somehow absent the
+# streams are left alone — a noisy TTY beats a blind login.
+if command -v systemd-cat >/dev/null 2>&1; then
+    exec 1> >(exec systemd-cat -t veltrix-session -p info 2>/dev/null) \
+         2> >(exec systemd-cat -t veltrix-session -p warning 2>/dev/null)
+fi
 
 # Wayland environment
 export GDK_BACKEND=wayland,x11
@@ -46,6 +58,154 @@ export SDL_IM_MODULE=fcitx
 export GI_TYPELIB_PATH="/usr/lib/girepository-1.0:/usr/local/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
 export LD_LIBRARY_PATH="/usr/lib:/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
+# ── Session-failure breadcrumb ───────────────────────────────────────────────
+# If the session dies within the first seconds, greetd puts a fresh greeter
+# up and the person sees a correct password "bounce" with no reason. Leave
+# the reason where the greeter (a different user; it cannot read $HOME) can
+# show it: /var/tmp/veltrix, the appearance-mirror precedent, world-readable
+# 0644. Written on preflight failure and on a fast session death; removed
+# by the next session that survives the window. Best-effort throughout: a
+# breadcrumb that cannot be written must never block the session.
+# (Duplicated in bin/veltrix-hyalo-session — the launchers already duplicate
+# their environment blocks, and a shared sourced file would need packaging
+# to install it next to both.)
+_breadcrumb="${VELTRIX_SESSION_FAILURE_FILE:-/var/tmp/veltrix/last-session-failure}"
+_failure_window="${VELTRIX_SESSION_FAILURE_WINDOW_S:-15}"
+case "$_failure_window" in ''|*[!0-9]*) _failure_window=15 ;; esac
+_session_started="$(date +%s)"
+
+_write_breadcrumb() { # $1=exit code $2=duration s $3=reason (one line)
+    local dir="${_breadcrumb%/*}" reason
+    reason="$(printf '%s' "$3" | tr '\n' ' ' | cut -c1-300)"
+    mkdir -p "$dir" 2>/dev/null || return 0
+    # Write-then-rename so the greeter never reads a half-written note.
+    if {
+        printf 'version=1\n'
+        printf 'session=veltrix\n'
+        printf 'user=%s\n' "${USER:-$(id -un 2>/dev/null)}"
+        printf 'started=%s\n' "$_session_started"
+        printf 'duration_s=%s\n' "$2"
+        printf 'exit_code=%s\n' "$1"
+        printf 'reason=%s\n' "$reason"
+    } > "$_breadcrumb.tmp.$$" 2>/dev/null; then
+        chmod 0644 "$_breadcrumb.tmp.$$" 2>/dev/null
+        mv -f "$_breadcrumb.tmp.$$" "$_breadcrumb" 2>/dev/null \
+            || rm -f "$_breadcrumb.tmp.$$" 2>/dev/null
+    fi
+    return 0
+}
+
+# ── Preflight ────────────────────────────────────────────────────────────────
+# The Hyalo launcher already refuses to start blind (binary loads?); the
+# default session — the one everybody actually logs into — checked nothing
+# and swallowed the evidence. Check the things whose absence kills the
+# session inside uwsm/Hyprland anyway, and name them: journal (stderr
+# above), $XDG_RUNTIME_DIR/veltrix-session-load-error.log (veltrix-doctor
+# reads it, like the Hyalo twin), and the breadcrumb for the greeter card.
+_hypr_config="${VELTRIX_HYPRLAND_CONFIG:-/usr/share/veltrix/config/hypr/hyprland.lua}"
+_load_error_log=""
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
+    _load_error_log="$XDG_RUNTIME_DIR/veltrix-session-load-error.log"
+    # Clear last attempt's verdict so doctor never shows a stale failure.
+    : > "$_load_error_log" 2>/dev/null || _load_error_log=""
+fi
+
+_preflight_failures=""
+_preflight_fail() {
+    _preflight_failures="${_preflight_failures:+$_preflight_failures; }$1"
+    echo "veltrix session preflight: $1" >&2
+    [ -n "$_load_error_log" ] && printf '%s\n' "$1" >> "$_load_error_log" 2>/dev/null
+    return 0
+}
+
+for _bin in uwsm start-hyprland Hyprland; do
+    command -v "$_bin" >/dev/null 2>&1 \
+        || _preflight_fail "$_bin not found in PATH — the session cannot start (is it installed?)"
+done
+# Loadable, not just present: a soname bump leaves a binary that exists and
+# dies in the loader (the Hyalo .so.3/.so.4 bounce). Checked with the same
+# LD_LIBRARY_PATH the session exports above.
+if command -v Hyprland >/dev/null 2>&1; then
+    if ! _hypr_version="$(Hyprland --version 2>&1)"; then
+        _preflight_fail "Hyprland cannot load: $(printf '%s' "$_hypr_version" | tail -1) (try: sudo pacman -Syu)"
+    fi
+fi
+if [ -L "$_hypr_config" ] && [ ! -e "$_hypr_config" ]; then
+    # The 2026-12-28 brick, named exactly: dev installs used to symlink this
+    # config into a ~/Downloads tree; deleting the tree looped the greeter.
+    _preflight_fail "Hyprland config is a broken symlink: $_hypr_config -> $(readlink "$_hypr_config" 2>/dev/null) (target deleted). Fix from a TTY (Ctrl+Alt+F3): veltrix-doctor --install, then re-run the installer — it now installs a real copy"
+elif [ ! -f "$_hypr_config" ]; then
+    _preflight_fail "Hyprland config missing: $_hypr_config (fix from a TTY: veltrix-doctor --install, then reinstall veltrix)"
+fi
+# Shell resolvability: a stale .dev with a system bundle is a warning (the
+# shell falls back — see bin/veltrix-ui); NEITHER is a desktop with no bar,
+# dock or settings. Warn loudly but still start the compositor: a bare
+# Hyprland lets the user open a terminal and fix it, a refused login does not.
+_sys_share="${VELTRIX_SYS_SHARE:-/usr/share/veltrix}"
+_dev_file="${XDG_CONFIG_HOME:-$HOME/.config}/veltrix/.dev"
+_dev_tree=""
+[ -f "$_dev_file" ] && _dev_tree="$(cat "$_dev_file" 2>/dev/null | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+if [ -n "$_dev_tree" ] && [ ! -f "$_dev_tree/ui/shell/app.ts" ]; then
+    if [ -x "$_sys_share/ui/shell/build/veltrix" ]; then
+        echo "veltrix session preflight: WARNING — stale .dev ('$_dev_tree' is gone); shell will use the system bundle. Fix: rm $_dev_file" >&2
+        [ -n "$_load_error_log" ] && printf '%s\n' "stale .dev: $_dev_tree gone; shell fell back to system bundle (fix: rm $_dev_file)" >> "$_load_error_log" 2>/dev/null
+    else
+        echo "veltrix session preflight: WARNING — stale .dev ('$_dev_tree' is gone) AND no system shell bundle at $_sys_share/ui/shell/build/veltrix; the desktop will have no shell. Fix from a terminal: veltrix-doctor --install, then re-run the installer" >&2
+        [ -n "$_load_error_log" ] && printf '%s\n' "no shell: stale .dev ($_dev_tree) and missing system bundle $_sys_share/ui/shell/build/veltrix — veltrix-doctor --install" >> "$_load_error_log" 2>/dev/null
+    fi
+elif [ -z "$_dev_tree" ] && [ ! -x "$_sys_share/ui/shell/build/veltrix" ]; then
+    echo "veltrix session preflight: WARNING — no system shell bundle at $_sys_share/ui/shell/build/veltrix and no .dev tree; the desktop will have no shell. Fix from a terminal: veltrix-doctor --install, then re-run the installer" >&2
+    [ -n "$_load_error_log" ] && printf '%s\n' "no shell: missing system bundle $_sys_share/ui/shell/build/veltrix — veltrix-doctor --install" >> "$_load_error_log" 2>/dev/null
+fi
+if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ] || [ ! -w "$HOME" ]; then
+    _preflight_fail "HOME (${HOME:-unset}) is not a writable directory — uwsm/Hyprland cannot create session state"
+fi
+if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ] || [ ! -w "$XDG_RUNTIME_DIR" ]; then
+    _preflight_fail "XDG_RUNTIME_DIR (${XDG_RUNTIME_DIR:-unset}) is not a writable directory — pam_systemd should have created /run/user/$(id -u)"
+fi
+
+# A stale AQ_DRM_DEVICES (card numbering shifted, GPU removed) makes
+# aquamarine find no GPU and abort. Drop nodes that no longer exist with a
+# logged warning instead of dying on them; if none survive, unset it and
+# let aquamarine probe. NOTE: ~/.config/uwsm/env{,-hyprland} is sourced by
+# uwsm AFTER this and wins, so a stale node written there still reaches
+# Hyprland — warn about that file too (never edit the user's env file).
+_clean_aq() { # $1=value $2=where; prints cleaned value, warns on stderr
+    local kept="" node old_ifs="$IFS"
+    IFS=:
+    for node in $1; do
+        [ -n "$node" ] || continue
+        if [ -e "$node" ]; then
+            kept="${kept:+$kept:}$node"
+        else
+            echo "veltrix session preflight: dropping stale AQ_DRM_DEVICES node $node (from $2; it does not exist)" >&2
+        fi
+    done
+    IFS="$old_ifs"
+    printf '%s' "$kept"
+}
+if [ -n "${AQ_DRM_DEVICES:-}" ]; then
+    AQ_DRM_DEVICES="$(_clean_aq "$AQ_DRM_DEVICES" "the session environment")"
+    if [ -n "$AQ_DRM_DEVICES" ]; then export AQ_DRM_DEVICES; else unset AQ_DRM_DEVICES; fi
+fi
+for _env_file in "${HOME:-}/.config/uwsm/env" "${HOME:-}/.config/uwsm/env-hyprland"; do
+    [ -r "$_env_file" ] || continue
+    _aq_line="$(grep -h '^export AQ_DRM_DEVICES=' "$_env_file" 2>/dev/null | tail -1)"
+    [ -n "$_aq_line" ] || continue
+    _aq_value="${_aq_line#export AQ_DRM_DEVICES=}"
+    _aq_value="${_aq_value%\"}"; _aq_value="${_aq_value#\"}"
+    _aq_value="${_aq_value%\'}"; _aq_value="${_aq_value#\'}"
+    # Warn-only: uwsm sources this file after us, so cleaning our own copy
+    # cannot fix it — name the file so the fix is one edit, not a hunt.
+    _clean_aq "$_aq_value" "$_env_file — uwsm sources it after this launcher, so edit that file" >/dev/null
+done
+
+if [ -n "$_preflight_failures" ]; then
+    _write_breadcrumb 1 0 "preflight: $_preflight_failures"
+    echo "veltrix session: not starting — see above; veltrix-doctor from a TTY (Ctrl+Alt+F3) gathers the full picture" >&2
+    exit 1
+fi
+
 # First-login bootstrap (issue #23): install-time setup seeds per-user config
 # only for the user who ran install.sh. A user created later (Settings → Users,
 # useradd, archinstall…) reaches their first session with no ~/.config/veltrix
@@ -58,10 +218,44 @@ if [ ! -d "$HOME/.config/veltrix" ] && command -v veltrix-setup >/dev/null 2>&1;
     veltrix-setup --user > "${XDG_RUNTIME_DIR:-/tmp}/veltrix-first-login.log" 2>&1 || true
 fi
 
-# Load the shared config from /usr/share (NOT ~/.config/hypr). The double `--` is
-# deliberate: uwsm appends args after its `--` straight onto `start-hyprland`, and
-# `start-hyprland` only forwards args after ITS OWN `--` to Hyprland. So we need
-# `start-hyprland -- -c <path>` → which means `uwsm ... -- -- -c <path>` here.
-# A single `--` produces `start-hyprland -c <path>`, which start-hyprland swallows
-# and Hyprland then falls back to ~/.config/hypr/hyprland.lua. Don't remove the second `--`.
-exec uwsm start -e -D Hyprland hyprland.desktop -- -- -c /usr/share/veltrix/config/hypr/hyprland.lua
+# ── Run the session, watched ─────────────────────────────────────────────────
+# Wrapped instead of exec'd so a fast death can leave the breadcrumb. The
+# cost is one bash process idling in wait for the session's lifetime; the
+# benefit is that a bounce is never silent again. Signals greetd sends this
+# process (logout/teardown) are forwarded to the session child.
+# The double `--` is deliberate: uwsm appends args after its `--` straight
+# onto `start-hyprland`, and `start-hyprland` only forwards args after ITS
+# OWN `--` to Hyprland. So we need `start-hyprland -- -c <path>` → which
+# means `uwsm ... -- -- -c <path>` here. A single `--` produces
+# `start-hyprland -c <path>`, which start-hyprland swallows and Hyprland
+# then falls back to ~/.config/hypr/hyprland.lua. Don't remove the second `--`.
+echo "veltrix session starting (uwsm + Hyprland, config $_hypr_config)"
+uwsm start -e -D Hyprland hyprland.desktop -- -- -c "$_hypr_config" &
+_child=$!
+_forwarded=""
+trap '_forwarded=TERM; kill -TERM "$_child" 2>/dev/null' TERM
+trap '_forwarded=INT; kill -INT "$_child" 2>/dev/null' INT
+trap '_forwarded=HUP; kill -HUP "$_child" 2>/dev/null' HUP
+wait "$_child"
+_rc=$?
+# A trapped signal interrupts wait before the child is done; keep waiting
+# for the child's real exit so the duration/exit code below are its own.
+while [ -n "$_forwarded" ] && kill -0 "$_child" 2>/dev/null; do
+    _forwarded=""
+    wait "$_child"
+    _rc=$?
+done
+trap - TERM INT HUP
+
+_duration=$(( $(date +%s) - _session_started ))
+if [ "$_duration" -lt "$_failure_window" ] && [ "$_rc" -ne 0 ]; then
+    _reason="session exited after ${_duration}s with code $_rc — journalctl -t veltrix-session -b has the reason; veltrix-doctor from a TTY gathers it"
+    echo "veltrix session: $_reason" >&2
+    [ -n "$_load_error_log" ] && printf '%s\n' "$_reason" >> "$_load_error_log" 2>/dev/null
+    _write_breadcrumb "$_rc" "$_duration" "$_reason"
+elif [ "$_duration" -ge "$_failure_window" ]; then
+    # A session that lived past the window is a successful start: clear any
+    # earlier failure note so the greeter stops showing it.
+    rm -f "$_breadcrumb" 2>/dev/null
+fi
+exit "$_rc"

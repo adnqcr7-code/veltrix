@@ -128,7 +128,7 @@ window.veltrix-settings-window {
         background: transparent;
         // Bottom > top on purpose: the last card needs room to clear the window's own
         // rounded bottom corners, the first one starts under a header that already has its own.
-        padding: $space-8 $space-10 $space-10;
+        padding: $space-6 $space-8 $space-8;
     }
 
     // Page titles now live in the window header breadcrumb (Settings.tsx), so the
@@ -365,10 +365,129 @@ window.veltrix-settings-window {
         padding: $space-3;
         &:hover { background-color: transparent; }
 
-        picture.wallpaper-preview {
+        picture.wallpaper-preview, drawingarea.wallpaper-preview {
             border-radius: $veltrix-radius-md;
             border: 2px solid var(--veltrix-border);
             background-color: var(--veltrix-surface);
+        }
+
+        // "Moving" badge on an animated wallpaper's preview (hover plays it).
+        label.wallpaper-moving-badge {
+            background-color: var(--veltrix-surface-raised);
+            color: var(--veltrix-text);
+            border: 1px solid var(--veltrix-border);
+            border-radius: $veltrix-radius-pill;
+            padding: 2px 10px;
+            font-size: $fs-mini;
+            font-weight: $fw-semibold;
+        }
+    }
+
+    .settings-page button.settings-section-button {
+        background: var(--veltrix-surface);
+        color: var(--veltrix-text);
+        border: 1px solid var(--veltrix-border);
+        border-radius: $veltrix-radius-md;
+        box-shadow: none;
+        padding: 11px 16px;
+        font-size: $fse-small;
+        font-weight: $fw-semibold;
+        .section-mark { color: var(--veltrix-accent); }
+        &:hover { background: var(--veltrix-surface-hover); }
+        &.expanded { background: var(--veltrix-accent-10); }
+        &:focus-visible { outline: 2px solid var(--veltrix-accent); }
+    }
+
+    // ── Lock Screen depth panel (custom/lock-depth.ts) ───────────────────
+    row.depth-panel-row {
+        padding: $space-3;
+        &:hover { background-color: transparent; }
+
+        overlay.depth-preview {
+            border-radius: $veltrix-radius-md;
+            border: 2px solid var(--veltrix-border);
+            background-color: var(--veltrix-surface);
+        }
+        button.depth-swatch {
+            border-radius: var(--veltrix-radius-pill);
+            padding: 4px 10px;
+        }
+    }
+
+    // ── Lock Screen Customize editor (custom/lock-editor.ts) ────────────
+    // The preview renders the real lock composition; these rules are the
+    // greeter sheet's element looks, scoped to the preview because the
+    // shell does not load ui/greeter/style.scss. Sizes/colours/positions
+    // come from the layout's dynamic sheet (lock-layout-apply.ts), which
+    // outranks this one — what lives here is shape and glass only.
+    row.lock-editor-row {
+        .linked > button.settings-preset-btn {
+            padding: 7px 5px;
+            font-size: $fse-small;
+        }
+        .lock-toolbar button { padding: 5px 10px; }
+        overlay.lock-editor-preview {
+            border-radius: $veltrix-radius-md;
+            border: 1px solid var(--veltrix-border);
+            background-color: #10131c;
+
+            .greeter-clock { color: #ffffff; letter-spacing: -1px; }
+            .greeter-date { color: rgba(255, 255, 255, 0.82); letter-spacing: 0.3px; }
+            .greeter-avatar {
+                border-radius: 9999px;
+                border: 2px solid rgba(255, 255, 255, 0.85);
+                box-shadow: 0 0 18px rgba(64, 156, 255, 0.20), 0 8px 20px rgba(0, 0, 0, 0.34);
+            }
+            .greeter-avatar-fallback {
+                background: linear-gradient(to bottom, #0a1e40, #0333bb);
+                color: #ffffff;
+            }
+            .greeter-username { color: #ffffff; font-weight: 500; }
+            .greeter-welcome { color: rgba(255, 255, 255, 0.72); }
+            .greeter-password.mac-password-entry {
+                background: rgba(10, 12, 18, 0.55);
+                border: 1px solid rgba(255, 255, 255, 0.22);
+                border-radius: 9999px;
+                color: #ffffff;
+                caret-color: #ffffff;
+                padding: 0 16px;
+                font-size: 7px;
+                min-height: 16px;
+                outline: none;
+                > text > placeholder { color: rgba(255, 255, 255, 0.72); }
+            }
+            .mac-pill-lock { color: rgba(255, 255, 255, 0.55); }
+            .greeter-login-btn.mac-arrow-btn {
+                border-radius: 9999px;
+                padding: 0;
+                background-image: linear-gradient(to bottom, #027cfe, #0333bb);
+                .mac-arrow-glyph { font-size: 9px; color: #ffffff; font-weight: 600; }
+            }
+            .mac-power-btn {
+                background: transparent;
+                border: none;
+                box-shadow: none;
+                padding: 2px 5px;
+                border-radius: 14px;
+                .mac-power-icon { color: rgba(255, 255, 255, 0.78); }
+                .mac-power-label { color: rgba(255, 255, 255, 0.78); font-size: 9px; }
+            }
+            // Drag selection: dashed accent outline on the grabbed element.
+            .ll-selected {
+                outline: 1.5px solid var(--veltrix-accent);
+                outline-offset: 3px;
+                border-radius: 14px;
+            }
+        }
+        button.lock-colour-btn {
+            border-radius: var(--veltrix-radius-pill);
+            padding: 4px;
+            min-width: 52px;
+            min-height: 28px;
+            colorswatch {
+                border-radius: var(--veltrix-radius-pill);
+                border: 1px solid var(--veltrix-border);
+            }
         }
     }
 
@@ -376,14 +495,47 @@ window.veltrix-settings-window {
         padding: $space-1 $space-3 $space-3;
         &:hover { background-color: transparent; }
 
-        // Slanted-panel gallery: one Cairo-painted DrawingArea (the panels
-        // overlap, so no row of buttons could own the clicks). The widget
-        // draws its own dark separators and the cyan ring on the active
-        // panel; the stylesheet only keeps its background transparent.
-        // (The old .wallpaper-thumbnails-box button rules went with the
-        // rectangular thumbnails, 2026-11-14.)
+        // Slanted-panel gallery: ONE horizontal scrollable line of
+        // thumbnails (owner, 2026-12-28). The Cairo-painted DrawingArea
+        // (panels overlap, so no row of buttons could own the clicks) is
+        // wider than the card by design; the scroller clips it to the card
+        // and owns the overflow. Its scrollbar is ours, not GTK's default:
+        // a thin overlay pill in the text-dim token, no trough.
+        scrolledwindow.wallpaper-strip-scroll {
+            background-color: transparent;
+            border: none;
+
+            > viewport { background-color: transparent; }
+
+            scrollbar.horizontal {
+                background-color: transparent;
+                border: none;
+                min-height: 6px;
+
+                trough {
+                    background-color: transparent;
+                    border: none;
+                }
+                slider {
+                    min-height: 4px;
+                    min-width: 40px;
+                    margin: 1px;
+                    border-radius: 9999px;
+                    border: none;
+                    background-color: var(--veltrix-text-dim);
+                    opacity: 0.55;
+                }
+                &:hover slider { opacity: 0.9; }
+            }
+        }
+
         drawingarea.wallpaper-slanted-gallery {
             background-color: transparent;
+            &:focus-visible {
+                outline: 2px solid var(--veltrix-accent);
+                outline-offset: 2px;
+                border-radius: $veltrix-radius-sm;
+            }
         }
     }
 
@@ -442,5 +594,274 @@ window.veltrix-alert-dialog.veltrix-halal-interstitial {
     .veltrix-safety-countdown {
         font-size: $fse-small;
         color: var(--veltrix-text-dim);
+    }
+}
+
+/* ── System Settings skin (design2, 2026-12-28) ────────────────────────────
+   macOS System Settings structure, Veltrix identity. Killed first idea:
+   grey selection + iOS-green toggles + rainbow chips with broken glyphs.
+   Chosen: navy-tinted sidebar slab, logo-blue selection/toggle/focus,
+   own white glyphs on muted semantic chips (navy chips for Appearance /
+   About), inset-grouped cards radius 12 with hairline row separators,
+   concentric radii (card 12 → row 8 → chip 7 → control 7).
+   (The old block also had a nesting bug: the divider rule sat INSIDE
+   &:selected, so light mode painted grey divider bars.) */
+window.veltrix-settings-window {
+    .settings-brand image.veltrix-brand-gray { color: var(--veltrix-text-secondary); }
+    .settings-brand {
+        min-width: 30px;
+        min-height: 30px;
+    }
+    .veltrix-window-title {
+        font-size: 16px;
+        font-weight: $fw-semibold;
+        letter-spacing: -0.01em;
+    }
+    .navigation-capsule {
+        background: var(--veltrix-surface-back);
+        border-radius: 8px;
+        padding: 2px;
+        > button.nav-btn {
+            border-radius: 6px;
+            &:hover { background: var(--veltrix-state-hover); }
+            &:disabled { opacity: 0.3; }
+        }
+    }
+
+    /* Sidebar: deeper navy-tint slab than the content pane */
+    .veltrix-sidebar-capsule {
+        margin: 0;
+        border: none;
+        border-right: 1px solid var(--veltrix-border);
+        border-radius: 0;
+        background: rgba(10, 30, 64, 0.15);
+        box-shadow: none;
+    }
+    .veltrix-sidebar-top { padding: 12px 12px 8px; }
+    .settings-search {
+        border-radius: 8px;
+        min-height: 29px;
+        padding: 0 10px;
+        background: var(--veltrix-surface);
+        border: 1px solid var(--veltrix-border);
+        &:focus, &:focus-within {
+            border-color: #027cfe;
+            box-shadow: 0 0 0 3px rgba(2, 124, 254, 0.28);
+        }
+        > text { font-size: 13px; caret-color: #027cfe; }
+    }
+    .veltrix-sidebar {
+        padding: 4px 10px 12px;
+        > row {
+            min-height: 32px;
+            margin: 1px 0;
+            border-radius: 8px;
+            &:hover { background-color: var(--veltrix-state-hover); }
+            &:selected {
+                background-color: rgba(2, 124, 254, 0.20);
+                box-shadow: inset 0 0 0 1px rgba(2, 124, 254, 0.22);
+                .veltrix-sidebar-item { color: var(--veltrix-text); }
+                .veltrix-sidebar-label { font-weight: $fw-semibold; }
+            }
+            &:backdrop:selected { background-color: var(--veltrix-surface-active); }
+        }
+        > row.sidebar-divider {
+            min-height: 0;
+            background: transparent;
+            box-shadow: none;
+            margin: 8px 10px;
+            &:hover, &:selected { background: transparent; box-shadow: none; }
+            .sidebar-divider-line { min-height: 1px; background: var(--veltrix-border); }
+        }
+        .veltrix-sidebar-item { color: var(--veltrix-text); }
+        .veltrix-sidebar-label { font-size: 13px; }
+        /* Icon chips: 26px squircle, own white glyph, muted semantic colour */
+        image.nd-icon {
+            color: #ffffff;
+            background: #5b6472;
+            border-radius: 7px;
+            padding: 5px;
+            -gtk-icon-size: 16px;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.28);
+        }
+        row#network image.nd-icon { background: #027cfe; }
+        row#bluetooth image.nd-icon { background: #0355f9; }
+        row#appearance image.nd-icon { background: #0a1e40; }
+        row#dock image.nd-icon { background: #3a4459; }
+        row#desktop image.nd-icon { background: #14919b; }
+        row#display image.nd-icon { background: #027cfe; }
+        row#audio image.nd-icon { background: #d64550; }
+        row#notifications image.nd-icon { background: #e0653a; }
+        row#accessibility image.nd-icon { background: #027cfe; }
+        row#input image.nd-icon { background: #5b6472; }
+        row#apps image.nd-icon { background: #7c5cd6; }
+        row#users image.nd-icon { background: #8a94a6; }
+        row#power image.nd-icon { background: #2f9e5f; }
+        row#region image.nd-icon { background: #1f8ac0; }
+        row#bar image.nd-icon { background: #3a4459; }
+        row#widgets image.nd-icon { background: #5b6472; }
+        row#interface image.nd-icon { background: #6b7280; }
+        row#safety image.nd-icon { background: #0355f9; }
+        row#halal-audio image.nd-icon { background: #2f9e5f; }
+        row#ai image.nd-icon { background: #7c5cd6; }
+        row#about image.nd-icon { background: #0a1e40; }
+    }
+
+    /* Grouped cards: inset-grouped, hairline separators between rows */
+    .veltrix-list-title {
+        font-size: 11px;
+        font-weight: $fw-semibold;
+        letter-spacing: 0.06em;
+        color: var(--veltrix-text-dim);
+        margin-left: 2px;
+        margin-bottom: 6px;
+    }
+    .veltrix-list {
+        border-radius: 12px;
+        border: 1px solid var(--veltrix-border);
+        background: var(--veltrix-surface);
+        padding: 4px;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+        > row {
+            border-radius: 8px;
+            margin: 0;
+            &:not(:last-child) { box-shadow: inset 0 -1px 0 var(--veltrix-border); }
+            &:hover { background-color: var(--veltrix-state-hover); }
+        }
+    }
+    .veltrix-row--single { min-height: 44px; }
+    .veltrix-row--double { min-height: 58px; }
+    .veltrix-row-title { font-size: 13px; font-weight: $fw-medium; }
+    .veltrix-row-subtitle { font-size: 12px; color: var(--veltrix-text-dim); }
+
+    /* Toggle: logo blue when on (brand accent, not iOS green), real thumb */
+    switch, .veltrix-switch {
+        min-width: 40px;
+        min-height: 24px;
+        border: none;
+        border-radius: 9999px;
+        background-color: var(--veltrix-surface-raised);
+        box-shadow: inset 0 0 0 1px var(--veltrix-border);
+        transition: background-color 180ms ease;
+        &:checked {
+            background-color: #027cfe;
+            box-shadow: inset 0 0 0 1px rgba(3, 51, 187, 0.45);
+        }
+        slider {
+            margin: 2px;
+            min-width: 20px;
+            min-height: 20px;
+            border-radius: 9999px;
+            background-color: #ffffff;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(0, 0, 0, 0.12);
+        }
+    }
+
+    /* Wallpaper preview: framed like a picture, not a grey slab */
+    row.wallpaper-preview-row picture.wallpaper-preview,
+    row.wallpaper-preview-row drawingarea.wallpaper-preview {
+        border-radius: 10px;
+        border: 1px solid var(--veltrix-border);
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+    }
+}
+
+/* ── design3 (2026-12-28): depth pass against the Finder+Settings concept ──
+   Selected sidebar row becomes a real logo-blue pill with white ink (the
+   concept's Appearance row), cards get gradient + layered shadow, the
+   search field recesses, toggles gain a sheen. Geometry unchanged. */
+window.veltrix-settings-window {
+    .veltrix-window-title { font-size: 17px; letter-spacing: -0.015em; }
+    .veltrix-sidebar-capsule {
+        background: linear-gradient(to bottom, rgba(10, 30, 64, 0.22), rgba(10, 30, 64, 0.12));
+    }
+    .settings-search {
+        box-shadow: inset 0 1px 3px rgba(2, 8, 24, 0.22);
+        &:focus, &:focus-within { box-shadow: inset 0 1px 3px rgba(2, 8, 24, 0.18), 0 0 0 3px rgba(2, 124, 254, 0.28); }
+    }
+    .veltrix-sidebar {
+        > row {
+            border-radius: 9px;
+            &:selected {
+                background: linear-gradient(to bottom, #027cfe, #0355f9);
+                box-shadow: 0 3px 10px rgba(3, 85, 249, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+                .veltrix-sidebar-item, .veltrix-sidebar-label { color: #ffffff; }
+                image.nd-icon { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), 0 1px 3px rgba(2, 8, 24, 0.35); }
+            }
+            &:backdrop:selected {
+                background: var(--veltrix-surface-active);
+                .veltrix-sidebar-item, .veltrix-sidebar-label { color: var(--veltrix-text); }
+                box-shadow: none;
+            }
+        }
+        image.nd-icon { border-radius: 8px; }
+    }
+    .veltrix-list-title { letter-spacing: 0.045em; }
+    .veltrix-list {
+        border-radius: 14px;
+        background: linear-gradient(to bottom, var(--veltrix-surface-hover), var(--veltrix-surface));
+        box-shadow: 0 8px 22px rgba(3, 20, 50, 0.18), 0 1px 4px rgba(3, 20, 50, 0.12),
+            inset 0 1px 0 rgba(255, 255, 255, 0.10);
+        > row { border-radius: 10px; }
+    }
+    switch, .veltrix-switch {
+        box-shadow: inset 0 1px 3px rgba(2, 8, 24, 0.28), inset 0 0 0 1px var(--veltrix-border);
+        &:checked {
+            background: linear-gradient(to bottom, #027cfe, #0355f9);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), 0 2px 8px rgba(3, 85, 249, 0.35);
+        }
+    }
+    row.wallpaper-preview-row picture.wallpaper-preview,
+    row.wallpaper-preview-row drawingarea.wallpaper-preview {
+        border-radius: 12px;
+        box-shadow: 0 10px 26px rgba(3, 20, 50, 0.30), 0 2px 6px rgba(3, 20, 50, 0.18);
+    }
+}
+
+/* ── Accounts page (cloud storage, pages/Accounts.tsx) ─────────────────────
+   Provider logo tiles (assets/cloud/*.svg) + status pills, tokens only.
+   The accent marks the one
+   active state (Mounted); Connected rests, Offline/Error borrow the
+   semantic tokens. Sidebar chip colour follows the design2 chip table. */
+window.veltrix-settings-window {
+    .veltrix-sidebar row#accounts image.nd-icon { background: var(--veltrix-accent); }
+
+    .accounts-page {
+        .accounts-logo {
+            min-width: 40px;
+            min-height: 40px;
+            border-radius: 10px;
+            box-shadow: 0 2px 8px rgba(3, 20, 50, 0.25);
+        }
+        .accounts-chip {
+            min-width: 40px;
+            min-height: 40px;
+            border-radius: 10px;
+            background: var(--veltrix-surface-raised);
+            border: 1px solid var(--veltrix-border);
+            color: var(--veltrix-text);
+            font-size: 16px;
+            font-weight: $fw-semibold;
+        }
+        .accounts-status {
+            border-radius: $veltrix-radius-pill;
+            padding: 2px 9px;
+            font-size: 11px;
+            font-weight: $fw-semibold;
+            background: var(--veltrix-surface-raised);
+            border: 1px solid var(--veltrix-border);
+            color: var(--veltrix-text-dim);
+            &.is-mounted {
+                background: rgba(var(--veltrix-accent-rgb), 0.18);
+                border-color: rgba(var(--veltrix-accent-rgb), 0.45);
+                color: var(--veltrix-accent);
+            }
+            &.is-offline { color: var(--veltrix-warning); }
+            &.is-error {
+                background: rgba(var(--veltrix-danger-rgb), 0.14);
+                border-color: rgba(var(--veltrix-danger-rgb), 0.45);
+                color: var(--veltrix-danger);
+            }
+        }
     }
 }

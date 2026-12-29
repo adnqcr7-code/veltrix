@@ -532,6 +532,53 @@ easy to get wrong there:
   draws the same schematic for its workspace strip at ~80 px, where a capture is mush and costs a
   render pass for nothing. Only the overview turns them on.
 
+**Moving wallpapers (MP4/WebM/GIF)** are played by the shell's own BACKGROUND layer-shell
+surface (`surfaces/animated-wallpaper/`, created before DesktopWidgets so it stacks under their
+cards) painting one shared `Gtk.MediaFile` — GTK4's GStreamer backend, VAAPI via gst-plugin-va
+when present, software otherwise; NOT mpvpaper (AUR-only, unobservable pause/mute state) and NOT
+awww (no video decode, no pause verb — GIFs take the same surface so pause rules hold). The pure
+rules live in `ui/lib/animated-wallpaper.ts` (probe: `scripts/dev/animated-wallpaper-probe.ts`);
+`core/AnimatedWallpaper.ts` wires live inputs. Mute is triple-locked: sources over the caps
+(default 30 fps/1080p, Settings → Appearance) or carrying audio are transcoded ONCE by ffmpeg
+into `~/.cache/veltrix/animated-wallpaper/` with `-an`, and the stream is muted at volume 0.
+Pause inputs: fullscreen-focused, locked (app.ts `setLocked`), power-saver profile or <20%
+battery, sustained CPU ≥85% (hysteresis to 60%), no mapped surface; reduce-motion hides the
+surface entirely. The extracted still is config `staticFrame` (after `path` — hyprland.lua
+pattern-matches `path` first and must never hand awww a video): `resolveWallpaper()` returns it
+for EVERY surface, so greeter/lock/depth-effect/thumbnails/gsettings only ever see a still, and
+awww paints it as the underlay/fallback (a stream error hides the surface onto it).
+
+**Wallpaper scaling** (2026-12-28, owner's "discaled" added wallpaper): ONE pure geometry
+module, `ui/lib/wallpaper-scaling.ts` (probe `scripts/dev/wallpaper-scaling-probe.ts`), decides how
+an image meets each monitor — Fill (default; cover + focal crop, aspect preserved), Fit (whole
+image, blurred letterbox), Stretch (explicit only, the one distorting mode), Centre/Tile (native
+size). Mode+focal persist in the wallpaper JSON globally AND per-wallpaper (`fitByPath`); Settings
+preview frame is the monitor's aspect, painted in native×monitor space, drag = focal point.
+Desktop: explicit awww `--resize`/`--crop-gravity`/`--fill-color` always (never awww's default);
+tile/blurred-fit/off-centre-focal render a cached fitted composite PER OUTPUT
+(`~/.cache/veltrix/wallpaper-fitted/`, EXIF orientation baked in) and awww paints it 1:1. Boot
+(hyprland.lua) paints the nearest native mode; the shell exacts it on start. Lock paints its own
+copy via `ui/lib/wallpaper-paint.ts`; the moving surface places its Picture by the same geometry
+per monitor; greeter is explicit crop. ⚠️ Thumbnail decodes must preserve aspect
+(`new_from_stream_at_scale_async(..., true, ...)`) — the gallery's `false` stretched every
+non-16:9 image to 220×124, invisible while every bundled wallpaper was 3840×2160.
+
+**Lock-screen depth effect** (2026-12-28, owner's iOS reference): the huge clock sits BEHIND
+the wallpaper's foreground. `bin/veltrix-depth-mask` segments ONCE at wallpaper-set time
+(WallpaperManager hook; never at lock/login) with Depth Anything V2 Small int8 ONNX
+(Apache-2.0, 37 MB, explicit Settings download, sha256-pinned; runtime is optdepends
+python-onnxruntime-cpu/pillow/numpy) — measured: u2netp finds no subject in landscapes.
+Cutout cached per content hash in `~/.cache/veltrix/depth/`; verdict `depth` only when
+foreground covers ≤40% of the clock band, else flat clock-on-top. Config
+`~/.config/veltrix/lock-depth.json` + greeter mirror `/var/tmp/veltrix/lock-depth.json`
+(with mirrored wallpaper/cutout copies); shared code `ui/lib/lock-depth.ts` +
+`ui/lib/depth-clock.ts` (Cairo gradient digits — GTK CSS cannot gradient-fill text;
+`Cairo.SolidPattern` is not constructible in GJS). Layer order on both surfaces:
+wallpaper → clock → cutout → identity/password (auth never occluded, auth code untouched).
+Settings panel: Appearance → Lock Screen (`custom/lock-depth.ts`, live preview).
+`veltrix-depth-mask precompute <dir>` fills the cache for bundled wallpapers after the
+model download (package build has no model/network, so masks are not precomputed at build).
+
 **The schematic's backdrop is the real wallpaper** (2026-08-06), dimmed by `WP_SCRIM` (0.35) and
 clipped to a proportional rounded rect — same call GNOME, Mission Control and KDE's overview all
 make, and the tiles only read as *foreground* if the background is the desktop they sit on. Note the
@@ -1194,6 +1241,28 @@ portal stack, and only then `hl.dsp.exit()`. Two rules for anything added there:
 - **measured cost: ~150 ms** of the handoff, and the handoff as a whole stayed at 1 s. The seam was
   never slow — it was a collapse. "Smoother" here means "nothing crashes", not "faster".
 
+### Lock/greeter composition is a user layout, with auth-safety clamps
+
+Since 2026-12-28 both auth surfaces compose from a free layout
+(`ui/lib/lock-layout.ts` config + `ui/lib/lock-layout-apply.ts` engine,
+edited in Settings → Appearance → Lock Screen → Customize with a draggable
+live preview of the real elements). Positions are normalized element
+centres, clamped on-screen with a 24px overscan inset at apply time; the
+password pill floors at 260px wide and can never be hidden, the entry
+takes focus on map and on any stray printable keypress, Tab order is
+`FOCUS_ORDER` (password → arrow → extras → power) whatever the visual
+arrangement, greeter extras anchor under the pill, and Ctrl+Shift+R
+restores the default live. A corrupt config sanitises to the default
+(macOS classic) layout. Config: `~/.config/veltrix/lock-layout.json` +
+per-username world-readable mirror `/var/tmp/veltrix/lock-layout.json`
+for the greeter (the lock-depth pattern); no secrets. The clock's
+size/style/colour compose with the depth effect: the editor writes both
+files, the depth panel folds its clock changes into the layout
+(`syncLayoutClock`), and the surfaces build `DepthClock` from the depth
+config with the layout's clock folded in, in its own layer under the
+foreground cutout. Probes: `scripts/dev/lock-layout-probe.ts` (math +
+round-trip), `scripts/dev/lock-editor-probe.ts` (renders).
+
 ### The greeter speaks the whole greetd conversation, not one prompt
 
 `ui/greeter/lib/greetd.ts` is our own greetd client (greetd-ipc(7) framing by hand — the
@@ -1219,6 +1288,35 @@ aborts a looping stack instead of spinning the card on "Authenticating…" forev
 card owns the asking (`GreetdHooks`: show info, prompt for more, backing out is a
 cancellation that is neither a wrong password nor a plumbing failure); greetd.ts owns the
 wire, the session cancel on failure, and `start_session` only after success.
+
+### A session that dies at login leaves a note (2026-12-28)
+
+`bin/veltrix` used to `exec 1>/dev/null 2>&1` before uwsm, so a user session dying
+seconds after a correct password bounced to a fresh greeter with the evidence
+discarded — indistinguishable from a wrong password (the 2026-12-28 greeter loop).
+The launchers (`bin/veltrix`, `bin/veltrix-hyalo-session`) now log to the journal
+(`systemd-cat -t veltrix-session`), **preflight** before exec (uwsm/start-hyprland/
+Hyprland present and loadable, config exists, HOME/XDG_RUNTIME_DIR writable, stale
+`AQ_DRM_DEVICES` nodes dropped with a warning; failures named to the journal +
+`$XDG_RUNTIME_DIR/veltrix-session-load-error.log`, exit 1), and **wrap** instead of
+exec: a non-zero death within 15s writes a world-readable breadcrumb to
+`/var/tmp/veltrix/last-session-failure` (the greeter user cannot read the user's
+home — same precedent as the appearance mirror), which the login card shows above
+the session selector and a surviving session deletes. `veltrix-doctor`'s Last login
+section reads the breadcrumb, faillock state, uwsm env sanity and foreign-owned
+config files. Probe: `scripts/dev/session-launcher-probe.sh` (CI `update-install`).
+Faillock's PAM notice is classified (`isFaillockMessage` in
+`greetd-conversation.ts`) so the card says "locked, wait ~10 minutes", not
+"wrong password".
+
+Celebration themes (`ui/shell/core/CelebrationTheme.ts`, owner rules 2026-12-28):
+dated windows, auto-expire, paint-only accent override over the factory accent
+only, wallpaper swap only over the shipped default with exact restore, user
+changes mid-window win, manual off switch `appearance.celebrationThemes`, greeter
+never wears one. Probe: `scripts/dev/celebration-theme-probe.ts` (CI
+`installer-logic`). The keyboard shortcuts sheet (`ui/settings/shortcuts.ts`)
+parses the running compositor's own config (hyalo.toml / hyprland.lua + user
+overrides) — never a hand-kept list.
 
 ### Wallpaper at login: never trust awww's cache
 
@@ -1716,7 +1814,7 @@ that can eat somebody's work. The reasoning sits in the file where the function 
 CC detail panel (`widgets/bluetooth.ts`, split-target capsule — see design-system.md) drives a
 compact paired-device connect/disconnect list with the same `pairedDevices`/`connectDevice`/
 `disconnectDevice`. **Gotcha:** `setPowered` drives `adapter.powered`, NOT the read-only `is_powered`. Never imports Gtk. |
-| `NetworkService.ts` | ~1240 | **The shell's ONLY door to NetworkManager**, and since 2026-08-17 it owns the read half directly on `libnm` (`gi://NM`) rather than through AstalNetwork — see tech-debt #71 for why the wrapper had to go (it resolved its devices once, in `construct`, so a hot-plugged adapter was invisible session-wide). Still a plain function module, not a GObject. It holds: the command vocabulary — joining/leaving/forgetting a Wi-Fi network on **libnm** since 2026-09-14 (`connectAp`/`disconnectWifi`/`forgetNetwork`/`savedWifiSsids`/`apLinkState`; saved profiles matched by SSID BYTES, never by profile name; `connectAp` passes NO password — NM asks `core/NetworkAgent.ts` for it; an enterprise AP (`needsSetupDialog`) or a hidden network gets libnma's form first and is joined with the connection it returns) and still `nmcli` for `rescan`/`setWifiEnabled`/`toggleWifi`/VPN, the NM-flag + frequency derivations (`isSecured`/`securityLabel`/`freqBand`/`freqChannel`), `apSsid` (an SSID arrives as `GLib.Bytes`, so it goes through NM's decoder — the one place NM is rawer than the old wrapper), `getIp`/`wiredConnected`/`wifiEnabled`/`available`, the `wifi()`/`wired()` handles (live getter views over the current NM device, null when absent), and the watchers. **Hardware presence is a subscription here, not a build-time fact**: `watchDevices` re-resolves on NM's `device-added`/`device-removed` and fires only when the SELECTION changed (NM emits device-added for every tun/bridge/veth — a VPN or Docker would otherwise re-arm the whole shell). Every other watcher — `watchWifi` (SSID+IP+speed+state), `watchWifiEnabled` (radio flag only, the bar-icon one), `watchWifiNetwork` (flag+SSID, no bitrate churn), `watchAccessPoints`, `watchWired` — re-arms itself across a hot-plug, so callers subscribe once. **Pick the narrowest watcher that covers what you redraw**; the old blunt `notify` cost the bar a full re-blur per frame during a scan. **The Ethernet switch** (`wiredEnabled`/`setWiredEnabled`/`wiredState`/`wiredStateText`, owner 2026-09-28: a switch as GNOME's Wired toggle) persists across a reboot, unlike GNOME's `nm_device_disconnect`, whose block lives in /run: off clears `autoconnect` on each profile that had it and MARKS it in NM's `user` setting (`org.veltrix.wired-off`), on restores exactly the marked ones, so a profile the user set not to autoconnect stays that way. **IP and DNS of a profile** — the cable's and every saved Wi-Fi network's, macOS's TCP/IP + DNS tabs — go through an `IpTarget` (the profile, and the device it is live on): `ipForm` (what is saved), `ipLive` (what DHCP handed out), `applyIp`, `renewDhcp`. Every write clones the profile, `verify()`s the clone and sends it with `update2(TO_DISK)`, then NM's Reapply when the profile is up (no drop; re-activation only if Reapply refuses). A remote profile carries no secrets and NM keeps the stored ones on such an update — measured on a WPA-PSK profile. The form is `surfaces/settings/pages/network-ip.ts`. ⚠️ **Three GJS traps in libnm, all measured 2026-09-28:** `nm_device_filter_connections` is marshalled wrongly — it answers twice, then throws `Unhandled GType (null)` and leaves the client's profile objects finalized under JS (ask `connection_compatible` per profile instead); `nm_client_dbus_set_property` is NOT promisified — without its callback it throws; and **`NMDevice.get_path()` is NOT the D-Bus path** — NMDevice shadows NMObject's with the udev ID_PATH (`pci-0000:2a:00.0`), so a D-Bus call built on it makes GLib assert and its callback never runs (the Ethernet switch hung that way): use `NM.Object.prototype.get_path.call(dev)`. Consumed by Settings → Network, the CC wifi/ethernet tiles (`widgets/wifi.ts + widgets/ethernet.ts`) and the bar widgets (`widgets/wifi.ts`, `widgets/ethernet.ts`) — none of which may import `gi://NM` themselves. Never imports Gtk. **Band selection (2026-12-19):** `visibleNetworks`/`apForConnection` offer the AP `core/wifi-band.ts`'s pure `preferAp` picks — decent 5/6 GHz over the stronger-reading 2.4 GHz (strength is not speed; strongest-wins was joining the slow band), weak fast radio falls back, selection only with NO band/BSSID pinning in the saved profile; fixture-tested by `scripts/ci/wifi-band-check.mjs` with an old-rule control. The list rows show the band. **Connectivity:** `connectivity()`/`watchConnectivity` surface NM's own check as ok/portal/limited (unknown reads ok — the installer's rule); the Wi-Fi panel banners portal/limited with an open-sign-in action, no Veltrix endpoint added. **NM defaults ship** as `config/NetworkManager/10-veltrix.conf` (powersave off, stable-ssid MAC, IPv6 privacy; package + install.sh both install it, user edits preserved on both paths — `backup=` for pacman, keep-and-.new in install.sh) — 10- so anonymity's `90-` drop-in still wins in Tor mode. `veltrix-setup` enables NM + `rfkill unblock wifi` beside the Bluetooth block; `linux-firmware`/`wireless-regdb` are declared depends and the installer writes the chosen country to `/etc/modprobe.d/veltrix-regdomain.conf`; `veltrix-doctor` has a Wi-Fi section (no SSID/BSSID — reports get pasted publicly). ⚠️ **NM absence must never latch** (2.3.1 field report, 2026-12-21: Wi-Fi gone, empty scan, manual join instant-fail): `NM.Client.new()` throws if the daemon is not on the bus yet (slow boot, shell restarted by an update mid-NM-upgrade), and the old one-shot `_clientTried`/`_resolved` flags made that moment session-permanent. `client()` now retries throttled (3 s) and `ensureResolved()` polls until NM appears, then fires `watchDevices` so every watcher re-arms and surfaces rebuild. `veltrix-setup` also `nmcli general reload conf` after enabling NM — `enable --now` on a running daemon never re-reads a just-installed conf.d drop-in. |
+| `NetworkService.ts` | ~1240 | **The shell's ONLY door to NetworkManager**, and since 2026-08-17 it owns the read half directly on `libnm` (`gi://NM`) rather than through AstalNetwork — see tech-debt #71 for why the wrapper had to go (it resolved its devices once, in `construct`, so a hot-plugged adapter was invisible session-wide). Still a plain function module, not a GObject. It holds: the command vocabulary — joining/leaving/forgetting a Wi-Fi network on **libnm** since 2026-09-14 (`connectAp`/`disconnectWifi`/`forgetNetwork`/`savedWifiSsids`/`apLinkState`; saved profiles matched by SSID BYTES, never by profile name; `connectAp` passes NO password — NM asks `core/NetworkAgent.ts` for it; an enterprise AP (`needsSetupDialog`) or a hidden network gets libnma's form first and is joined with the connection it returns) and still `nmcli` for `rescan`/`setWifiEnabled`/`toggleWifi`/VPN, the NM-flag + frequency derivations (`isSecured`/`securityLabel`/`freqBand`/`freqChannel`), `apSsid` (an SSID arrives as `GLib.Bytes`, so it goes through NM's decoder — the one place NM is rawer than the old wrapper), `getIp`/`wiredConnected`/`wifiEnabled`/`available`, the `wifi()`/`wired()` handles (live getter views over the current NM device, null when absent), and the watchers. **Hardware presence is a subscription here, not a build-time fact**: `watchDevices` re-resolves on NM's `device-added`/`device-removed` and fires only when the SELECTION changed (NM emits device-added for every tun/bridge/veth — a VPN or Docker would otherwise re-arm the whole shell). Every other watcher — `watchWifi` (SSID+IP+speed+state), `watchWifiEnabled` (radio flag only, the bar-icon one), `watchWifiNetwork` (flag+SSID, no bitrate churn), `watchAccessPoints`, `watchWired` — re-arms itself across a hot-plug, so callers subscribe once. **Pick the narrowest watcher that covers what you redraw**; the old blunt `notify` cost the bar a full re-blur per frame during a scan. **The Ethernet switch** (`wiredEnabled`/`setWiredEnabled`/`wiredState`/`wiredStateText`, owner 2026-09-28: a switch as GNOME's Wired toggle) persists across a reboot, unlike GNOME's `nm_device_disconnect`, whose block lives in /run: off clears `autoconnect` on each profile that had it and MARKS it in NM's `user` setting (`org.veltrix.wired-off`), on restores exactly the marked ones, so a profile the user set not to autoconnect stays that way. **IP and DNS of a profile** — the cable's and every saved Wi-Fi network's, macOS's TCP/IP + DNS tabs — go through an `IpTarget` (the profile, and the device it is live on): `ipForm` (what is saved), `ipLive` (what DHCP handed out), `applyIp`, `renewDhcp`. Every write clones the profile, `verify()`s the clone and sends it with `update2(TO_DISK)`, then NM's Reapply when the profile is up (no drop; re-activation only if Reapply refuses). A remote profile carries no secrets and NM keeps the stored ones on such an update — measured on a WPA-PSK profile. The form is `surfaces/settings/pages/network-ip.ts`. ⚠️ **Three GJS traps in libnm, all measured 2026-09-28:** `nm_device_filter_connections` is marshalled wrongly — it answers twice, then throws `Unhandled GType (null)` and leaves the client's profile objects finalized under JS (ask `connection_compatible` per profile instead); `nm_client_dbus_set_property` is NOT promisified — without its callback it throws; and **`NMDevice.get_path()` is NOT the D-Bus path** — NMDevice shadows NMObject's with the udev ID_PATH (`pci-0000:2a:00.0`), so a D-Bus call built on it makes GLib assert and its callback never runs (the Ethernet switch hung that way): use `NM.Object.prototype.get_path.call(dev)`. Consumed by Settings → Network, the CC wifi/ethernet tiles (`widgets/wifi.ts + widgets/ethernet.ts`) and the bar widgets (`widgets/wifi.ts`, `widgets/ethernet.ts`) — none of which may import `gi://NM` themselves. Never imports Gtk. **Band selection (2026-12-19):** `visibleNetworks`/`apForConnection` offer the AP `core/wifi-band.ts`'s pure `preferAp` picks — decent 5/6 GHz over the stronger-reading 2.4 GHz (strength is not speed; strongest-wins was joining the slow band), weak fast radio falls back, selection only with NO band/BSSID pinning in the saved profile; fixture-tested by `scripts/ci/wifi-band-check.mjs` with an old-rule control. The list rows show the band. **Connectivity:** `connectivity()`/`watchConnectivity` surface NM's own check as ok/portal/limited (unknown reads ok — the installer's rule); the Wi-Fi panel banners portal/limited with an open-sign-in action, no Veltrix endpoint added. **NM defaults ship** as `config/NetworkManager/10-veltrix.conf` (powersave off, stable-ssid MAC, IPv6 privacy; package + install.sh both install it, user edits preserved on both paths — `backup=` for pacman, keep-and-.new in install.sh) — 10- so anonymity's `90-` drop-in still wins in Tor mode. `veltrix-setup` enables NM + `rfkill unblock wifi` beside the Bluetooth block; `linux-firmware`/`wireless-regdb` are declared depends. **Wi-Fi region (regdomain) is one helper, `bin/veltrix-regdomain`** (2026-12-28): cfg80211 boots on the world domain, which hides DFS 5 GHz channels (ch 157 — "Wi-Fi disappeared after reboot"); the installer writes the chosen country (fallback: timezone → locale territory, never a guess) to `/etc/modprobe.d/veltrix-regdomain.conf` + iwd `Country=` in the chroot (files only — `iw reg set` there would retune the live medium), `veltrix-setup` runs `ensure` on every install/update (derive from timezone/locale when unconfigured, re-assert a configured choice live, never change it; legacy hand-written `regdom.conf` honoured/adopted), Settings → Network → Wi-Fi region is a searchable country picker applying via `pkexec veltrix-regdomain set <CC>` (persist + `iw reg set` + rescan, polkit policy `org.veltrix.regdomain`), and `veltrix-doctor`'s Wi-Fi section runs `veltrix-regdomain check` (configured vs live, mismatch prints the fix; no SSID/BSSID — reports get pasted publicly). Fixture probe: `scripts/dev/regdomain-probe.sh` (Toronto→CA, Berlin→DE, unknown→world+prompt). Rollback: `sudo veltrix-regdomain remove`. ⚠️ **NM absence must never latch** (2.3.1 field report, 2026-12-21: Wi-Fi gone, empty scan, manual join instant-fail): `NM.Client.new()` throws if the daemon is not on the bus yet (slow boot, shell restarted by an update mid-NM-upgrade), and the old one-shot `_clientTried`/`_resolved` flags made that moment session-permanent. `client()` now retries throttled (3 s) and `ensureResolved()` polls until NM appears, then fires `watchDevices` so every watcher re-arms and surfaces rebuild. `veltrix-setup` also `nmcli general reload conf` after enabling NM — `enable --now` on a running daemon never re-reads a just-installed conf.d drop-in. |
 | `NetworkAgent.ts` | ~300 | **NetworkManager's secret agent** — the process NM asks for a Wi-Fi secret, over the system bus, when a connection needs one: first join, a refused key (flag REQUEST_NEW), a router whose password changed during autoconnect — and the keeper of "this user only" (AGENT_OWNED) secrets in the keyring, with gnome-shell's libsecret schema attribute for attribute so either desktop finds the other's. D-Bus + libsecret only; the dialogs are **libnma's** (`libnma-gtk4`, the library GNOME Settings uses), driven from `common/WifiSecretsAgent.ts` (the agent's prompts, shell-only, started from app.ts) and `common/WifiSecretsDialog.ts` (joining a network — Settings and the CC; takes a `beforePresent` hook instead of importing Status, #571) — personal, enterprise/802.1X, WEP, hidden networks ("Other network…"). Decided 2026-09-14: one set of upstream forms rather than ours for the common case; their LOOK is an open follow-up. ⚠️ **Never go back to `nmcli … password X`**: argv is readable by every local user, and nmcli cannot be re-asked, which is how a wrong password failed silently and left a key-less "saved" profile. ⚠️ **Raw D-Bus, not `NM.SecretAgentOld`** — GJS refuses that class's vfuncs ("accepts another callback as a parameter"). ⚠️ `GetSecrets` is callable by ANY process on the system bus (the path is fixed by NM), so it answers only NM's current UNIQUE name. ⚠️ **NM gives up on a `GetSecrets` after 120 s and does NOT send `CancelGetSecrets`** — the agent withdraws the request itself at that point, or one unanswered dialog blocks every later join (dev-workflow.md → Testing Wi-Fi). ⚠️ **libnma from GJS has three traps, the third crashes the SHELL** — read the header of `WifiSecretsDialog.ts` before calling anything on `NMA.WifiDialog`: `new_for_secrets` hints (string vs strv → SIGSEGV), non-nullable constructor args, and `get_connection()` returning its `device`/`ap` out-params BORROWED while the GIR says transfer full, so GJS over-unrefs the shell's own `NM.DeviceWifi` and libnm later dies on a finalized object (VM: 2 shell crashes in 6 rounds without the compensation, 0 in 18 with it). A cancelled dialog ends NM's activation with reason DEVICE_DISCONNECTED, not NO_SECRETS — `takeUserCancel(uuid)` (`core/NetworkCancels.ts`, a leaf so Settings does not import the agent) is how `connectAp` tells a cancel from a failure — The joining Settings process consumes the cancellation from the shell over D-Bus (`consumeUserCancel`, #571). |
 | `PowerManager.ts` | 43 | hypridle hooks (screen-off/lock/suspend). |
 | `SystemInfo.ts` | ~150 | **The ONE reader of "what is this computer"** — hostname, os-release `PRETTY_NAME`, CPU model, installed RAM, GPU, kernel, uptime, GTK/GJS versions, windowing system. Added 2026-08-25 with tech-debt #94: the About WINDOW and Settings → About each had their own copy of the same regexes over /proc and /etc, and the same machine reported **31 GB** in one and **31.3 GB** in the other. ⚠️ **A surface asks, it never reads — and FORMATTING lives here too**, because the duplication that produced 31 vs 31.3 was in the formatting, not in the file access. Unknown is the empty string, never a human word (a reader returning "Unknown" puts untranslated English on a translated page); the surfaces render `settings.about.unavailable`. Machine values are humanised at the source: lspci's 89-character device line → "AMD Radeon RX 5700 XT" (ask Intel BEFORE AMD and anchor with `\b` — an unanchored `/ati/` matches inside "Corpor**ati**on"), RAM ceilinged to the whole GiB so the desktop reports INSTALLED memory rather than what the kernel kept. `uptime()` is ours and synchronous (/proc/uptime + `Intl`), because `uptime -p` speaks the process's locale, not the desktop's. Never imports Gtk except for its version. |
@@ -1745,9 +1843,26 @@ that owns the effects. Keep the split when extending any of them.
   actions as IDS (lock/DND/night-light/settings) that Prism maps to the
   shell's own doors — lock runs `veltrix-lock` like the system menu, NOT
   `shellActions.lockScreen` (that only hides the bar). Action rows sit
-  ABOVE apps; the DuckDuckGo web row is appended LAST and only ever runs
-  on an explicit Enter/click on it — typing never sends a query anywhere.
+  ABOVE apps; the web row is appended LAST and only ever runs on an
+  explicit Enter/click on it — typing never sends a query anywhere.
   Enter on a copy row goes through `wl-copy` on stdin via `spawn()`.
+  **Web search follows the user's browser** (owner, 2026-12-28):
+  `core/web-search-logic.ts` (pure) + `core/WebSearch.ts` (live) are the
+  ONE door — `openWebSearch`/`openUrl` — for Prism's web row, notification
+  links, the Wi-Fi captive check, and any AI open-in-browser action.
+  Browser: Settings override → `xdg-settings get default-web-browser`
+  (async/cached) → mimeapps.list `x-scheme-handler/http(s)` → GIO default;
+  launch is `gtk-launch <id> <url>` via `spawn()` (xdg-open only when no
+  browser is detectable). Engine: Settings picker (Auto/DDG/Google/Bing/
+  Brave/Startpage/custom `{query}` template) → the browser's own prefs
+  (Chromium `Preferences` `default_search_provider_data`, Firefox
+  `prefs.js` — search-provider keys only, never history) → shipped
+  default (Helium→DDG, Chrome/Firefox→Google, Brave→Brave, Edge→Bing) →
+  DuckDuckGo fallback ONLY. Settings persist in GSettings
+  `org.veltrix.search`; the picker lives atop Settings → Default apps;
+  the Prism row says "Search <engine> in <browser>". Probe:
+  `scripts/dev/web-search-probe.sh` (fixture Helium+Google prefs, stub
+  launchers, empty-machine fallback).
 - **Focus timer** (`core/FocusTimer.ts` state machine, injectable clock →
   `core/FocusService.ts` effects): presets 25/50/90 in the focus widget's
   CC detail (the tile became a split capsule — badge toggles plain DND,
@@ -2542,15 +2657,18 @@ verbatim (`Hyprland-…`; a lowercase `hyprland-xdg-terminals.list` is never rea
 data dir under `$HOME` — so testing with the repo's `config/` on `XDG_DATA_DIRS` silently tests
 nothing; copy the file somewhere outside home.
 
-**The folder handler is Nautilus by default in the Veltrix session**, by the same kind of SYSTEM
+**The folder handler is Files (our Finder, `veltrix-finder.desktop`) by default in the Veltrix session**, by the same kind of SYSTEM
 list: `config/mimeapps/veltrix-mimeapps.list` → `/usr/share/applications/` (PKGBUILD + install.sh),
 read only when `XDG_CURRENT_DESKTOP=Veltrix`. The person's own `~/.config/mimeapps.list` (what
 Settings → Default Apps writes) still wins. Without it the handler was whichever installed app
 claimed `inode/directory` first — Amberol, a music player, measured 2026-10-31 — so the dock's
-Files item and the Trash opened it; `veltrix-setup`'s first-login seeding only replaces an EMPTY or
-kitty default, so it missed that case. Unlike the terminal list, this prefix is LOWERCASED
-(`veltrix-…`, mime-apps spec; GIO and `xdg-mime` both read it, measured). Nautilus until Veltrix has
-a file manager of its own (owner, 2026-10-31).
+Files item and the Trash opened it. Unlike the terminal list, this prefix is LOWERCASED
+(`veltrix-…`, mime-apps spec; GIO and `xdg-mime` both read it, measured). Since 2026-12-28 the
+handler is Finder itself (Exec=`veltrix-ipc openFinder %U`, Name=Files); every Files route —
+dock tile, Trash, Super+E, Go menu — calls `openFinder`, never xdg-open/Nautilus, and
+`veltrix-setup` + migration `2026-12-28b-files-is-finder` repoint the none/kitty/nautilus
+per-user defaults we seeded before Finder existed. The Dell bug photo that forced this was
+Nautilus (green theme folders, purple selection, close X top-right) opened by those routes.
 
 🔑 **Why it matters beyond "the window opens":** the XDG portal does not ask an unsandboxed app who it
 is. It reads the systemd unit the process lives in, accepts `app-<launcher>-<id>@<random>.service`
@@ -4153,3 +4271,14 @@ power worker subscribes only to UPower properties and UPower owner changes. Do n
 signal subscription to combine those streams. Test readiness is acknowledged only after the
 subscriptions and initial snapshot; tests await actual properties/signals/FD EOF rather than
 sleeping until an arbitrary convergence deadline.
+
+## Cloud storage (2026-12-28)
+Real clouds mount via rclone FUSE at `~/Cloud/<name>` (`bin/veltrix-cloud` CLI, JSON
+contract: `providers`, `status` → `{remotes:[{name,provider,mounted,mount_path,mount_state}]}`,
+`connect/disconnect/mount/unmount/mount-all/doctor`; systemd template
+`veltrix-cloud@<name>.service`, mount-on-login = unit enable). Settings → Accounts is the
+face; Finder Locations lists mounts honestly (offline ≠ empty folder), each with the
+provider's real logo (`ui/shell/assets/cloud/*.svg`, in-repo vectors, nominative use).
+No iCloud anywhere (owner decision 2026-12-28: taken out completely, absence asserted
+in cloud-check). System Guard protects cloud roots and
+mass deletes. rclone config stays 600; tokens never logged.

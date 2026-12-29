@@ -528,18 +528,19 @@ for _pair in "4.0 89 f9c006f4d9389b31de094e43a34e69c6076df21a7c38f6e9450453fbf7a
 done
 unset _pair _ver _rest _n _hash _dst _start _end _got
 
-# Default file manager: `xdg-open <folder>` (the dock's Files item, apps' "open
-# containing folder", …) needs inode/directory to point at nautilus. A fresh Arch
-# has no association — BUT kitty ships `kitty-open.desktop`, which auto-claims
-# inode/directory, so the Files item would open the TERMINAL (clean-install bug,
-# VM 06-22). Seed nautilus when there's no association yet OR when it's that kitty
-# default; never override a real user choice.
+# Default file manager: `xdg-open <folder>` (apps' "open containing folder", …)
+# needs inode/directory to point at OUR Files (veltrix-finder.desktop). A fresh
+# Arch has no association — BUT kitty ships `kitty-open.desktop`, which
+# auto-claims inode/directory, so folders would open the TERMINAL (clean-install
+# bug, VM 06-22); and every machine set up before Finder existed holds the
+# nautilus value THIS BLOCK seeded. Repoint exactly those three (none, kitty,
+# nautilus); a real user choice of another file manager stays.
 # (fail-soft under set -e: this also runs unattended at session start via
 # --user, where an xdg-mime hiccup must not abort the rest of the seeding)
 _fm_default="$(run_user xdg-mime query default inode/directory 2>/dev/null || true)"
-if [ -z "$_fm_default" ] || [ "$_fm_default" = "kitty-open.desktop" ]; then
-    run_user xdg-mime default org.gnome.Nautilus.desktop inode/directory 2>/dev/null \
-        && echo "  [Init] Default file manager → nautilus (inode/directory, was: ${_fm_default:-none})" \
+if [ -z "$_fm_default" ] || [ "$_fm_default" = "kitty-open.desktop" ] || [ "$_fm_default" = "org.gnome.Nautilus.desktop" ]; then
+    run_user xdg-mime default veltrix-finder.desktop inode/directory 2>/dev/null \
+        && echo "  [Init] Default file manager → Files/Finder (inode/directory, was: ${_fm_default:-none})" \
         || echo "  [WARN] could not set default file manager (xdg-mime failed)"
 fi
 
@@ -557,6 +558,25 @@ if [ ! -f "$KITTY_DIR/kitty.conf" ] && [ -d "$SHARE/defaults/kitty" ]; then
     chown -R "$REAL_USER:" "$KITTY_DIR"
     echo "  [Init] $KITTY_DIR (padding, JetBrains Mono + Nerd symbols, glass, dark palette)"
 fi
+
+# macOS window chrome for GTK apps (traffic lights left, unified titlebar):
+# seed defaults/gtk-{4,3}.0 into ~/.config/gtk-{4,3}.0 ONLY when the user has
+# no gtk.css there — an existing GTK setup is never overwritten (2026-12-28).
+for _gv in gtk-4.0 gtk-3.0; do
+    _gdir="${REAL_HOME}/.config/$_gv"
+    [ -d "$SHARE/defaults/$_gv" ] || continue
+    # Each file seeded on its OWN absence: nesting settings.ini (the
+    # decoration layout — traffic lights LEFT) inside the gtk.css check meant
+    # any pre-existing gtk.css silently kept the right-side close X (Dell
+    # 2.3.4 bug photo). An existing file of either kind is never overwritten.
+    if [ ! -f "$_gdir/gtk.css" ] || [ ! -f "$_gdir/settings.ini" ]; then
+        mkdir -p "$_gdir"
+        [ -f "$_gdir/gtk.css" ] || cp "$SHARE/defaults/$_gv/gtk.css" "$_gdir/gtk.css"
+        [ -f "$_gdir/settings.ini" ] || cp "$SHARE/defaults/$_gv/settings.ini" "$_gdir/settings.ini" 2>/dev/null || true
+        chown -R "$REAL_USER:" "$_gdir"
+        echo "  [Init] $_gdir (macOS traffic lights + titlebar)"
+    fi
+done
 
 # Files' "Move to Trash…" row — the Nautilus extension that makes deleting
 # discoverable (defaults/nautilus-python/extensions/veltrix-delete.py). Seeded
@@ -1223,29 +1243,29 @@ sudo systemctl enable --now NetworkManager.service 2>/dev/null || true
 if command -v nmcli >/dev/null 2>&1; then
     sudo nmcli general reload conf 2>/dev/null || true
 fi
-# Regulatory domain: the installer writes the chosen country for NEW installs
-# (plan.ts), but an install that predates that — or was updated into it — stays
-# on cfg80211's world domain, which forbids whole channel ranges: a home AP on
-# a DFS 5 GHz channel or 2.4 GHz ch 12/13 simply never appears in a scan while
-# neighbours on allowed channels do (field report 2026-12-21: own SSID
-# invisible in raw nmcli, neighbour's 5 GHz visible). If no regdomain file
-# exists, derive the country from the system timezone (zone1970.tab, the same
-# mapping the installer uses) and apply it live + persistently. An existing
-# file is the user's/installer's choice and is never touched.
-if [ ! -e /etc/modprobe.d/veltrix-regdomain.conf ]; then
-    _tz="$(readlink -f /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||')"
-    _cc=""
-    if [ -n "$_tz" ] && [ -r /usr/share/zoneinfo/zone1970.tab ]; then
-        _cc="$(awk -v tz="$_tz" '$3 == tz { split($1, c, ","); print c[1]; exit }' /usr/share/zoneinfo/zone1970.tab)"
-    fi
-    if printf '%s' "$_cc" | grep -Eq '^[A-Z]{2}$'; then
-        echo "  Setting Wi-Fi regulatory domain to $_cc (from timezone $_tz)..."
-        sudo mkdir -p /etc/modprobe.d 2>/dev/null || true
-        printf 'options cfg80211 ieee80211_regdom=%s\n' "$_cc" | sudo tee /etc/modprobe.d/veltrix-regdomain.conf >/dev/null 2>&1 || true
-        if command -v iw >/dev/null 2>&1; then
-            sudo iw reg set "$_cc" 2>/dev/null || true
+# Regulatory domain: cfg80211 boots on the world domain, which forbids whole
+# channel ranges — a home AP on a DFS 5 GHz channel (157) or 2.4 GHz ch 12/13
+# simply never appears in a scan while neighbours on allowed channels do
+# (field reports 2026-12-21 / 2026-12-28: own SSID invisible, `iw reg set CA`
+# by hand fixed it until reboot). The installer writes the chosen country for
+# NEW installs (plan.ts); this is the backstop for installs that predate it
+# and for updates — `ensure` derives the country from timezone/locale when
+# nothing is configured, re-asserts a configured one live + in iwd, and never
+# changes a choice already made. One implementation: bin/veltrix-regdomain.
+if command -v veltrix-regdomain >/dev/null 2>&1; then
+    sudo veltrix-regdomain ensure 2>/dev/null | sed 's/^veltrix-regdomain:/  Wi-Fi region:/' || true
+    # Post-install integrity assert: a configured country must be readable
+    # back from the persistent file, or the next reboot hides networks again
+    # and this run only LOOKED like it fixed Wi-Fi. (Unknown-country machines
+    # legitimately have none — ensure already printed the Settings prompt.)
+    if _cc="$(veltrix-regdomain configured 2>/dev/null)" && [ -n "$_cc" ]; then
+        if ! grep -Eq "ieee80211_regdom=$_cc" /etc/modprobe.d/veltrix-regdomain.conf /etc/modprobe.d/regdom.conf 2>/dev/null; then
+            echo "  [WARN] Wi-Fi region $_cc is not in a modprobe drop-in — it will not survive reboot."
+            echo "         Fix: sudo veltrix-regdomain set $_cc"
         fi
     fi
+else
+    echo "  [WARN] veltrix-regdomain not found — Wi-Fi region not checked (reinstall/update Veltrix)."
 fi
 # The is-active warn only where systemd is PID 1: in the installer chroot
 # `enable` writes the symlink but nothing can be active yet, and warning

@@ -68,18 +68,26 @@ window#veltrix-bar-zone {
     }
 
     /* --- Strip --- */
+    /* The menu bar's BACKGROUND: full monitor width, edge to edge, zero
+       margin on every side. Overscan insets belong to the content inside
+       it (flank pads, logo chip), never to this box — an inset here is
+       the floating bar in the Dell photo (2026-12-28). */
     .bar-strip {
         background-color: transparent;
         border: none;
+        margin: 0;
+        padding: 0;
     }
 
-    /* The strip's inner row: NO top margin — the glass starts at the screen's
-       top edge (the island's row keeps `.bar-centerbox`'s 4px, so its 32px
-       capsule sits 4 down inside the 36px strip). */
+    /* The strip's inner row: NO margin at all — the glass starts at the
+       screen's top AND side edges (the island's row keeps
+       `.bar-centerbox`'s 4px top margin, so its 32px capsule sits 4 down
+       inside the 36px strip). */
     .bar-strip-centerbox {
         background-color: transparent;
         border: none;
-        margin-top: 0;
+        margin: 0;
+        padding: 0;
     }
 
     /* --- Widget labels ---
@@ -544,5 +552,164 @@ window#veltrix-bar-zone {
     .agent-empty-text {
         font-size: $fs-small;
         color: var(--veltrix-text-dim);
+    }
+}
+
+/* ==========================================================================
+   macOS MENU BAR — design2 (2026-12-28, Adnan: "not bad but bad still")
+   What was ugly: an opaque near-black strip with grey 13px type, a bold slab
+   app name, menu rows floating in a flat charcoal slab, bright-white
+   separators, a flat saturated hover, and the V mark's navy half invisible
+   on dark. Direction: NAVY GLASS — materials tinted toward the logo navy
+   (#0A1E40), label tiers at full macOS strength, logo-blue selection, hair-
+   lines instead of rules. The strip's glass itself is Cairo-painted
+   (glass-paint.ts); CSS owns type, the logo chip and the menus here.
+   ========================================================================== */
+#veltrix-bar,
+.veltrix-bar-window {
+    /* 13px is the macOS menu-bar size; set it tight like SF, at full label
+       strength — the old grey-on-black read as disabled. */
+    .bar-left label,
+    .bar-right label {
+        font-size: 13px;
+        letter-spacing: -0.01em;
+        color: var(--veltrix-text);
+    }
+
+    /* App name: semibold, not bold — 700 at 13px is a slab next to regular
+       menu titles (macOS uses semibold). */
+    .bar-app-name { font-weight: $fw-semibold; }
+
+    .bar-menu-title {
+        margin-left: 7px;
+        margin-right: 7px;
+        font-weight: $fw-regular;
+    }
+
+    /* Clock: medium tabular — the one right-side read that must not jitter
+       or shout. */
+    .bar-time-label { font-weight: $fw-medium; }
+
+    /* The V on its light chip (Bar.tsx SystemMenuIcon): presentation fix for
+       the navy half, never a recolour. Near-white with a navy hairline so it
+       also holds on a light bar; 24px box, 7px corner (concentric-ish with
+       the menu's 12). */
+    .bar-logo-chip {
+        min-width: 24px;
+        min-height: 24px;
+        border-radius: 7px;
+        background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0.97), rgba(232, 238, 250, 0.92));
+        border: 0.5px solid rgba(10, 30, 64, 0.28);
+        box-shadow: 0 1px 3px rgba(2, 8, 24, 0.35), inset 0 0.5px 0 rgba(255, 255, 255, 0.9);
+    }
+
+    /* Right-aligned shortcut hint: secondary tier at rest, white-75 on the
+       selection fill (full white made the hint compete with the label). */
+    .bar-menu-hint {
+        font-size: 13px;
+        color: var(--veltrix-text-secondary);
+        font-variant-numeric: tabular-nums;
+    }
+
+    /* Menu rows: 24px macOS row, 7px corner inset in the menu's 12, 10px
+       label inset. Hover is the logo-blue gradient (accent token, so a user
+       accent still wins) — top-lit, not a flat poster blue. */
+    .veltrix-menu-row {
+        padding: 3px 10px;
+        border-radius: 7px;
+        min-height: 24px;
+
+        &:hover:not(:disabled),
+        &:focus-visible:not(:disabled) {
+            background-image: linear-gradient(to bottom,
+                rgba(var(--veltrix-accent-rgb), 1),
+                rgba(var(--veltrix-accent-rgb), 0.88));
+            background-color: var(--veltrix-accent);
+            color: var(--veltrix-accent-fg);
+            label, .nd-icon { color: var(--veltrix-accent-fg); }
+            .bar-menu-hint { color: rgba(255, 255, 255, 0.75); }
+        }
+        &:active:not(:disabled) {
+            background-image: none;
+            background-color: rgba(var(--veltrix-accent-rgb), 0.82);
+            color: var(--veltrix-accent-fg);
+            label, .nd-icon { color: var(--veltrix-accent-fg); }
+            .bar-menu-hint { color: rgba(255, 255, 255, 0.75); }
+        }
+        &:disabled label { color: var(--veltrix-text-disabled); }
+    }
+
+    .veltrix-menu-label {
+        font-size: 13px;
+        font-weight: $fw-regular;
+        letter-spacing: -0.01em;
+    }
+
+    /* Separator: a hairline, not a rule — the old one read bright white. */
+    .veltrix-menu-sep {
+        background: var(--mac-separator, rgba(255, 255, 255, 0.10));
+        min-height: 1px;
+        margin: 5px 10px;
+    }
+}
+
+/* ==========================================================================
+   MENU BAR — design3 (2026-12-28, vs desktop-concept.webp)
+   Gap closed: the white logo chip read as a boxed app icon (concept: bare
+   V on navy glass), menu titles were cramped, selection was flat neon.
+   Chip is now navy glass with a blue rim/glow so the mark's navy half
+   reads by its slit + rim, never recoloured. Overscan: chip keeps its
+   6px start margin (Bar.tsx), titles gain air inward only.
+   ========================================================================== */
+#veltrix-bar,
+.veltrix-bar-window {
+    .bar-left label, .bar-right label { font-size: 13.5px; }
+    .bar-app-name { font-weight: $fw-bold; letter-spacing: -0.01em; }
+    .bar-menu-title { margin-left: 9px; margin-right: 9px; }
+    .bar-time-label { font-weight: $fw-medium; letter-spacing: 0; }
+
+    .bar-logo-chip {
+        min-width: 26px;
+        min-height: 26px;
+        border-radius: 8px;
+        /* Pale top so the mark's navy half reads against it (iteration 1:
+           a mid-navy chip swallowed it, leaving a blue slash). */
+        background-image: linear-gradient(to bottom,
+            rgba(185, 215, 255, 0.46), rgba(70, 130, 215, 0.30));
+        border: 0.5px solid rgba(150, 200, 255, 0.42);
+        box-shadow: 0 0 12px rgba(2, 124, 254, 0.38),
+                    0 1px 4px rgba(2, 8, 24, 0.45),
+                    inset 0 0.5px 0 rgba(210, 232, 255, 0.55);
+    }
+
+    .veltrix-menu-row {
+        padding: 4px 11px;
+        border-radius: 8px;
+        min-height: 26px;
+        &:hover:not(:disabled),
+        &:focus-visible:not(:disabled) {
+            background-image: linear-gradient(to bottom,
+                rgba(var(--veltrix-accent-rgb), 0.96),
+                rgba(var(--veltrix-accent-rgb), 0.80));
+            box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.28);
+        }
+    }
+    .veltrix-menu-sep { margin: 6px 11px; }
+}
+
+#veltrix-bar, .veltrix-bar-window {
+    .bar-logo-chip.mono-mark {
+        background: transparent;
+        box-shadow: none;
+        border: none;
+        image { color: var(--veltrix-text-secondary); }
+    }
+    .bar-alert-count {
+        font-size: 12px;
+        font-weight: 700;
+        padding: 1px 5px;
+        border-radius: 10px;
+        background: var(--veltrix-accent);
+        color: var(--veltrix-accent-fg);
     }
 }

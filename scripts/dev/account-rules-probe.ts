@@ -367,11 +367,12 @@ for (const c of SUDO_USER_CASES) {
 // A valid two-letter code appends the modprobe drop-in command; anything
 // else — no country, a malformed code — appends nothing, so no unvalidated
 // string ever reaches a shell command in the chroot.
-function testPlanRegdomain(code: string | null): string[] {
+function testPlanRegdomain(code: string | null, timezone: string | null = null, locale: string | null = null): string[] {
   const fakeBase: BaseConfigResult = { path: "/dev/null", config: { custom_commands: [] } }
   const fakeAnswers: Answers = {
     country: code === null ? null : { code, name: "Testland" },
-    language: null, keyboard: null, timezone: null, disk: null,
+    language: locale === null ? null : { locale, sysLang: locale, sysEnc: "UTF-8", label: locale },
+    keyboard: null, timezone: timezone === null ? null : { timezone }, disk: null,
     account: { fullName: "Test User", username: "jane", hostname: "test-host", password: "x" },
   } as Answers
   return assemblePlan(fakeAnswers, fakeBase).config.custom_commands as string[]
@@ -382,6 +383,23 @@ print("")
   print(`   CA → ${ca.length} command(s)`)
   if (!ca.some(c => c.includes("ieee80211_regdom=CA") && c.includes("veltrix-regdomain.conf")))
     fail("regdomain CA", `expected a regdom=CA command, got ${JSON.stringify(ca)}`)
+  // Fallbacks when no country was answered: timezone, then locale territory.
+  // (Reads the host's zone1970.tab — the same table the installer ships with.)
+  for (const [label, cmds, want] of [
+    ["Toronto tz → CA", testPlanRegdomain(null, "America/Toronto"), "ieee80211_regdom=CA"],
+    ["Berlin tz → DE", testPlanRegdomain(null, "Europe/Berlin"), "ieee80211_regdom=DE"],
+    ["en_CA locale → CA", testPlanRegdomain(null, null, "en_CA.UTF-8"), "ieee80211_regdom=CA"],
+    ["chosen country beats tz", testPlanRegdomain("DE", "America/Toronto"), "ieee80211_regdom=DE"],
+  ] as const) {
+    print(`   ${label} → ${cmds.length} command(s)`)
+    if (!cmds.some(c => c.includes(want) && c.includes("veltrix-regdomain.conf")))
+      fail(`regdomain ${label}`, `expected ${want}, got ${JSON.stringify(cmds)}`)
+  }
+  // Unknown everything → no command: world domain + setup prompt, no guess.
+  const unknown = testPlanRegdomain(null, "Nowhere/Special", "C.UTF-8")
+  if (unknown.some(c => c.includes("ieee80211_regdom")))
+    fail("regdomain unknown guesses nothing", `command leaked: ${JSON.stringify(unknown)}`)
+  else print("   unknown tz+locale → no country guessed")
   for (const bad of [null, "ca", "CAN", "C1", "CA; rm -rf /"]) {
     const cmds = testPlanRegdomain(bad)
     print(`   ${String(bad)} → ${cmds.length} command(s)`)

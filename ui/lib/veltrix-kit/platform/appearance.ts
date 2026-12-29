@@ -6,6 +6,8 @@ import {
   ACCENT_PALETTE,
   DEFAULT_CONFIG,
   withGlass,
+  asMaterial,
+  asEffectiveMaterial,
   asWindowBackground,
   type VeltrixThemeConfig,
 } from "./theme-tokens"
@@ -126,6 +128,13 @@ function applyPortalKey(state: AppearanceState, ns: string, key: string, raw: un
     // HERE, with the table in theme-tokens.ts, so an app and the shell cannot disagree.
     if (key === "reduce-transparency" && typeof v === "boolean") withGlass(Object.assign(state, { reduceTransparency: v }))
     else if (key === "window-background") withGlass(Object.assign(state, { windowBackground: asWindowBackground(v) }))
+    // The material choice and what it resolves to. `material-effective` is the
+    // shell's resolution of `auto` (it samples the wallpaper; an app cannot) —
+    // served beside the choice so every process paints the same material.
+    // Order does not matter: withGlass keeps a served effective under `auto`
+    // and overrides it under any explicit choice.
+    else if (key === "material") withGlass(Object.assign(state, { material: asMaterial(v) }))
+    else if (key === "material-effective") withGlass(Object.assign(state, { materialEffective: asEffectiveMaterial(v) }))
     // The exact accent hex, served beside the triple above (ReadAll reads
     // both namespaces; the triple and this key always agree — both come
     // from the same accentHex).
@@ -197,6 +206,8 @@ function readMirrorState(): AppearanceState | null {
       // look like a deliberate dark session.
       isDark: raw.isDark === true,
       reduceTransparency: raw.reduceTransparency === true,
+      material: asMaterial(raw.material),
+      materialEffective: asEffectiveMaterial(raw.materialEffective),
       // Opaque unless the mirror says otherwise (an older mirror has no such key).
       windowBackground: asWindowBackground(raw.windowBackground),
     })

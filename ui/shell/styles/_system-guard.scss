@@ -1,0 +1,218 @@
+@use 'base' as *;
+
+/* System guard modal (surfaces/system-guard/SystemGuardModal.ts) — a
+   macOS-style alert: centred caution icon, semibold heading, secondary
+   body, stacked full-width buttons split by hairlines, Cancel bold and
+   default, destructive red and disabled until the name is typed.
+   Coordinator: add `@use 'styles/system-guard';` to ui/shell/style.scss. */
+window.veltrix-system-guard {
+    background: transparent;
+    color: var(--veltrix-text);
+
+    label { color: inherit; }
+
+    .system-guard-root {
+        /* Alert material: the glass bg token lifted by a surface wash so the
+           card reads as a solid sheet over any desktop (the compositor
+           blurs behind it; commandment 12). */
+        // Darker, richer sheet than the old raised wash (which read as flat
+        // mid-grey): bg token + one surface step + a top highlight edge.
+        background-color: var(--veltrix-bg);
+        background-image: linear-gradient(var(--veltrix-surface), var(--veltrix-surface));
+        border: 1px solid var(--veltrix-border);
+        border-radius: 16px;
+        box-shadow: 0 32px 80px rgba(0, 0, 0, 0.55), 0 4px 16px rgba(0, 0, 0, 0.35),
+                    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    }
+
+    .system-guard-plate {
+        background: rgba(248, 249, 252, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.55);
+        border-radius: 16px;
+        padding: 11px;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.40), 0 2px 8px rgba(0, 0, 0, 0.28);
+    }
+
+    .system-guard-badge {
+        min-width: 22px;
+        min-height: 22px;
+        margin-right: -7px;
+        margin-bottom: -7px;
+        border-radius: var(--veltrix-radius-pill);
+        background-image: linear-gradient(to bottom, #ffb340, #f59e0b);
+        border: 2px solid rgba(0, 0, 0, 0.25);
+        color: #2a1a02;
+        font-size: 13px;
+        font-weight: $fw-bold;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    }
+
+    .system-guard-heading {
+        font-size: $fs-title-3;
+        font-weight: $fw-semibold;
+        letter-spacing: -0.01em;
+        color: var(--veltrix-text);
+    }
+
+    .system-guard-body {
+        font-size: $fs-small;
+        line-height: 1.55;
+        color: var(--veltrix-text-secondary);
+    }
+
+    .system-guard-hint {
+        font-size: $fs-caption;
+        font-weight: $fw-medium;
+        color: var(--veltrix-text-dim);
+    }
+
+    entry.system-guard-entry {
+        @include veltrix-reset;
+        font-size: $fs-small;
+        padding: 9px 12px;
+        border-radius: 9px;
+        color: var(--veltrix-text);
+        background: var(--veltrix-surface-back);
+        box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.25);
+        border: 1px solid var(--veltrix-border);
+        caret-color: var(--veltrix-accent);
+
+        text {
+            color: var(--veltrix-text);
+            selection { background: var(--veltrix-accent); color: var(--veltrix-accent-fg); }
+        }
+
+        placeholder { color: var(--veltrix-text-dim); }
+
+        &:focus-within {
+            border-color: var(--veltrix-accent);
+            box-shadow: 0 0 0 3px var(--veltrix-accent-30);
+        }
+    }
+
+    checkbutton.system-guard-backup {
+        @include veltrix-reset;
+        font-size: $fs-small;
+        color: var(--veltrix-text-secondary);
+
+        check {
+            min-width: 18px;
+            min-height: 18px;
+            margin-right: 7px;
+            border-radius: 5px;
+            background: var(--veltrix-surface);
+            border: 1px solid var(--veltrix-border);
+            color: transparent;
+            -gtk-icon-source: -gtk-icontheme("object-select-symbolic");
+        }
+
+        &:checked check {
+            background: var(--veltrix-accent);
+            border-color: var(--veltrix-accent);
+            color: var(--veltrix-accent-fg);
+        }
+    }
+
+    .system-guard-buttons {
+        border-top: 1px solid var(--veltrix-border);
+    }
+
+    button.system-guard-btn {
+        @include veltrix-reset;
+        font-size: $fs-body;
+        font-weight: $fw-medium;
+        padding: 13px 16px;
+        border-radius: 0;
+        color: var(--veltrix-text);
+        background: transparent;
+        border-top: 1px solid var(--veltrix-border);
+
+        label { color: inherit; }
+        &:first-child { border-top: none; }
+        &:last-child { border-radius: 0 0 16px 16px; }
+        &:hover { background: var(--veltrix-surface-hover); }
+        &:active { background: var(--veltrix-surface-active); }
+
+        &.default {
+            font-weight: $fw-semibold;
+            color: var(--veltrix-accent);
+        }
+
+        &.destructive {
+            color: var(--veltrix-danger);
+            font-weight: $fw-semibold;
+
+            &:hover { background: rgba(255, 59, 48, 0.12); }
+            &:active { background: rgba(255, 59, 48, 0.20); }
+
+            // Disabled must still READ as the destructive choice — the old
+            // text-disabled grey made it invisible, inverting the hierarchy.
+            &:disabled {
+                color: rgba(255, 59, 48, 0.42);
+                background: transparent;
+            }
+        }
+    }
+}
+
+/* ── design3: modal hero ─────────────────────────────────────────────────
+   Navy-glass sheet (diagonal sheen over the window material), 22px
+   squircle, blue glow under the sheet, halo behind the icon plate.
+   Hierarchy untouched: Cancel stays the bold accent default, destructive
+   stays red + disabled-until-typed (now legible at 0.55, not invisible). */
+window.veltrix-system-guard {
+    .system-guard-root {
+        background-color: var(--mac-material-window, var(--veltrix-bg));
+        background-image: linear-gradient(155deg, rgba(120, 175, 255, 0.14), rgba(120, 175, 255, 0.02) 42%, rgba(2, 10, 32, 0.18));
+        border: 0.5px solid var(--mac-separator, var(--veltrix-border));
+        border-radius: 22px;
+        box-shadow: 0 36px 90px rgba(2, 10, 32, 0.62), 0 6px 22px rgba(2, 10, 32, 0.40),
+                    0 0 64px rgba(var(--veltrix-accent-rgb), 0.16),
+                    inset 0 1px 0 var(--mac-edge-highlight, rgba(190, 220, 255, 0.22));
+    }
+    .system-guard-icon {
+        border-radius: 20px;
+        box-shadow: 0 0 44px rgba(var(--veltrix-accent-rgb), 0.45);
+    }
+    .system-guard-plate {
+        border-radius: 18px; padding: 12px;
+        background-image: linear-gradient(to bottom, #ffffff, #dce7fa);
+        box-shadow: 0 14px 34px rgba(2, 10, 32, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    }
+    .system-guard-badge {
+        background-image: linear-gradient(to bottom, #ffc65c, #f59e0b);
+        box-shadow: 0 5px 14px rgba(245, 158, 11, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    }
+    .system-guard-heading { font-size: 17px; letter-spacing: -0.3px; }
+    .system-guard-body { font-size: 13px; }
+    entry.system-guard-entry {
+        border-radius: 11px; padding: 10px 13px;
+        background: var(--mac-control-field, var(--veltrix-surface-back));
+        border: 0.5px solid var(--mac-separator, var(--veltrix-border));
+        &:focus-within { box-shadow: 0 0 0 3px rgba(var(--veltrix-accent-rgb), 0.30); }
+    }
+    button.system-guard-btn {
+        padding: 14px 16px;
+        border-top: 0.5px solid var(--mac-separator, var(--veltrix-border));
+        &:last-child { border-radius: 0 0 22px 22px; }
+        &:hover { background: var(--mac-fill-secondary, var(--veltrix-surface-hover)); }
+        &.default {
+            background: rgba(var(--veltrix-accent-rgb), 0.10);
+            &:hover { background: rgba(var(--veltrix-accent-rgb), 0.18); }
+        }
+        &.destructive:disabled { color: rgba(255, 69, 58, 0.55); }
+    }
+}
+
+/* ── Cloud variant: same alert, cooler tint so "this deletes from your
+   cloud account too" reads as a different danger from a system file.
+   Hierarchy unchanged: Cancel bold/default, destructive red, typed name. */
+window.veltrix-system-guard.cloud {
+    .system-guard-root {
+        background-image: linear-gradient(155deg, rgba(2, 124, 254, 0.16), rgba(2, 124, 254, 0.03) 42%, rgba(2, 10, 32, 0.18));
+    }
+    .system-guard-badge {
+        background-image: linear-gradient(to bottom, #4db2ff, #027cfe);
+        color: #ffffff;
+    }
+}

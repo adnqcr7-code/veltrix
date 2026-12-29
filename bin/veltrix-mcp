@@ -93,6 +93,7 @@ const PASSTHROUGH_ALLOWLIST = {
     setConfig: "config-write", setWallpaper: "config-write",
     setWorkspaceMode: "config-write", toggleWorkspaceMode: "config-write",
     settingsMonitor: "config-write", settingsWallpaper: "config-write",
+    addDesktopWidget: "config-write",
     widgetCatalog: "config-write",   // `list` form downgraded to read below
     reloadCompositor: "reload",
     screenshot: "screenshot",

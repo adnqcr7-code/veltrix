@@ -22,52 +22,85 @@ window#veltrix-about,
     background-color: transparent;
     border: none;
     box-shadow: none;
-
-    // ⚠️ EVERY label here needs the token EXPLICITLY. This window was the one
-    // surface of the shell whose text was left to GTK's default colour, and in
-    // LIGHT mode that default is white — so the card went white-on-near-white and
-    // could not be read at all. It survived because the failure is invisible in
-    // dark mode (white is what you wanted anyway) and because the neighbouring
-    // window hides it: Settings colours every string it draws, so nobody looking
-    // at the two side by side would guess the difference is in the sheet.
-    //
-    // 🔑 The tell, if it happens again on another surface: the LOGO flipped
-    // correctly to black while the text stayed white. `.about-logo` is the only
-    // node here that named `var(--veltrix-text)`, which is the proof the token was
-    // right and the labels simply were not asking for it.
     color: var(--veltrix-text);
     label { color: inherit; }
 
-    .about-logo {
-        margin-bottom: 8px;
-        color: var(--veltrix-text);   /* no longer recolours the mark: the two-tone V (2026-11-14) carries fixed navy/blue */
-        -gtk-icon-filter: drop-shadow(0 2px 8px rgba(0,0,0,0.4));
+    /* Hero logo plate: light presentation surface so the navy wordmark
+       reads on the dark window; hairline + shadow keep it a plate (not a
+       hole) in light mode. The mark itself is never recoloured. */
+    .about-logo-plate {
+        background: linear-gradient(to bottom, #ffffff, #eef3fb);
+        border: 1px solid var(--veltrix-border);
+        border-radius: 18px;
+        padding: 22px 30px;
+        margin-bottom: 20px;
+        box-shadow: 0 10px 30px rgba(3, 51, 187, 0.22), 0 2px 8px rgba(0, 0, 0, 0.22),
+            inset 0 1px 0 rgba(255, 255, 255, 0.9);
     }
+    .about-logo { background: transparent; }
 
-    .about-shell-name {
-        font-size: $fs-title-3;
-        font-weight: $fw-bold;
-        letter-spacing: 0.02em;
+    .about-device-name {
+        font-size: 22px;
+        font-weight: $fw-semibold;
+        letter-spacing: -0.01em;
     }
-
-    .about-spec-key {
-        font-size: $fs-caption;
+    .about-os-version {
+        font-size: 13px;
         font-weight: $fw-medium;
-        opacity: 0.55;
-        // FLOOR only. The real width comes from a Gtk.SizeGroup in
-        // AboutWindow.tsx (the widest key in the running locale — 53px in
-        // Chinese, 150px in French); this keeps the shortest columns from
-        // crowding their values.
+        color: var(--veltrix-text);
+        margin-top: 3px;
+    }
+    .about-os-name {
+        font-size: 12px;
+        color: var(--veltrix-text-dim);
+    }
+
+    /* Specs as an inset-grouped card with hairline row separators */
+    .about-specs-card {
+        background: var(--veltrix-surface-back);
+        border: 1px solid var(--veltrix-border);
+        border-radius: 12px;
+        padding: 6px 18px;
+    }
+    .about-spec-row {
+        padding: 7px 0;
+        &:not(:last-child) { box-shadow: inset 0 -1px 0 var(--veltrix-border); }
+    }
+    .about-spec-key {
+        font-size: 13px;
+        font-weight: $fw-medium;
+        color: var(--veltrix-text-dim);
+        // FLOOR only; the real width is the Gtk.SizeGroup in AboutWindow.tsx.
         min-width: 80px;
     }
-
     .about-spec-val {
-        font-size: $fs-caption;
-        font-weight: $fw-regular;
+        font-size: 13px;
+        font-weight: $fw-medium;
+        color: var(--veltrix-text);
     }
-
     .about-sep {
         background: var(--veltrix-surface);
         min-height: 1px;
     }
+}
+
+/* ── design3 (2026-12-28): depth pass — plate and specs card match the
+   Finder/Settings card material (gradient face, layered navy shadow). ── */
+window#veltrix-about,
+.about-floating-window {
+    .about-logo-plate {
+        border-radius: 20px;
+        padding: 24px 34px;
+        box-shadow: 0 16px 38px rgba(3, 51, 187, 0.28), 0 3px 10px rgba(0, 0, 0, 0.22),
+            inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    }
+    .about-device-name { font-size: 24px; letter-spacing: -0.015em; }
+    .about-specs-card {
+        background: linear-gradient(to bottom, var(--veltrix-surface-hover), var(--veltrix-surface-back));
+        border-radius: 14px;
+        padding: 8px 20px;
+        box-shadow: 0 10px 26px rgba(3, 20, 50, 0.22), 0 2px 6px rgba(3, 20, 50, 0.14),
+            inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    }
+    .about-spec-row { padding: 8px 0; }
 }

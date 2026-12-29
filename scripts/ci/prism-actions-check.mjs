@@ -64,7 +64,8 @@ c.check(prismActions("lock").some(a => a.systemId === "lock"), "'lock' offers th
 c.check(prismActions("dnd").some(a => a.systemId === "dnd"), "'dnd' offers do-not-disturb")
 c.check(prismActions("night").some(a => a.systemId === "night-light"), "'night' offers night light")
 c.eq(prismActions("l"), [], "one letter offers nothing")
-c.eq(webSearchAction("a b&c")?.url, "https://duckduckgo.com/?q=a%20b%26c", "web query is encoded")
+const resolved = { url: "https://example.org/?q=a%20b%26c", label: "Search" }
+c.eq(webSearchAction("a b&c", resolved)?.url, resolved.url, "keeps the browser's resolved URL")
 c.eq(webSearchAction("  "), null, "blank web query")
 
 // ── The composed entry point ─────────────────────────────────────────────────
@@ -75,5 +76,14 @@ const conv = prismActions("5 km to mi")
 c.check(conv[0].title.endsWith(" mi"), "conversion row titles the target unit")
 c.eq(prismActions("firefox"), [], "an app name yields no action rows (web is Prism's to append)")
 c.eq(formatNumber(0.1 + 0.2), "0.3", "float noise is trimmed")
+
+
+c.eq(prismActions("focus 1h 15m")[0]?.focusMinutes, 75, "combined duration")
+c.eq(prismActions("Focus 35")[0]?.focusMinutes, 35, "minutes")
+for (const q of ["focus 0", "focus 181", "focus 1h 60m", "focus 1x"])
+    c.eq(prismActions(q), [], "invalid duration " + q)
+c.eq(convertUnits("36 km/h to m/s")?.value, 10, "speed")
+c.eq(convertUnits("1 kwh to kj")?.value, 3600, "energy")
+c.eq(convertUnits("1 l to ml")?.value, 1000, "volume")
 
 c.done()

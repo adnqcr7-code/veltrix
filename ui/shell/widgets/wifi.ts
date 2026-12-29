@@ -15,7 +15,7 @@ import { uiIcon } from "../core/Icons"
 const closeOverlays = () => status.closeOverlays()
 import * as Net from "../core/NetworkService"
 import { clearChildren } from "../common/dispose"
-import { spawn } from "../../lib/process"
+import { openUrl } from "../core/WebSearch"
 
 // The adapter is read through Net.wifi() on every call rather than captured, so a
 // dongle plugged in mid-session reaches these; the watchers re-arm themselves on
@@ -283,9 +283,9 @@ function buildWifiPanel(opts: { withSwitch: boolean }): Gtk.Widget {
                 const open = VeltrixButton({ label: t("widget.wifi.portal.open"), variant: "secondary", pill: true, valign: Gtk.Align.CENTER })
                 open.connect("clicked", () => {
                     closeOverlays()
-                    // spawn(), not Gio.AppInfo: a child started any other way inherits
-                    // GTK_THEME=Empty and draws with no theme (ui/lib/process.ts).
-                    try { spawn(["xdg-open", "http://ping.archlinux.org"]) } catch {}
+                    // Through core/WebSearch: the captive-portal page opens
+                    // in the effective browser, like every other web link.
+                    openUrl("http://ping.archlinux.org")
                 })
                 banner.append(keep("portal-open", open))
             }
@@ -358,12 +358,12 @@ function buildWifiPanel(opts: { withSwitch: boolean }): Gtk.Widget {
     const disposeConn = Net.watchConnectivity(apply)
     outer.connect("unrealize", () => { disposeAps(); disposeIp(); disposeConn() })
     apply()
-    Net.rescan()
+    Net.rescan().catch(() => { /* panel just shows the last known list */ })
     return outer
 }
 
 /** The radio switch: the bar panel's title row, the CC detail's title line. */
-const buildRadioSwitch = (): Gtk.Widget => panelSwitch(() => Net.wifiEnabled(), (on) => { Net.setWifiEnabled(on) }, Net.watchWifiEnabled)
+const buildRadioSwitch = (): Gtk.Widget => panelSwitch(() => Net.wifiEnabled(), (on) => { Net.setWifiEnabled(on).catch(() => { /* switch re-syncs from the radio flag */ }) }, Net.watchWifiEnabled)
 
 function buildDetailPanel(_onClose: () => void): Gtk.Widget {
     return buildWifiPanel({ withSwitch: false })

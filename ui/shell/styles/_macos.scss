@@ -1,0 +1,351 @@
+// =============================================================================
+// VELTRIX macOS VISUAL SYSTEM — design tokens (theme/assets lane, 2026-12-28)
+// =============================================================================
+// COORDINATOR WIRING (style.scss is not this lane's file): add exactly
+//     @use 'styles/macos';
+// IMMEDIATELY AFTER `@use 'styles/base';` and BEFORE `@use 'styles/reset';`.
+// Why there: _base.scss declares the startup fallback --veltrix-* values;
+// this file's --mac-* tokens must exist before _reset/_components and every
+// surface sheet spend them, and surface sheets (later in the cascade) must
+// stay able to out-order these defaults at equal specificity. Nothing here
+// redeclares a --veltrix-* token, so the runtime token engine
+// (generateTokensCss: user accent, mode, celebration override) always wins
+// over this sheet — a user-picked accent/wallpaper is never repainted here.
+//
+// What this is: the macOS design LANGUAGE re-derived as our own numbers —
+// vibrancy materials, label tiers, radii, shadows, type ramp, accent
+// palette. No Apple asset, font, icon or wallpaper is used anywhere in this
+// lane; the type stack is Inter/system (SF equivalent), icons in
+// assets/apps/macos/ are own drawings, wallpapers in defaults/wallpaper/
+// are generated in code.
+//
+// ⚠️ GTK CSS has NO backdrop-filter. The --mac-blur-* tokens are TARGETS for
+// the compositor (Hyalo material protocol / Hyprland blur), not something a
+// surface can apply itself; a surface paints the --mac-material-* tint and
+// the compositor blurs behind it. Commandment 12: glass is the compositor's.
+//
+// ⚠️ LIGHT MODE: the dark set is the default (dark is the shipped default).
+// The light set hangs off `.veltrix-skin-light`, which today only exists
+// when a surface's skin FLIPS against the shell mode (common/ShellGlass.ts).
+// For a fully light shell the runtime token engine must also emit the light
+// --mac-* set per isDark (ui/lib/veltrix-kit/platform/theme-tokens.ts,
+// veltrixVars) — until then a light shell gets light --veltrix-* ink over
+// these dark materials. Values to emit are the light block below, verbatim.
+
+// ── SCSS mirrors (compile-time; for sheets that @use this file) ─────────────
+// Type: macOS UI is 13px body, 11px secondary, semibold titles, tight
+// tracking. $fs-* in the kit tokens stays the shell ramp; these are the
+// macOS register surface sheets should migrate to.
+$mac-fs-mini: 11px;      // menu-bar extras, captions
+$mac-fs-small: 12px;     // secondary / sidebar rows
+$mac-fs-body: 13px;      // THE macOS UI size: menus, controls, rows
+$mac-fs-title: 13px;     // window titles are body size, semibold
+$mac-fs-headline: 15px;  // sheet / dialog headline
+$mac-fs-large: 22px;     // large title (Settings panes)
+$mac-fw-regular: 400;
+$mac-fw-medium: 500;
+$mac-fw-semibold: 600;
+$mac-fw-bold: 700;
+$mac-tracking-body: -0.01em;   // SF is set tight; Inter wants the same nudge
+$mac-tracking-title: -0.02em;
+$mac-font-stack: "Inter", "SF Pro Text", -apple-system, "Helvetica Neue",
+    "Noto Sans", sans-serif;
+
+// Radii: menu 10, window 12, card 12, pill — the macOS ladder. Menu ITEMS
+// inset inside the menu's 10 at 6 (concentric: 10 - 4px menu padding).
+$mac-radius-menu: 10px;
+$mac-radius-menu-item: 6px;
+$mac-radius-window: 16px;
+$mac-radius-card: 12px;
+$mac-radius-control: 6px;   // push buttons, fields, checkboxes (4)
+$mac-radius-checkbox: 4px;
+$mac-radius-pill: 9999px;
+$mac-radius-dock: 24px;     // floating dock slab
+$mac-radius-popover: 12px;
+$mac-radius-sheet: 12px;
+
+// Accent palette (macOS system colours, re-derived; dark-mode variants).
+// The DEFAULT accent is blue. The live accent is --veltrix-accent (runtime,
+// user/celebration owned) — these swatches exist for pickers and for the
+// few places macOS pins a colour regardless of accent (switch green,
+// traffic lights, destructive red).
+$mac-accent-blue: #027cfe;   // Veltrix brand blue (logo gradient top), not macOS #0a84ff
+$mac-accent-purple: #bf5af2;
+$mac-accent-pink: #ff375f;
+$mac-accent-red: #ff453a;
+$mac-accent-orange: #ff9f0a;
+$mac-accent-yellow: #ffd60a;
+$mac-accent-green: #30d158;
+$mac-accent-graphite: #98989d;
+$mac-switch-green: #34c759;  // macOS switches are green, never the accent
+$mac-traffic-close: #ff5f57;
+$mac-traffic-minimize: #febc2e;
+$mac-traffic-zoom: #28c840;
+
+// Brand (design2, logo-derived) + type tokens (typography lane)
+$brand-navy: #0a1e40; $brand-navy-800: #12294f; $brand-navy-700: #1b2f57;
+$brand-blue: #027cfe; $brand-blue-600: #0355f9; $brand-blue-deep: #0333bb;
+$brand-plate: #f4f7ff; $brand-plate-100: #dce7fa;
+$mac-fs-callout: 12px; $mac-fs-headline-13: 13px; $mac-fs-title-2: 17px;
+$mac-lh-row: 16px; $mac-lh-body: 18px; $mac-lh-caption: 14px;
+$mac-tracking-caption: 0; $mac-tracking-callout: -0.005em;
+$mac-tracking-headline: -0.01em; $mac-tracking-title-3: -0.014em;
+$mac-tracking-title-2: -0.017em; $mac-tracking-large: -0.021em;
+$mac-tracking-section: 0.01em;   // 11/600 section headers only, sentence case
+$mac-icon-stroke: 1.5px;
+// Line heights paired with the ramp above (design3: one place, so a surface
+// never invents its own leading). $mac-fs-headline (15) is Title 3;
+// $mac-fs-headline-13 is the 13/600 row headline — same word, two rungs,
+// kept for compatibility, do not add a third.
+$mac-lh-large: 26px; $mac-lh-title-2: 22px; $mac-lh-title-3: 20px;
+$mac-lh-headline: 16px; $mac-lh-subhead: 14px;
+// Unified titlebar/toolbar: same material as sidebar/content, hairline at
+// most half separator strength — no visible split under the toolbar.
+@mixin mac-titlebar {
+    min-height: var(--veltrix-window-toolbar-height);
+    background-color: var(--mac-material-window);
+    box-shadow: inset 0 -0.5px 0 var(--mac-separator);
+}
+
+// Tabular numerals wherever digits align or tick (clocks, sizes, counts,
+// percentages): font-feature-settings: $mac-font-numeric. Proportional
+// digits stay for prose. GTK honours tnum in Inter; verified in base layer.
+$mac-font-numeric: "tnum" 1;
+// Window chrome geometry (design3, concept-matched). Mirrored by hand in
+// defaults/gtk-{3,4}.0/gtk.css (seeded CSS cannot read shell tokens),
+// config/hypr/hyprland.lua (ROUNDING/shadow) and config/hyalo/hyalo.toml
+// (rounding 11 there reaches ~1.5 radii, so 11 ≈ this 16 on screen —
+// do not "fix" it to 16). Change here first, then mirror.
+$mac-titlebar-height: 44px;
+$mac-traffic-size: 14px; $mac-traffic-pitch: 22px; $mac-traffic-glyph: 7px;
+
+* {
+    // ── Materials (vibrancy tints; compositor supplies the blur) ──────────
+    // Dark: navy-tinted vibrancy (logo #0A1E40 family) — never neutral grey. Menu bar is the thinnest
+    // (wallpaper tints it), menus/panels thicker so text holds over anything.
+    --mac-material-menubar: rgba(13, 26, 48, 0.58);
+    --mac-material-dock: rgba(16, 32, 58, 0.50);
+    --mac-material-menu: rgba(18, 34, 60, 0.78);
+    --mac-material-panel: rgba(15, 29, 52, 0.72);      // CC / NC / widgets
+    --mac-material-popover: rgba(20, 38, 66, 0.84);
+    --mac-material-sidebar: rgba(12, 24, 44, 0.60);
+    --mac-material-window: rgba(14, 27, 50, 0.86);     // translucent window bg
+    --mac-material-window-solid: #0e1b33;               // reduce-transparency
+    --mac-material-hud: rgba(8, 18, 36, 0.66);         // volume/brightness HUD
+    --mac-material-tooltip: rgba(24, 44, 76, 0.90);
+    // Material (2026-12-28): the alphas above are the GLASS row. The runtime
+    // token engine re-emits every --mac-material-* (and this sheen) per
+    // Settings → Appearance → Material — liquid thinner + sheen, frosted
+    // thicker, solid opaque — so this sheet is only the startup fallback.
+    --mac-liquid-sheen: linear-gradient(to bottom, rgba(210, 232, 255, 0) 0, rgba(210, 232, 255, 0) 100%);
+    // Control fills (segmented track, fields, wells) — white ink alphas.
+    --mac-fill-primary: rgba(160, 195, 255, 0.12);
+    --mac-fill-secondary: rgba(160, 195, 255, 0.09);
+    --mac-fill-tertiary: rgba(160, 195, 255, 0.06);
+    --mac-fill-quaternary: rgba(160, 195, 255, 0.04);
+    --mac-control-raised: rgba(170, 205, 255, 0.20);   // selected segment
+    --mac-control-field: rgba(160, 195, 255, 0.09);
+
+    // ── Label tiers (macOS alpha ladder) ───────────────────────────────────
+    --mac-label: rgba(240, 246, 255, 0.92);
+    --mac-label-secondary: rgba(215, 230, 255, 0.62);
+    --mac-label-tertiary: rgba(200, 220, 255, 0.38);
+    --mac-label-quaternary: rgba(200, 220, 255, 0.18);
+    --mac-placeholder: rgba(200, 220, 255, 0.35);
+
+    // ── Separators / hairlines ─────────────────────────────────────────────
+    --mac-separator: rgba(150, 185, 255, 0.14);
+    --mac-separator-opaque: #24365a;
+    --mac-edge-highlight: rgba(190, 220, 255, 0.22);   // top inner rim on glass
+    --mac-edge-border: rgba(2, 8, 20, 0.55);           // outer hairline on glass
+
+    // ── Selection / highlight ──────────────────────────────────────────────
+    // Follows the USER accent (--veltrix-accent-rgb is runtime-owned), so a
+    // celebration or user accent recolours selection with everything else.
+    --mac-selection: rgba(var(--veltrix-accent-rgb), 0.28);
+    --mac-selection-inactive: rgba(160, 195, 255, 0.14);
+    --mac-focus-halo: rgba(var(--veltrix-accent-rgb), 0.35);
+    --mac-find-highlight: rgba(255, 214, 10, 0.45);
+
+    // ── Shadows: deep soft window, subtle menu ─────────────────────────────
+    // design3: concept shadow falls deeper/further than design2's — the
+    // focused window floats, the unfocused one stays visibly shallower
+    // (that depth gap IS the focus cue, with the traffic lights).
+    --mac-shadow-window: 0 28px 72px rgba(2, 8, 24, 0.55), 0 6px 20px rgba(2, 8, 24, 0.34);
+    --mac-shadow-window-inactive: 0 14px 44px rgba(2, 8, 24, 0.38), 0 3px 10px rgba(2, 8, 24, 0.24);
+    --mac-shadow-menu: 0 10px 34px rgba(2, 8, 24, 0.42), 0 2px 8px rgba(2, 8, 24, 0.28);
+    --mac-shadow-panel: 0 16px 48px rgba(2, 8, 24, 0.45), 0 3px 12px rgba(2, 8, 24, 0.30);
+    --mac-shadow-dock: 0 12px 36px rgba(2, 8, 24, 0.45), 0 2px 10px rgba(2, 8, 24, 0.30);
+    --mac-shadow-control: 0 1px 3px rgba(2, 8, 24, 0.35), 0 0 0 0.5px rgba(2, 8, 24, 0.20);
+    --mac-shadow-thumb: 0 2px 6px rgba(2, 8, 24, 0.35), 0 0 0 0.5px rgba(2, 8, 24, 0.12);
+
+    // ── Geometry (CSS mirrors of the $mac-radius-* ladder) ─────────────────
+    --mac-radius-menu: 10px;
+    --mac-radius-menu-item: 6px;
+    --mac-radius-window: 16px;
+    --mac-radius-card: 12px;
+    --mac-radius-control: 6px;
+    --mac-radius-checkbox: 4px;
+    --mac-radius-pill: 9999px;
+    --mac-radius-dock: 24px;
+    --mac-radius-popover: 12px;
+
+    // ── Blur targets for the compositor (not GTK-applicable; see header) ──
+    --mac-blur-menubar: 28px;
+    --mac-blur-dock: 34px;
+    --mac-blur-menu: 34px;
+    --mac-blur-panel: 40px;
+    --mac-blur-window: 32px;
+    --mac-saturate: 160%;   // vibrancy saturation boost behind glass
+
+    // ── Accent swatches + pinned colours ───────────────────────────────────
+    --mac-accent-blue: #027cfe;
+    --mac-accent-purple: #bf5af2;
+    --mac-accent-pink: #ff375f;
+    --mac-accent-red: #ff453a;
+    --mac-accent-orange: #ff9f0a;
+    --mac-accent-yellow: #ffd60a;
+    --mac-accent-green: #30d158;
+    --mac-accent-graphite: #98989d;
+    --mac-switch-green: #34c759;
+    --mac-traffic-close: #ff5f57;
+    --mac-traffic-minimize: #febc2e;
+    --mac-traffic-zoom: #28c840;
+    --mac-traffic-inactive: rgba(255, 255, 255, 0.13);
+    // Chrome geometry mirrors of the $mac-* vars above (design3).
+    --mac-titlebar-height: 44px;
+    --mac-traffic-size: 14px; --mac-traffic-pitch: 22px;
+    --veltrix-brand-navy: #0a1e40; --veltrix-brand-blue: #027cfe;
+    --veltrix-brand-blue-deep: #0333bb; --veltrix-brand-plate: #f4f7ff;
+    --veltrix-brand-gradient: linear-gradient(180deg, #027cfe, #0333bb);
+    // design3 token integration: brand values are read through these
+    // --mac-* aliases (single source above; surfaces spend the alias).
+    --mac-brand-navy: var(--veltrix-brand-navy);
+    --mac-brand-blue: var(--veltrix-brand-blue);
+    --mac-brand-blue-deep: var(--veltrix-brand-blue-deep);
+    --mac-brand-plate: var(--veltrix-brand-plate);
+    --mac-brand-gradient: var(--veltrix-brand-gradient);
+    --mac-link: #4da3ff; --mac-scrim: rgba(10, 30, 64, 0.44);
+
+    // ── Scrollbar (overlay, macOS: thin thumb, no trough, no arrows) ───────
+    --mac-scrollbar-thumb: rgba(190, 215, 255, 0.34);
+    --mac-scrollbar-thumb-hover: rgba(190, 215, 255, 0.48);
+}
+
+// ── Light set ────────────────────────────────────────────────────────────────
+// Same names, light values: white-blue materials, navy ink (design2:
+// washed #f6f6f6 grey killed). Hangs off the skin-flip class today; the token
+// engine should emit this set for a light shell (see header). Light accent
+// blue is #007aff; materials go white-translucent; shadows soften.
+.veltrix-skin-light,
+.veltrix-skin-light * {
+    --mac-material-menubar: rgba(244, 248, 255, 0.62);
+    --mac-material-dock: rgba(240, 246, 255, 0.55);
+    --mac-material-menu: rgba(250, 252, 255, 0.80);
+    --mac-material-panel: rgba(246, 250, 255, 0.74);
+    --mac-material-popover: rgba(252, 253, 255, 0.88);
+    --mac-material-sidebar: rgba(233, 240, 252, 0.62);
+    --mac-material-window: rgba(248, 251, 255, 0.88);
+    --mac-material-window-solid: #eef3fb;
+    --mac-material-hud: rgba(238, 244, 253, 0.68);
+    --mac-material-tooltip: rgba(253, 254, 255, 0.92);
+    --mac-fill-primary: rgba(10, 30, 64, 0.09);
+    --mac-fill-secondary: rgba(10, 30, 64, 0.07);
+    --mac-fill-tertiary: rgba(10, 30, 64, 0.05);
+    --mac-fill-quaternary: rgba(10, 30, 64, 0.03);
+    --mac-control-raised: #ffffff;
+    --mac-control-field: rgba(10, 30, 64, 0.05);
+    --mac-label: rgba(8, 22, 44, 0.90);
+    --mac-label-secondary: rgba(8, 22, 44, 0.60);
+    --mac-label-tertiary: rgba(8, 22, 44, 0.38);
+    --mac-label-quaternary: rgba(8, 22, 44, 0.16);
+    --mac-placeholder: rgba(8, 22, 44, 0.35);
+    --mac-separator: rgba(10, 30, 64, 0.12);
+    --mac-separator-opaque: #c9d6ee;
+    --mac-edge-highlight: rgba(255, 255, 255, 0.90);
+    --mac-edge-border: rgba(10, 30, 64, 0.16);
+    --mac-selection-inactive: rgba(10, 30, 64, 0.10);
+    --mac-shadow-window: 0 26px 76px rgba(2, 8, 24, 0.30), 0 5px 18px rgba(2, 8, 24, 0.17);
+    --mac-shadow-window-inactive: 0 13px 42px rgba(2, 8, 24, 0.19), 0 3px 9px rgba(2, 8, 24, 0.11);
+    --mac-shadow-menu: 0 10px 34px rgba(2, 8, 24, 0.20), 0 2px 8px rgba(2, 8, 24, 0.12);
+    --mac-shadow-panel: 0 16px 48px rgba(2, 8, 24, 0.22), 0 3px 12px rgba(2, 8, 24, 0.12);
+    --mac-shadow-dock: 0 12px 36px rgba(2, 8, 24, 0.24), 0 2px 10px rgba(2, 8, 24, 0.14);
+    --mac-shadow-control: 0 1px 3px rgba(2, 8, 24, 0.14), 0 0 0 0.5px rgba(2, 8, 24, 0.08);
+    --mac-shadow-thumb: 0 2px 6px rgba(2, 8, 24, 0.22), 0 0 0 0.5px rgba(2, 8, 24, 0.06);
+    --mac-accent-blue: #0267d6;   // brand blue darkened for white surfaces (contrast)
+    --mac-link: #0263d6; --mac-scrim: rgba(10, 30, 64, 0.36);
+    --mac-accent-purple: #af52de;
+    --mac-accent-pink: #ff2d55;
+    --mac-accent-red: #ff3b30;
+    --mac-accent-orange: #ff9500;
+    --mac-accent-yellow: #ffcc00;
+    --mac-accent-green: #28cd41;
+    --mac-accent-graphite: #8e8e93;
+    --mac-traffic-inactive: rgba(2, 8, 24, 0.11);
+    --mac-scrollbar-thumb: rgba(10, 30, 64, 0.30);
+    --mac-scrollbar-thumb-hover: rgba(10, 30, 64, 0.44);
+}
+
+// ── Mixins for surface sheets ────────────────────────────────────────────────
+// A vibrancy slab: tint + hairline edge + top rim. The BLUR is the
+// compositor's (declare the shape via the material protocol); this paints
+// only what CSS owns. $material is a --mac-material-* name suffix.
+@mixin mac-material($material: panel, $radius: var(--mac-radius-card)) {
+    background-color: var(--mac-material-#{$material});
+    // Liquid Glass's painted lensing (specular top band, clear middle,
+    // ground bounce); a gradient of nothing in every other material.
+    background-image: var(--mac-liquid-sheen);
+    border-radius: $radius;
+    border: 0.5px solid var(--mac-edge-border);
+    box-shadow: var(--mac-shadow-panel), inset 0 0.5px 0 var(--mac-edge-highlight);
+}
+
+@mixin mac-menu-surface {
+    @include mac-material(menu, var(--mac-radius-menu));
+    box-shadow: var(--mac-shadow-menu), inset 0 0.5px 0 var(--mac-edge-highlight);
+    padding: 4px;
+}
+
+@mixin mac-title {
+    font-size: $mac-fs-title;
+    font-weight: $mac-fw-semibold;
+    letter-spacing: $mac-tracking-title;
+}
+
+// A window's own frame for shell-hosted windows (Finder/Settings-style
+// surfaces that draw their own chrome): 16px corner, navy hairline + top
+// rim light, deep focused shadow. Unfocused: pass $focused: false — the
+// shallower shadow + dimmed lights are the focus cue. Titlebar/sidebar/
+// content stay ONE material: no hairline under the toolbar stronger than
+// --mac-separator at half strength (design3 unified chrome).
+@mixin mac-window-chrome($focused: true) {
+    // Reads the --veltrix-window-* chrome tokens (_base.scss, the startup
+    // fallback set) so shell windows, GTK CSD and the compositor share one
+    // radius/hairline/shadow; --mac-shadow-window carries the same values
+    // for panels that are not windows.
+    border-radius: var(--veltrix-window-radius);
+    border: 0.5px solid var(--veltrix-window-hairline);
+    @if $focused {
+        box-shadow: var(--veltrix-window-shadow), inset 0 0.5px 0 var(--mac-edge-highlight);
+    } @else {
+        box-shadow: var(--veltrix-window-shadow-inactive), inset 0 0.5px 0 var(--mac-edge-highlight);
+    }
+}
+
+// Unified titlebar/toolbar: same material as sidebar/content, hairline at
+// most half separator strength — no visible split under the toolbar.
+@mixin mac-titlebar {
+    min-height: var(--veltrix-window-toolbar-height);
+    background-color: var(--mac-material-window);
+    box-shadow: inset 0 -0.5px 0 var(--mac-separator);
+}
+
+// Tabular numerals for clocks/sizes/counts (see $mac-font-numeric).
+@mixin mac-numeric {
+    font-feature-settings: $mac-font-numeric;
+}
+
+@mixin mac-focus-halo {
+    outline: 3px solid var(--mac-focus-halo);
+    outline-offset: 0;
+}

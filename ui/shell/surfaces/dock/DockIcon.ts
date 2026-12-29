@@ -65,6 +65,43 @@ export const DockIcon = GObject.registerClass({
     /** The size the icon has when nothing is magnifying it, in logical px — a getter, because
      *  the icon-size setting changes it live without rebuilding the dock. */
     restSize: () => number = () => 0
+    /** design2 tile plate for the two glyph-only dock items: "home" = the
+     *  Veltrix mark on a light plate (navy half legible, mark unrecoloured);
+     *  "trash" = a quiet glass plate so the outline bin has a tile
+     *  silhouette among filled app icons. Null = the app's own icon. */
+    plate: "home" | "trash" | null = null
+    /**
+     * Fractional paint geometry (DockPhysics.layoutDockRow): the spring's
+     * exact icon size and its main-axis offset from the integer allocation's
+     * leading edge. The allocation is ceil(exact); painting the texture at
+     * the exact size instead of rounding to whole px is what removes the
+     * 1 px size steps and ±½ px centre wobble during magnification.
+     * `paintAnchor` is the cross-axis edge that stays put while growing:
+     * "bottom" for the bottom dock (dot row below never moves), "left" /
+     * "right" for a side dock (grows toward screen centre). 0 = paint the
+     * allocation, the pre-magnification behaviour.
+     */
+    paintSize = 0
+    paintOffsetMain = 0
+    paintAnchor: "bottom" | "left" | "right" = "bottom"
+
+    vfunc_constructed(): void {
+        super.vfunc_constructed()
+        // The fractional offset can push paint a fraction of a pixel past
+        // the allocation's leading edge; hidden overflow would clip it.
+        this.overflow = Gtk.Overflow.VISIBLE
+    }
+
+    /** Called every layout pass; redraws only when the paint actually moved. */
+    setPaint(size: number, offsetMain: number, anchor: "bottom" | "left" | "right"): void {
+        if (Math.abs(size - this.paintSize) < 0.001
+            && Math.abs(offsetMain - this.paintOffsetMain) < 0.001
+            && anchor === this.paintAnchor) return
+        this.paintSize = size
+        this.paintOffsetMain = offsetMain
+        this.paintAnchor = anchor
+        this.queue_draw()
+    }
 
     /** `path` is the icon FILE the pixbuf came from: the rest copy is re-read from it at
      *  the exact device size (an SVG then renders as vector, like a Gtk.Image does) rather
@@ -177,13 +214,52 @@ export const DockIcon = GObject.registerClass({
         const w = this.get_width(), h = this.get_height()
         if (w <= 0 || h <= 0) return
         const rest = this.restSize()
-        snapshot.push_shadow(this._shadows(rest > 0 ? Math.max(1, Math.min(w, h) / rest) : 1))
-        this._snapshotIcon(snapshot, w, h, rest)
+        // Fractional paint rect inside (or a fraction past) the allocation.
+        const size = this.paintSize > 0 ? this.paintSize : Math.min(w, h)
+        const x = this.paintAnchor === "bottom" ? this.paintOffsetMain
+            : this.paintAnchor === "left" ? 0 : w - size
+        const y = this.paintAnchor === "bottom" ? h - size : this.paintOffsetMain
+        snapshot.save()
+        const origin = new Graphene.Point()
+        origin.init(x, y)
+        snapshot.translate(origin)
+        snapshot.push_shadow(this._shadows(rest > 0 ? Math.max(1, size / rest) : 1))
+        if (this.plate) this._snapshotPlate(snapshot, size, size)
+        this._snapshotIcon(snapshot, size, size, rest)
         snapshot.pop()
+        snapshot.restore()
+    }
+
+    private _snapshotPlate(snapshot: Gtk.Snapshot, w: number, h: number): void {
+        const r = Math.min(w, h) * 0.225
+        const rect = new Graphene.Rect(); rect.init(0, 0, w, h)
+        const rr = new Gsk.RoundedRect(); rr.init_from_rect(rect, r)
+        const c = this.get_color()
+        const darkSkin = 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue > 0.5
+        snapshot.push_rounded_clip(rr)
+        if (this.plate === "home") {
+            snapshot.append_color(new Gdk.RGBA({ red: 0.85, green: 0.90, blue: 0.98, alpha: 1 }), rect)
+            const top = new Graphene.Rect(); top.init(0, 0, w, h * 0.38)
+            snapshot.append_color(new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: 0.45 }), top)
+        } else {
+            snapshot.append_color(darkSkin
+                ? new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: 0.08 })   // design3: concept trash tile is barely-there glass
+                : new Gdk.RGBA({ red: 0x0A / 255, green: 0x1E / 255, blue: 0x40 / 255, alpha: 0.08 }), rect)
+            const top = new Graphene.Rect(); top.init(0, 0, w, h * 0.5)
+            snapshot.append_color(new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: darkSkin ? 0.10 : 0.35 }), top)
+        }
+        snapshot.pop()
+        const rimTop = new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: this.plate === "home" ? 0.7 : 0.28 })
+        const rimBot = new Gdk.RGBA({ red: 0x0A / 255, green: 0x1E / 255, blue: 0x40 / 255, alpha: 0.18 })
+        snapshot.append_border(rr, [1, 1, 1, 1], [rimTop, rimTop, rimBot, rimBot])
     }
 
     private _snapshotIcon(snapshot: Gtk.Snapshot, w: number, h: number, rest: number): void {
-        const fit = this._fit(w, h)
+        // Glyph-only items sit optically inside their plate; the V mark
+        // already carries padding in its viewBox, the bin does not.
+        const inset = this.plate === "trash" ? 0.68 : this.plate === "home" ? 1.22 : 1   // V glyph is 56% of its viewBox tall; 1.22 fills the plate without clipping its tips
+        const fit = this._fit(w * inset, h * inset)
+        fit.offset((w - w * inset) / 2, (h - h * inset) / 2)
         // The FRACTIONAL scale: `get_scale_factor()` rounds 1.25 up to 2, and a rest copy
         // built at 2× is then minified by the GPU — soft, which is the thing this copy
         // exists to avoid. And both paths append in DEVICE space: a scaled texture drawn
@@ -194,7 +270,7 @@ export const DockIcon = GObject.registerClass({
             this._snapshotThumbnail(snapshot, w, h, scale)
             return
         }
-        if (rest > 0 && w === rest && h === rest) {
+        if (rest > 0 && w === rest && h === rest && inset === 1) {   // rest copy is full-bleed; plated glyphs use the motion texture
             const tex = this._restTexture(w, h, scale)
             if (tex) {
                 appendScaledTextureDevice(snapshot, scale, tex, Gsk.ScalingFilter.LINEAR, fit)

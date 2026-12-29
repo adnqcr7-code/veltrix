@@ -102,12 +102,14 @@ export function buildWindowMenu(onClose: () => void): Gtk.Widget {
 
             // Size first — Minimize, Maximize, Full Screen: the order the title bar's own
             // buttons and every desktop's window menu put them in, smallest to largest.
-            if (compositor.caps.minimize) {
-                windowSection.append(menuRow({
-                    label: t("bar.window-menu.minimize"),
-                    onClick: () => { compositor.minimizeWindow(addr); onClose() },
-                }))
-            }
+            // Minimize on BOTH compositors (2026-12-28): Hyalo's real
+            // minimize, Hyprland's park on special:veltrix-dock — the
+            // dock brings it back either way. caps.minimize only says
+            // whether the compositor itself does it (genie + thumbnail).
+            windowSection.append(menuRow({
+                label: t("bar.window-menu.minimize"),
+                onClick: () => { compositor.minimizeWindow(addr); onClose() },
+            }))
             windowSection.append(menuRow({
                 label: t("bar.window-menu.maximize"),
                 checked: fsMode === 1,
